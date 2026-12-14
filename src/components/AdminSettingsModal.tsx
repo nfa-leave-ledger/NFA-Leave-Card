@@ -384,7 +384,7 @@ export function AdminSettingsModal({
                     <p className="text-sm font-semibold text-slate-900 truncate">
                       {displayName || profile.displayName}
                     </p>
-                    <p className="text-xs text-slate-500 truncate">{profile.email}</p>
+                    <p className="text-xs text-slate-500 break-all">{profile.email}</p>
                     <p className="inline-flex items-center gap-1 text-[11px] font-medium text-[#1E3A5F] mt-1">
                       <Shield className="w-3 h-3" aria-hidden="true" />
                       <span>{isPrimaryAdmin ? 'Primary Administrator' : 'Administrator'}</span>
@@ -537,14 +537,18 @@ export function AdminSettingsModal({
 
           {activeTab === 'credentials' && (
             <div className="space-y-4">
-              <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-medium text-slate-600">Verified Sign-In Email</span>
-                  <span className="font-semibold text-slate-900 truncate">{profile.email}</span>
+              <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5 text-xs">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 sm:gap-3">
+                  <span className="font-medium text-slate-600 shrink-0">
+                    Verified Sign-In Email
+                  </span>
+                  <span className="font-semibold text-slate-900 break-all sm:text-right">
+                    {profile.email}
+                  </span>
                 </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-medium text-slate-600">Sign-In Methods</span>
-                  <span className="text-slate-800">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 sm:gap-3">
+                  <span className="font-medium text-slate-600 shrink-0">Sign-In Methods</span>
+                  <span className="text-slate-800 sm:text-right">
                     {[
                       hasGoogleProvider ? 'Google' : null,
                       hasPasswordProvider ? 'Email & Password' : null,

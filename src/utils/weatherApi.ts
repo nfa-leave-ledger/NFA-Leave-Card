@@ -52,6 +52,7 @@ export const NFA_WEATHER_PRESETS: readonly WeatherBranchPreset[] = [
 ] as const;
 
 export interface WeatherForecastDaySummary {
+  dateKey?: string;
   dateLabel: string;
   conditionText: string;
   conditionType: string;
@@ -66,6 +67,7 @@ export interface WeatherReport {
   latitude: number;
   longitude: number;
   observedAtIso: string;
+  fetchedAtIso: string;
   timeZoneId: string;
   isDaytime: boolean;
   temperatureC: number | null;
@@ -92,6 +94,7 @@ export interface SavedWeatherPreference {
 const PREF_STORAGE_KEY = 'nfa-leave-weather-pref-v1';
 const CACHE_STORAGE_KEY = 'nfa-leave-weather-cache-v1';
 const ATTRIBUTION_HEADER_ID = 'gmp_mcp_codeassist_v1_aistudio';
+const DEFAULT_STALE_AGE_MS = 10 * 60 * 1000;
 
 function normalizeWeatherIconUrl(rawBaseUri: unknown): string {
   if (typeof rawBaseUri !== 'string') return '';
@@ -104,8 +107,8 @@ function readFiniteNumber(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
-function formatShortForecastDate(raw: unknown): string {
-  if (!raw || typeof raw !== 'object') return '—';
+function formatForecastDateMeta(raw: unknown): { dateKey: string; dateLabel: string } {
+  if (!raw || typeof raw !== 'object') return { dateKey: '', dateLabel: '—' };
   const d = raw as { year?: unknown; month?: unknown; day?: unknown };
   if (
     typeof d.year === 'number' &&
@@ -113,9 +116,18 @@ function formatShortForecastDate(raw: unknown): string {
     typeof d.day === 'number'
   ) {
     const dt = new Date(d.year, d.month - 1, d.day);
-    return dt.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+    const mm = String(d.month).padStart(2, '0');
+    const dd = String(d.day).padStart(2, '0');
+    return {
+      dateKey: `${d.year}-${mm}-${dd}`,
+      dateLabel: dt.toLocaleDateString(undefined, {
+        weekday: 'short',
+        month: 'short',
+        day: 'numeric',
+      }),
+    };
   }
-  return '—';
+  return { dateKey: '', dateLabel: '—' };
 }
 
 function formatWindCardinal(raw: unknown): string {
@@ -161,15 +173,25 @@ export function parseDailyForecastPayload(payload: unknown): WeatherForecastDayS
     const dayObj = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
     const daytime = (dayObj.daytimeForecast && typeof dayObj.daytimeForecast === 'object'
       ? dayObj.daytimeForecast
-      : {}) as Record<string, unknown>;
-    const weatherCondition = (daytime.weatherCondition && typeof daytime.weatherCondition === 'object'
-      ? daytime.weatherCondition
+      : null) as Record<string, unknown> | null;
+    const nighttime = (dayObj.nighttimeForecast && typeof dayObj.nighttimeForecast === 'object'
+      ? dayObj.nighttimeForecast
+      : null) as Record<string, unknown> | null;
+
+    // Day 0 late at night may omit daytimeForecast; fall back cleanly to nighttimeForecast
+    const preferredWindow =
+      (daytime?.weatherCondition ? daytime : nighttime) ?? daytime ?? nighttime ?? {};
+
+    const weatherCondition = (preferredWindow.weatherCondition &&
+    typeof preferredWindow.weatherCondition === 'object'
+      ? preferredWindow.weatherCondition
       : {}) as Record<string, unknown>;
     const descObj = (weatherCondition.description && typeof weatherCondition.description === 'object'
       ? weatherCondition.description
       : {}) as Record<string, unknown>;
-    const precip = (daytime.precipitation && typeof daytime.precipitation === 'object'
-      ? daytime.precipitation
+    const precip = (preferredWindow.precipitation &&
+    typeof preferredWindow.precipitation === 'object'
+      ? preferredWindow.precipitation
       : {}) as Record<string, unknown>;
     const precipProb = (precip.probability && typeof precip.probability === 'object'
       ? precip.probability
@@ -180,9 +202,11 @@ export function parseDailyForecastPayload(payload: unknown): WeatherForecastDayS
     const minTemp = (dayObj.minTemperature && typeof dayObj.minTemperature === 'object'
       ? dayObj.minTemperature
       : {}) as Record<string, unknown>;
+    const dateMeta = formatForecastDateMeta(dayObj.displayDate);
 
     return {
-      dateLabel: formatShortForecastDate(dayObj.displayDate),
+      dateKey: dateMeta.dateKey || undefined,
+      dateLabel: dateMeta.dateLabel,
       conditionText:
         typeof descObj.text === 'string' && descObj.text.trim()
           ? descObj.text.trim()
@@ -200,6 +224,7 @@ export function parseCurrentConditionsPayload(
   payload: unknown,
   location: { label: string; latitude: number; longitude: number },
   forecastDays: WeatherForecastDaySummary[] = [],
+  fetchedAtIso: string = new Date().toISOString(),
 ): WeatherReport {
   const root = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
   const tz = (root.timeZone && typeof root.timeZone === 'object' ? root.timeZone : {}) as Record<
@@ -243,7 +268,8 @@ export function parseCurrentConditionsPayload(
     observedAtIso:
       typeof root.currentTime === 'string' && root.currentTime.trim()
         ? root.currentTime
-        : new Date().toISOString(),
+        : fetchedAtIso,
+    fetchedAtIso,
     timeZoneId: typeof tz.id === 'string' ? tz.id : 'Asia/Manila',
     isDaytime: typeof root.isDaytime === 'boolean' ? root.isDaytime : true,
     temperatureC: readFiniteNumber(temp.degrees),
@@ -259,6 +285,28 @@ export function parseCurrentConditionsPayload(
     uvIndex: readFiniteNumber(root.uvIndex),
     forecastDays,
   };
+}
+
+export function doesCachedReportMatchPreference(
+  report: WeatherReport | null,
+  pref: SavedWeatherPreference,
+): boolean {
+  if (!report) return false;
+  return (
+    Math.abs(report.latitude - pref.latitude) < 0.0005 &&
+    Math.abs(report.longitude - pref.longitude) < 0.0005
+  );
+}
+
+export function isWeatherReportStale(
+  report: WeatherReport | null,
+  nowMs: number = Date.now(),
+  maxAgeMs: number = DEFAULT_STALE_AGE_MS,
+): boolean {
+  if (!report) return true;
+  const timestamp = Date.parse(report.fetchedAtIso || report.observedAtIso || '');
+  if (!Number.isFinite(timestamp)) return true;
+  return nowMs - timestamp >= maxAgeMs;
 }
 
 export function loadWeatherLocationPreference(): SavedWeatherPreference {
@@ -312,9 +360,17 @@ export function loadCachedWeatherReport(): WeatherReport | null {
   try {
     const raw = window.localStorage.getItem(CACHE_STORAGE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as WeatherReport;
+    const parsed = JSON.parse(raw) as Partial<WeatherReport>;
     if (parsed && typeof parsed.locationLabel === 'string') {
-      return parsed;
+      return {
+        ...(parsed as WeatherReport),
+        fetchedAtIso:
+          typeof parsed.fetchedAtIso === 'string' && parsed.fetchedAtIso.trim()
+            ? parsed.fetchedAtIso
+            : typeof parsed.observedAtIso === 'string'
+              ? parsed.observedAtIso
+              : '',
+      };
     }
   } catch {
     // Ignore parse errors
@@ -351,10 +407,12 @@ export async function fetchGoogleWeatherReport(location: {
   dailyUrl.searchParams.set('key', apiKey);
   dailyUrl.searchParams.set('location.latitude', String(location.latitude));
   dailyUrl.searchParams.set('location.longitude', String(location.longitude));
+  dailyUrl.searchParams.set('unitsSystem', 'METRIC');
   dailyUrl.searchParams.set('days', '3');
 
   const requestInit: RequestInit = {
     method: 'GET',
+    cache: 'no-store',
     headers: {
       'X-Goog-Maps-Solution-ID': ATTRIBUTION_HEADER_ID,
     },
@@ -401,7 +459,12 @@ export async function fetchGoogleWeatherReport(location: {
     }
   }
 
-  const report = parseCurrentConditionsPayload(currentPayload, location, forecastDays);
+  const report = parseCurrentConditionsPayload(
+    currentPayload,
+    location,
+    forecastDays,
+    new Date().toISOString(),
+  );
   saveCachedWeatherReport(report);
   return report;
 }
@@ -426,7 +489,7 @@ export function requestBrowserCoordinates(): Promise<{ latitude: number; longitu
           reject(new Error('Unable to read your current device location.'));
         }
       },
-      { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 },
+      { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 },
     );
   });
 }

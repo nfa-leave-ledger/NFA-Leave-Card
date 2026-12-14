@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Calendar as CalendarIcon,
@@ -44,12 +44,34 @@ import {
   NFA_WEATHER_PRESETS,
   type SavedWeatherPreference,
   type WeatherReport,
+  doesCachedReportMatchPreference,
   fetchGoogleWeatherReport,
+  isWeatherReportStale,
   loadCachedWeatherReport,
   loadWeatherLocationPreference,
   requestBrowserCoordinates,
   saveWeatherLocationPreference,
 } from '../utils/weatherApi';
+
+function formatWeatherUpdatedTime(isoString: string | undefined): string {
+  if (!isoString) return '';
+  const dt = new Date(isoString);
+  if (Number.isNaN(dt.getTime())) return '';
+  const now = new Date();
+  const isSameDay =
+    dt.getFullYear() === now.getFullYear() &&
+    dt.getMonth() === now.getMonth() &&
+    dt.getDate() === now.getDate();
+  if (isSameDay) {
+    return dt.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  }
+  return dt.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
 
 interface AdminDashboardProps {
   currentUserEmail: string;
@@ -97,15 +119,23 @@ export function AdminDashboard({
   const [weatherPref, setWeatherPref] = useState<SavedWeatherPreference>(() =>
     loadWeatherLocationPreference(),
   );
-  const [weatherReport, setWeatherReport] = useState<WeatherReport | null>(() =>
-    loadCachedWeatherReport(),
-  );
+  const [weatherReport, setWeatherReport] = useState<WeatherReport | null>(() => {
+    const initialPref = loadWeatherLocationPreference();
+    const cached = loadCachedWeatherReport();
+    return doesCachedReportMatchPreference(cached, initialPref) ? cached : null;
+  });
   const [isLoadingWeather, setIsLoadingWeather] = useState(false);
   const [isLocating, setIsLocating] = useState(false);
   const [weatherError, setWeatherError] = useState<string | null>(null);
   const [brokenWeatherIcon, setBrokenWeatherIcon] = useState(false);
+  const weatherRequestIdRef = useRef(0);
+  const weatherPrefRef = useRef(weatherPref);
+  const weatherReportRef = useRef(weatherReport);
+  weatherPrefRef.current = weatherPref;
+  weatherReportRef.current = weatherReport;
 
   const loadWeather = useCallback(async (pref: SavedWeatherPreference) => {
+    const requestId = ++weatherRequestIdRef.current;
     setIsLoadingWeather(true);
     setWeatherError(null);
     setBrokenWeatherIcon(false);
@@ -115,13 +145,19 @@ export function AdminDashboard({
         latitude: pref.latitude,
         longitude: pref.longitude,
       });
-      setWeatherReport(report);
+      if (weatherRequestIdRef.current === requestId) {
+        setWeatherReport(report);
+      }
     } catch (err) {
-      setWeatherError(
-        err instanceof Error ? err.message : 'Unable to retrieve live weather right now.',
-      );
+      if (weatherRequestIdRef.current === requestId) {
+        setWeatherError(
+          err instanceof Error ? err.message : 'Unable to retrieve live weather right now.',
+        );
+      }
     } finally {
-      setIsLoadingWeather(false);
+      if (weatherRequestIdRef.current === requestId) {
+        setIsLoadingWeather(false);
+      }
     }
   }, []);
 
@@ -133,6 +169,23 @@ export function AdminDashboard({
     }
     void loadWeather(latestPref);
   }, [isOnline, weatherRefreshSignal, loadWeather]);
+
+  useEffect(() => {
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState !== 'visible' || !isOnline) {
+        return;
+      }
+      if (isWeatherReportStale(weatherReportRef.current)) {
+        void loadWeather(weatherPrefRef.current);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+    };
+  }, [isOnline, loadWeather]);
 
   const handleSelectWeatherPreset = (presetId: string) => {
     const preset = NFA_WEATHER_PRESETS.find((p) => p.id === presetId);
@@ -146,6 +199,9 @@ export function AdminDashboard({
     };
     saveWeatherLocationPreference(nextPref);
     setWeatherPref(nextPref);
+    if (!doesCachedReportMatchPreference(weatherReportRef.current, nextPref)) {
+      setWeatherReport(null);
+    }
     if (isOnline) {
       void loadWeather(nextPref);
     }
@@ -165,6 +221,7 @@ export function AdminDashboard({
       };
       saveWeatherLocationPreference(nextPref);
       setWeatherPref(nextPref);
+      setWeatherReport(null);
       if (isOnline) {
         await loadWeather(nextPref);
       }
@@ -686,6 +743,16 @@ export function AdminDashboard({
                           ? ` · Feels like ${Math.round(weatherReport.feelsLikeC)}°C`
                           : ''}
                       </p>
+                      <p className="text-[11px] text-slate-400 mt-0.5 truncate">
+                        {isLoadingWeather
+                          ? 'Refreshing latest forecast...'
+                          : (() => {
+                              const updatedStr = formatWeatherUpdatedTime(
+                                weatherReport.fetchedAtIso || weatherReport.observedAtIso,
+                              );
+                              return updatedStr ? `Updated ${updatedStr}` : '';
+                            })()}
+                      </p>
                     </div>
 
                     <div className="w-14 h-14 rounded-xl bg-sky-50 border border-sky-100 flex items-center justify-center shrink-0">
@@ -744,7 +811,7 @@ export function AdminDashboard({
                       <div className="divide-y divide-slate-100">
                         {weatherReport.forecastDays.map((day) => (
                           <div
-                            key={day.dateLabel}
+                            key={day.dateKey || day.dateLabel}
                             className="py-1.5 flex items-center justify-between gap-2 text-xs"
                           >
                             <span className="font-medium text-slate-700 truncate">
@@ -973,7 +1040,7 @@ export function AdminDashboard({
                             />
                           )}
                         </div>
-                        <p className="text-[11px] text-slate-500 truncate">
+                        <p className="text-[11px] text-slate-500 break-all">
                           {admin.email}
                         </p>
                         <p className="text-[11px] text-slate-600 mt-0.5 truncate">
