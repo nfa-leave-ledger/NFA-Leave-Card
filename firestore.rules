@@ -198,6 +198,7 @@ service cloud.firestore {
           'cardNumber',
           'name',
           'employeeEmail',
+          'employeeUid',
           'position',
           'employmentStatus',
           'civilStatus',
@@ -216,6 +217,7 @@ service cloud.firestore {
         isBoundedString(data.employeeEmail, 0, 254) &&
         data.employeeEmail == data.employeeEmail.lower() &&
         (data.employeeEmail == '' || (data.employeeEmail.size() >= 3 && data.employeeEmail.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$'))) &&
+        (!('employeeUid' in data) || data.employeeUid == '' || isValidId(data.employeeUid)) &&
         isBoundedString(data.position, 1, 160) &&
         isBoundedString(data.employmentStatus, 0, 80) &&
         isBoundedString(data.civilStatus, 0, 60) &&
@@ -402,27 +404,45 @@ service cloud.firestore {
         incoming().createdByUid == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
-      allow update: if isAdmin() &&
-        isValidId(employeeId) &&
+      allow update: if isValidId(employeeId) &&
         isValidEmployeeCard(incoming()) &&
         incoming().createdByUid == existing().createdByUid &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'cardNumber',
-          'name',
-          'employeeEmail',
-          'position',
-          'employmentStatus',
-          'civilStatus',
-          'entranceToDuty',
-          'directorateOffice',
-          'section',
-          'initialVlBalance',
-          'initialSlBalance',
-          'updatedByUid',
-          'updatedAt'
-        ]);
+        incoming().updatedAt == request.time && (
+          // Action: Admin full card details edit
+          (isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'cardNumber',
+              'name',
+              'employeeEmail',
+              'employeeUid',
+              'position',
+              'employmentStatus',
+              'civilStatus',
+              'entranceToDuty',
+              'directorateOffice',
+              'section',
+              'initialVlBalance',
+              'initialSlBalance',
+              'updatedByUid',
+              'updatedAt'
+            ])) ||
+          // Action: Verified read-only employee linking or updating only their verified email
+          (isVerifiedAuth() &&
+            incoming().employeeEmail == request.auth.token.email.lower() &&
+            incoming().employeeUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'employeeEmail',
+              'employeeUid',
+              'updatedByUid',
+              'updatedAt'
+            ]) && (
+              (existing().employeeEmail == '' &&
+                (!('employeeUid' in existing()) || existing().employeeUid == '' || existing().employeeUid == request.auth.uid)) ||
+              existing().employeeEmail == request.auth.token.email.lower() ||
+              ('employeeUid' in existing() && existing().employeeUid == request.auth.uid)
+            ))
+        );
       allow delete: if isAdmin() && isValidId(employeeId);
 
       match /entries/{entryId} {

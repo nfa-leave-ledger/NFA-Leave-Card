@@ -5,6 +5,7 @@ import {
   PRIMARY_ADMIN_EMAIL,
   buildAdminCreateFields,
   buildEmployeeCreateFields,
+  buildEmployeeSelfEmailLinkFields,
   buildEmployeeUpdateFields,
   buildLeaveEntryCreateFields,
   buildLeaveEntryUpdateFields,
@@ -403,8 +404,20 @@ test('mapStoredDocsToEmployees sorts employees alphabetically and converts times
   assert.equal(employees.length, 2);
   assert.equal(employees[0].name, 'ALVAREZ, MARIA');
   assert.equal(employees[0].employeeEmail, '');
+  assert.equal(employees[0].hasLinkedEmail, false);
+  assert.equal(employees[0].maskedLinkedEmail, '');
   assert.equal(employees[0].entries[0].vl.earned, 1.25);
   assert.equal(employees[1].name, 'ZAPATA, LUIS');
   assert.equal(employees[1].employeeEmail, 'luis@gmail.com');
+  assert.equal(employees[1].hasLinkedEmail, true);
+  assert.equal(employees[1].maskedLinkedEmail, 'l***s@gmail.com');
   assert.equal(sanitizeFirestoreId('../bad/id!'), '---bad-id-');
+
+  const linkFields = buildEmployeeSelfEmailLinkFields('uid-emp-1', '  Amoyan.Mark@Gmail.com ');
+  assert.deepEqual(linkFields, {
+    employeeEmail: 'amoyan.mark@gmail.com',
+    employeeUid: 'uid-emp-1',
+    updatedByUid: 'uid-emp-1',
+  });
 });
+

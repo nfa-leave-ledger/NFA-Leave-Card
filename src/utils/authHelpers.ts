@@ -1,4 +1,5 @@
-import { isValidEmailAddress } from './firestorePayloads';
+import { isValidEmailAddress, maskEmailAddress } from './firestorePayloads';
+export { maskEmailAddress };
 
 export interface AuthValidationErrors {
   displayName?: string;
@@ -78,6 +79,24 @@ export function validatePasswordResetInput(email: string): AuthValidationErrors 
   return errors;
 }
 
+export function validateEmployeeEmailInput(email: string): string | null {
+  const normalized = normalizeAuthEmail(email);
+  if (!normalized) {
+    return 'Please enter an email address to verify.';
+  }
+  if (!isValidEmailAddress(normalized)) {
+    return 'Please enter a valid email address.';
+  }
+  return null;
+}
+
+export function buildEmailVerificationContinueUrl(): string {
+  if (typeof window === 'undefined' || !window.location) {
+    return 'http://localhost:3000/';
+  }
+  return `${window.location.origin}${window.location.pathname}`;
+}
+
 const AUTH_ERROR_MAP: Record<string, string> = {
   'auth/invalid-credential': 'Incorrect email or password. Please check your credentials and try again.',
   'auth/wrong-password': 'Incorrect email or password. Please check your credentials and try again.',
@@ -100,7 +119,11 @@ const AUTH_ERROR_MAP: Record<string, string> = {
     'Browser storage or third-party cookies are disabled, which prevents Google sign-in. Enable cookies/storage or sign in with Email and Password.',
   'auth/network-request-failed':
     'Network error while contacting the authentication service. Please check your connection and try again.',
-  'auth/requires-recent-login': 'Please sign out and sign in again to complete this action.',
+  'auth/requires-recent-login': 'Please re-authenticate first, then retry updating your email.',
+  'auth/invalid-action-code':
+    'This verification link is invalid or has already been used. Please send a new verification link.',
+  'auth/expired-action-code':
+    'This verification link has expired. Please request a fresh verification link.',
 };
 
 function extractAuthErrorCode(error: unknown): string {

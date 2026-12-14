@@ -21,6 +21,7 @@ interface EmployeeInfoModalProps {
   readOnly?: boolean;
   onClose: () => void;
   onEditEmployee: () => void;
+  onEditProfile?: () => void;
 }
 
 export function getEmployeeInitials(name: string): string {
@@ -39,6 +40,7 @@ export function EmployeeInfoModal({
   readOnly = false,
   onClose,
   onEditEmployee,
+  onEditProfile,
 }: EmployeeInfoModalProps) {
   useEffect(() => {
     if (!isOpen) return;
@@ -59,6 +61,7 @@ export function EmployeeInfoModal({
   const initials = getEmployeeInitials(employee.name);
   const contactNumber = linkedProfile?.contactNumber?.trim() || '';
   const emailAddress = employee.employeeEmail || linkedProfile?.email || '';
+  const maskedEmailHint = !emailAddress && employee.hasLinkedEmail ? employee.maskedLinkedEmail : '';
 
   return (
     <div
@@ -142,7 +145,13 @@ export function EmployeeInfoModal({
                 <span>Email</span>
               </span>
               <span className="font-medium text-slate-800 truncate">
-                {emailAddress || <span className="text-slate-400 italic font-normal">Not linked</span>}
+                {emailAddress ? (
+                  emailAddress
+                ) : maskedEmailHint ? (
+                  <span className="text-emerald-700 font-medium">Verified ({maskedEmailHint})</span>
+                ) : (
+                  <span className="text-slate-400 italic font-normal">Not linked</span>
+                )}
               </span>
             </div>
           </div>
@@ -217,6 +226,11 @@ export function EmployeeInfoModal({
               their uploaded profile photo and contact number appear here automatically.
             </p>
           )}
+          {readOnly && onEditProfile && (
+            <p className="text-[11px] text-slate-500 leading-relaxed">
+              You can update only your profile photo, contact number, and verified email address.
+            </p>
+          )}
         </div>
 
         {/* Footer Actions */}
@@ -232,6 +246,20 @@ export function EmployeeInfoModal({
             >
               <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Edit Card Details</span>
+            </button>
+          )}
+          {readOnly && onEditProfile && (
+            <button
+              type="button"
+              data-testid="employee-info-edit-profile-button"
+              onClick={() => {
+                onClose();
+                onEditProfile();
+              }}
+              className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 text-xs font-medium text-[#1E3A5F] bg-white border border-slate-300 rounded-md hover:bg-slate-100 hover:border-slate-400 transition-colors cursor-pointer"
+            >
+              <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Edit Profile</span>
             </button>
           )}
           <button

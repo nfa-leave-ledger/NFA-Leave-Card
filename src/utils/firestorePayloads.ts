@@ -77,6 +77,16 @@ export function normalizeEmail(email: string | null | undefined): string {
   return (email ?? '').trim().toLowerCase().slice(0, BLUEPRINT_LIMITS.user.emailMax);
 }
 
+export function maskEmailAddress(email: string | null | undefined): string {
+  const normalized = normalizeEmail(email);
+  if (!normalized || !normalized.includes('@')) return '';
+  const [localPart, domain] = normalized.split('@');
+  if (!localPart || !domain) return '';
+  if (localPart.length <= 1) return `${localPart}*@${domain}`;
+  if (localPart.length === 2) return `${localPart[0]}*@${domain}`;
+  return `${localPart[0]}***${localPart[localPart.length - 1]}@${domain}`;
+}
+
 export function isPrimaryAdminEmail(
   email: string | null | undefined,
   activePrimaryEmail: string = PRIMARY_ADMIN_EMAIL,
@@ -306,6 +316,16 @@ export function buildEmployeeUpdateFields(adminUid: string, data: EmployeeInputP
   };
 }
 
+export function buildEmployeeSelfEmailLinkFields(userUid: string, verifiedEmail: string) {
+  const uid = sanitizeFirestoreId(userUid, 'user');
+  const normalizedEmail = normalizeEmail(verifiedEmail);
+  return {
+    employeeEmail: normalizedEmail && EMAIL_PATTERN.test(normalizedEmail) ? normalizedEmail : '',
+    employeeUid: uid,
+    updatedByUid: uid,
+  };
+}
+
 export function buildEmployeeCreateFields(adminUid: string, data: EmployeeInputPayload) {
   const uid = sanitizeFirestoreId(adminUid, 'admin');
   return {
@@ -445,13 +465,22 @@ export function mapStoredDocsToEmployees(
       directorateOffice,
     );
 
+    const employeeEmail = normalizeEmail(
+      typeof data.employeeEmail === 'string' ? data.employeeEmail : '',
+    );
+    const employeeUid =
+      typeof data.employeeUid === 'string' && isValidFirestoreId(data.employeeUid)
+        ? data.employeeUid
+        : '';
+
     return {
       id,
       cardNumber: String(data.cardNumber ?? ''),
       name: String(data.name ?? ''),
-      employeeEmail: normalizeEmail(
-        typeof data.employeeEmail === 'string' ? data.employeeEmail : '',
-      ),
+      employeeEmail,
+      employeeUid,
+      hasLinkedEmail: Boolean(employeeEmail),
+      maskedLinkedEmail: maskEmailAddress(employeeEmail),
       position: String(data.position ?? ''),
       employmentStatus: String(data.employmentStatus ?? ''),
       civilStatus: String(data.civilStatus ?? ''),

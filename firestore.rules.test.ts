@@ -302,7 +302,11 @@ function evaluateEmployeeWrite(
   data?: Record<string, unknown>,
   existingData?: Record<string, unknown>,
 ): 'ALLOW' | 'PERMISSION_DENIED' {
-  if (!isAdmin(auth, adminsDb) || !isValidId(employeeId) || !auth) return 'PERMISSION_DENIED';
+  if (!isValidId(employeeId) || !auth || !auth.emailVerified) return 'PERMISSION_DENIED';
+  const admin = isAdmin(auth, adminsDb);
+  if (op === 'delete' || op === 'create') {
+    if (!admin) return 'PERMISSION_DENIED';
+  }
   if (op === 'delete') return 'ALLOW';
   if (!data) return 'PERMISSION_DENIED';
 
@@ -322,7 +326,7 @@ function evaluateEmployeeWrite(
     'createdAt',
     'updatedAt',
   ];
-  const allowed = [...required, 'section'];
+  const allowed = [...required, 'section', 'employeeUid'];
   const validSections = new Set(['', 'AGS', 'BSM', 'FIN', 'FM', 'OBM', 'QA']);
   const keys = Object.keys(data);
   if (!required.every((k) => k in data) || !keys.every((k) => allowed.includes(k))) {
@@ -334,6 +338,7 @@ function evaluateEmployeeWrite(
     !isBoundedString(data.employeeEmail, 0, 254) ||
     data.employeeEmail !== data.employeeEmail.toLowerCase() ||
     (data.employeeEmail !== '' && (data.employeeEmail.length < 3 || !EMAIL_REGEX.test(data.employeeEmail))) ||
+    ('employeeUid' in data && data.employeeUid !== '' && !isValidId(data.employeeUid)) ||
     !isBoundedString(data.position, 1, 160) ||
     !isBoundedString(data.employmentStatus, 0, 80) ||
     !isBoundedString(data.civilStatus, 0, 60) ||
@@ -357,11 +362,48 @@ function evaluateEmployeeWrite(
   }
 
   if (!existingData) return 'PERMISSION_DENIED';
-  return data.createdByUid === existingData.createdByUid &&
-    data.createdAt === existingData.createdAt &&
-    data.updatedAt === REQUEST_TIME
-    ? 'ALLOW'
-    : 'PERMISSION_DENIED';
+  if (
+    data.createdByUid !== existingData.createdByUid ||
+    data.createdAt !== existingData.createdAt ||
+    data.updatedAt !== REQUEST_TIME
+  ) {
+    return 'PERMISSION_DENIED';
+  }
+
+  const changedKeys = new Set<string>();
+  for (const k of new Set([...Object.keys(existingData), ...keys])) {
+    if (existingData[k] !== data[k]) {
+      changedKeys.add(k);
+    }
+  }
+
+  if (admin) {
+    return 'ALLOW';
+  }
+
+  const employeeAllowedChangedKeys = new Set([
+    'employeeEmail',
+    'employeeUid',
+    'updatedByUid',
+    'updatedAt',
+  ]);
+  const onlyAllowedEmailKeys = Array.from(changedKeys).every((k) =>
+    employeeAllowedChangedKeys.has(k),
+  );
+  if (!onlyAllowedEmailKeys) {
+    return 'PERMISSION_DENIED';
+  }
+  if (data.employeeEmail !== auth.email.toLowerCase() || data.employeeUid !== auth.uid) {
+    return 'PERMISSION_DENIED';
+  }
+  const existingEmail = String(existingData.employeeEmail ?? '');
+  const existingUid = String(existingData.employeeUid ?? '');
+  const canClaimOrUpdate =
+    (existingEmail === '' && (existingUid === '' || existingUid === auth.uid)) ||
+    existingEmail === auth.email.toLowerCase() ||
+    existingUid === auth.uid;
+
+  return canClaimOrUpdate ? 'ALLOW' : 'PERMISSION_DENIED';
 }
 
 function evaluateLeaveEntryCreate(
@@ -868,3 +910,140 @@ test('/userProfiles directory allows owner sync and admin lookup while isolating
   assert.equal(evaluateUserProfileDirectoryWrite(adminAuth, juanKey, validSummary), 'PERMISSION_DENIED');
   assert.equal(evaluateUserProfileDirectoryWrite(anaAuth, juanKey, validSummary), 'PERMISSION_DENIED');
 });
+
+test('Read-only employee can link or update only their own verified email while card fields stay immutable', () => {
+  const amoyanAuth: AuthContext = { uid: 'uid-amoyan', email: 'amoyan@gmail.com', emailVerified: true };
+  const amoyanNewEmailAuth: AuthContext = {
+    uid: 'uid-amoyan',
+    email: 'mark.amoyan@gmail.com',
+    emailVerified: true,
+  };
+  const unverifiedAuth: AuthContext = {
+    uid: 'uid-amoyan',
+    email: 'amoyan@gmail.com',
+    emailVerified: false,
+  };
+  const strangerAuth: AuthContext = { uid: 'uid-stranger', email: 'stranger@gmail.com', emailVerified: true };
+  const adminsDb = {
+    [emailKey('coadmin@gmail.com')]: { email: 'coadmin@gmail.com' },
+  };
+
+  const unclaimedCard = {
+    cardNumber: '1',
+    name: 'AMOYAN, MARK RAY E.',
+    employeeEmail: '',
+    position: 'CLERK III',
+    employmentStatus: 'Permanent',
+    civilStatus: 'Single',
+    entranceToDuty: 'July 20, 2015',
+    directorateOffice: 'DDN',
+    initialVlBalance: 19.097,
+    initialSlBalance: 24.417,
+    createdByUid: 'uid-co',
+    updatedByUid: 'uid-co',
+    createdAt: '2026-01-01',
+    updatedAt: '2026-01-01',
+  };
+
+  // Unverified email cannot link card
+  assert.equal(
+    evaluateEmployeeWrite(
+      unverifiedAuth,
+      'update',
+      adminsDb,
+      'emp-1',
+      {
+        ...unclaimedCard,
+        employeeEmail: 'amoyan@gmail.com',
+        employeeUid: unverifiedAuth.uid,
+        updatedByUid: unverifiedAuth.uid,
+        updatedAt: REQUEST_TIME,
+      },
+      unclaimedCard,
+    ),
+    'PERMISSION_DENIED',
+  );
+
+  // Verified employee links their own email to unclaimed card
+  assert.equal(
+    evaluateEmployeeWrite(
+      amoyanAuth,
+      'update',
+      adminsDb,
+      'emp-1',
+      {
+        ...unclaimedCard,
+        employeeEmail: 'amoyan@gmail.com',
+        employeeUid: amoyanAuth.uid,
+        updatedByUid: amoyanAuth.uid,
+        updatedAt: REQUEST_TIME,
+      },
+      unclaimedCard,
+    ),
+    'ALLOW',
+  );
+
+  const claimedCard = {
+    ...unclaimedCard,
+    employeeEmail: 'amoyan@gmail.com',
+    employeeUid: 'uid-amoyan',
+    updatedByUid: 'uid-amoyan',
+  };
+
+  // Same employee (same UID) can update to a newly verified email
+  assert.equal(
+    evaluateEmployeeWrite(
+      amoyanNewEmailAuth,
+      'update',
+      adminsDb,
+      'emp-1',
+      {
+        ...claimedCard,
+        employeeEmail: 'mark.amoyan@gmail.com',
+        employeeUid: amoyanNewEmailAuth.uid,
+        updatedByUid: amoyanNewEmailAuth.uid,
+        updatedAt: REQUEST_TIME,
+      },
+      claimedCard,
+    ),
+    'ALLOW',
+  );
+
+  // Same employee CANNOT alter position, name, or initial balances while updating email
+  assert.equal(
+    evaluateEmployeeWrite(
+      amoyanAuth,
+      'update',
+      adminsDb,
+      'emp-1',
+      {
+        ...claimedCard,
+        initialVlBalance: 99,
+        updatedByUid: amoyanAuth.uid,
+        updatedAt: REQUEST_TIME,
+      },
+      claimedCard,
+    ),
+    'PERMISSION_DENIED',
+  );
+
+  // Stranger cannot claim or overwrite an already claimed card
+  assert.equal(
+    evaluateEmployeeWrite(
+      strangerAuth,
+      'update',
+      adminsDb,
+      'emp-1',
+      {
+        ...claimedCard,
+        employeeEmail: 'stranger@gmail.com',
+        employeeUid: strangerAuth.uid,
+        updatedByUid: strangerAuth.uid,
+        updatedAt: REQUEST_TIME,
+      },
+      claimedCard,
+    ),
+    'PERMISSION_DENIED',
+  );
+});
+

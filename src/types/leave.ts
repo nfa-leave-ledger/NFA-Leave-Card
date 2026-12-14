@@ -22,6 +22,9 @@ export interface Employee {
   cardNumber: string;
   name: string;
   employeeEmail?: string;
+  employeeUid?: string;
+  hasLinkedEmail?: boolean;
+  maskedLinkedEmail?: string;
   position: string;
   employmentStatus: string;
   civilStatus: string;

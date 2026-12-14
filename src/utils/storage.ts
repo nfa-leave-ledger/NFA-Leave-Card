@@ -97,6 +97,113 @@ export function saveEmployeeNameSession(session: EmployeeNameSession | null): vo
   }
 }
 
+export interface PendingEmployeeVerification {
+  employeeId: string;
+  targetEmail: string;
+  customPhotoURL: string;
+  contactNumber: string;
+  displayName: string;
+  allowAnyGoogleEmail?: boolean;
+  createdAt: number;
+}
+
+export interface LocalEmployeeProfileDraft {
+  employeeId: string;
+  customPhotoURL: string;
+  contactNumber: string;
+  updatedAt: number;
+}
+
+const PENDING_EMP_VERIFICATION_KEY = 'nfa_leave_card_pending_emp_verification_v1';
+const LOCAL_EMP_PROFILE_PREFIX = 'nfa_leave_card_local_emp_profile_v1_';
+const PENDING_VERIFICATION_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+export function savePendingEmployeeVerification(
+  pending: PendingEmployeeVerification | null,
+): void {
+  try {
+    if (pending) {
+      window.localStorage.setItem(PENDING_EMP_VERIFICATION_KEY, JSON.stringify(pending));
+    } else {
+      window.localStorage.removeItem(PENDING_EMP_VERIFICATION_KEY);
+    }
+  } catch {
+    // Ignore storage errors gracefully
+  }
+}
+
+export function loadPendingEmployeeVerification(): PendingEmployeeVerification | null {
+  try {
+    const raw = window.localStorage.getItem(PENDING_EMP_VERIFICATION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PendingEmployeeVerification>;
+    if (
+      !parsed ||
+      typeof parsed.employeeId !== 'string' ||
+      !parsed.employeeId ||
+      typeof parsed.targetEmail !== 'string'
+    ) {
+      return null;
+    }
+    if (
+      typeof parsed.createdAt === 'number' &&
+      Date.now() - parsed.createdAt > PENDING_VERIFICATION_MAX_AGE_MS
+    ) {
+      window.localStorage.removeItem(PENDING_EMP_VERIFICATION_KEY);
+      return null;
+    }
+    return {
+      employeeId: parsed.employeeId,
+      targetEmail: parsed.targetEmail,
+      customPhotoURL: typeof parsed.customPhotoURL === 'string' ? parsed.customPhotoURL : '',
+      contactNumber: typeof parsed.contactNumber === 'string' ? parsed.contactNumber : '',
+      displayName: typeof parsed.displayName === 'string' ? parsed.displayName : '',
+      allowAnyGoogleEmail: Boolean(parsed.allowAnyGoogleEmail),
+      createdAt: typeof parsed.createdAt === 'number' ? parsed.createdAt : Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function loadLocalEmployeeProfileDraft(
+  employeeId: string | null | undefined,
+): LocalEmployeeProfileDraft | null {
+  if (!employeeId) return null;
+  try {
+    const raw = window.localStorage.getItem(`${LOCAL_EMP_PROFILE_PREFIX}${employeeId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LocalEmployeeProfileDraft>;
+    if (!parsed || parsed.employeeId !== employeeId) return null;
+    return {
+      employeeId,
+      customPhotoURL: typeof parsed.customPhotoURL === 'string' ? parsed.customPhotoURL : '',
+      contactNumber: typeof parsed.contactNumber === 'string' ? parsed.contactNumber : '',
+      updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveLocalEmployeeProfileDraft(
+  draft: LocalEmployeeProfileDraft | null,
+  employeeId?: string,
+): void {
+  const targetId = draft?.employeeId ?? employeeId;
+  if (!targetId) return;
+  try {
+    const key = `${LOCAL_EMP_PROFILE_PREFIX}${targetId}`;
+    if (draft && (draft.customPhotoURL || draft.contactNumber)) {
+      window.localStorage.setItem(key, JSON.stringify(draft));
+    } else {
+      window.localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage errors gracefully
+  }
+}
+
 export function resetSeedEmployees(): Employee[] {
   saveEmployees(SEED_EMPLOYEES);
   return SEED_EMPLOYEES;

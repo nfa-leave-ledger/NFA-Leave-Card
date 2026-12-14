@@ -212,7 +212,13 @@
         "employeeEmail": {
           "type": "string",
           "maxLength": 254,
-          "description": "Optional lowercased Google email allowing this employee read-only access to their own leave card."
+          "description": "Optional lowercased verified email allowing this employee read-only access and self-service PFP/contact/email updates."
+        },
+        "employeeUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^(|[a-zA-Z0-9_\\-]+)$",
+          "description": "Optional Firebase Auth UID of the verified employee who linked their email to this card."
         },
         "position": {
           "type": "string",

@@ -12,6 +12,7 @@ interface LeaveCardHeaderProps {
   linkedProfile?: UserProfile | null;
   readOnly?: boolean;
   onEditEmployee: () => void;
+  onEditProfile?: () => void;
   onExportCard: () => void;
   onPrintCard?: () => void;
   onDeleteEmployee: () => void;
@@ -23,6 +24,7 @@ export function LeaveCardHeader({
   linkedProfile = null,
   readOnly = false,
   onEditEmployee,
+  onEditProfile,
   onExportCard,
   onPrintCard,
   onDeleteEmployee,
@@ -231,6 +233,7 @@ export function LeaveCardHeader({
         readOnly={readOnly}
         onClose={() => setIsInfoModalOpen(false)}
         onEditEmployee={onEditEmployee}
+        onEditProfile={onEditProfile}
       />
     </section>
   );

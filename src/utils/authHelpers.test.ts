@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   formatFirebaseAuthError,
+  maskEmailAddress,
   normalizeAuthEmail,
+  validateEmployeeEmailInput,
   validatePasswordResetInput,
   validateSignInInput,
   validateSignUpInput,
@@ -70,4 +72,18 @@ test('formatFirebaseAuthError maps Firebase Auth error codes to friendly message
     formatFirebaseAuthError({ code: 'auth/operation-not-supported-in-this-environment' }),
     /Email and Password/,
   );
+  assert.match(formatFirebaseAuthError({ code: 'auth/expired-action-code' }), /expired/i);
+  assert.match(formatFirebaseAuthError({ code: 'auth/invalid-action-code' }), /invalid/i);
 });
+
+test('validateEmployeeEmailInput and maskEmailAddress validate and mask employee emails safely', () => {
+  assert.equal(validateEmployeeEmailInput(''), 'Please enter an email address to verify.');
+  assert.equal(validateEmployeeEmailInput('not-an-email'), 'Please enter a valid email address.');
+  assert.equal(validateEmployeeEmailInput('amoyan@gmail.com'), null);
+
+  assert.equal(maskEmailAddress(''), '');
+  assert.equal(maskEmailAddress('a@gmail.com'), 'a*@gmail.com');
+  assert.equal(maskEmailAddress('ab@gmail.com'), 'a*@gmail.com');
+  assert.equal(maskEmailAddress('amoyan@gmail.com'), 'a***n@gmail.com');
+});
+

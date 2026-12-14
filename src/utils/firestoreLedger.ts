@@ -29,6 +29,7 @@ import {
   PRIMARY_ADMIN_EMAIL,
   buildAdminCreateFields,
   buildEmployeeCreateFields,
+  buildEmployeeSelfEmailLinkFields,
   buildEmployeeUpdateFields,
   buildLeaveEntryCreateFields,
   buildLeaveEntryUpdateFields,
@@ -41,6 +42,7 @@ import {
   mapStoredDocsToAdmins,
   mapStoredDocsToEmployees,
   mapStoredUserAccount,
+  maskEmailAddress,
   normalizeEmail,
   resolveUserAccessRole,
   sanitizeFirestoreId,
@@ -615,6 +617,13 @@ export async function loadSessionAccessAndEmployees(user: User): Promise<{
   }
 
   const employees = await fetchEntriesForEmployees(matchedDocs);
+  for (const emp of employees) {
+    if (emp.employeeUid !== user.uid) {
+      void linkVerifiedEmployeeEmailInFirestore(user, emp.id).catch(() => {
+        // Non-blocking UID stamp
+      });
+    }
+  }
   return {
     role: 'employee',
     employees,
@@ -622,10 +631,70 @@ export async function loadSessionAccessAndEmployees(user: User): Promise<{
   };
 }
 
+export async function linkVerifiedEmployeeEmailInFirestore(
+  user: User,
+  employeeId: string,
+): Promise<{ status: 'linked' | 'conflict'; existingMaskedEmail?: string }> {
+  const verifiedEmail = normalizeEmail(user.email);
+  if (!user.emailVerified || !isValidEmailAddress(verifiedEmail)) {
+    throw new Error('Your email address must be verified before linking it to a leave card.');
+  }
+
+  const safeId = sanitizeFirestoreId(employeeId, 'emp');
+  const empPath = `employees/${safeId}`;
+  const empRef = doc(db, 'employees', safeId);
+
+  let snap;
+  try {
+    snap = await getDoc(empRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, empPath);
+  }
+
+  if (!snap.exists()) {
+    throw new Error('The selected employee leave card could not be found.');
+  }
+
+  const data = snap.data() as Record<string, unknown>;
+  const existingEmail = normalizeEmail(
+    typeof data.employeeEmail === 'string' ? data.employeeEmail : '',
+  );
+  const existingUid = typeof data.employeeUid === 'string' ? data.employeeUid : '';
+
+  if (existingEmail && existingEmail !== verifiedEmail && existingUid !== user.uid) {
+    return {
+      status: 'conflict',
+      existingMaskedEmail: maskEmailAddress(existingEmail),
+    };
+  }
+
+  if (existingEmail === verifiedEmail && existingUid === user.uid) {
+    return { status: 'linked' };
+  }
+
+  const linkFields = buildEmployeeSelfEmailLinkFields(user.uid, verifiedEmail);
+  await executeFirestoreWrite(
+    updateDoc(empRef, {
+      ...linkFields,
+      updatedAt: serverTimestamp(),
+    }),
+    OperationType.UPDATE,
+    empPath,
+  );
+
+  return { status: 'linked' };
+}
+
 function redactEmployeeEmailForNameSession(employee: Employee): Employee {
+  const hasLinkedEmail = Boolean(employee.hasLinkedEmail || employee.employeeEmail);
+  const maskedLinkedEmail =
+    employee.maskedLinkedEmail || maskEmailAddress(employee.employeeEmail);
   return {
     ...employee,
     employeeEmail: '',
+    employeeUid: '',
+    hasLinkedEmail,
+    maskedLinkedEmail,
   };
 }
 
@@ -955,6 +1024,7 @@ export async function updateEmployeeInFirestore(
   adminUid: string,
   employeeId: string,
   data: EmployeeInputPayload,
+  options?: { clearLinkedUid?: boolean },
 ): Promise<Omit<EmployeeInputPayload, 'employeeEmail'> & { employeeEmail: string }> {
   const employeePath = `employees/${employeeId}`;
   const payload = buildEmployeeUpdateFields(adminUid, data);
@@ -962,6 +1032,7 @@ export async function updateEmployeeInFirestore(
   await executeFirestoreWrite(
     updateDoc(doc(db, 'employees', employeeId), {
       ...payload,
+      ...(options?.clearLinkedUid ? { employeeUid: '' } : {}),
       updatedAt: serverTimestamp(),
     }),
     OperationType.UPDATE,

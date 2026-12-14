@@ -1,17 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
+  isSignInWithEmailLink,
   onAuthStateChanged,
+  reauthenticateWithPopup,
   sendEmailVerification,
   sendPasswordResetEmail,
+  sendSignInLinkToEmail,
   signInWithEmailAndPassword,
+  signInWithEmailLink,
   signInWithPopup,
   signOut,
   updateProfile,
+  verifyBeforeUpdateEmail,
   type User,
 } from 'firebase/auth';
 import { waitForPendingWrites } from 'firebase/firestore';
-import { Eye, LogOut, Settings, ShieldCheck, UserPlus } from 'lucide-react';
+import { CheckCircle2, Eye, LogOut, Settings, ShieldCheck, UserPlus, X } from 'lucide-react';
 import { AddEmployeeModal } from './components/AddEmployeeModal';
 import { AdminAccessModal } from './components/AdminAccessModal';
 import { AdminDashboard } from './components/AdminDashboard';
@@ -27,7 +32,11 @@ import { NfaLogo } from './components/NfaLogo';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { OfficialLeaveCardSheet } from './components/OfficialLeaveCardSheet';
 import { PrintLeaveCardModal } from './components/PrintLeaveCardModal';
-import { ProfileModal } from './components/ProfileModal';
+import {
+  ProfileModal,
+  type EmailVerificationDraft,
+  type EmailVerificationResult,
+} from './components/ProfileModal';
 import { RosterSummaryView } from './components/RosterSummaryView';
 import { SignOutConfirmModal } from './components/SignOutConfirmModal';
 import { UnauthorizedAccessView } from './components/UnauthorizedAccessView';
@@ -41,7 +50,11 @@ import type {
   UserAccessRole,
   UserProfile,
 } from './types/leave';
-import { formatFirebaseAuthError, normalizeAuthEmail } from './utils/authHelpers';
+import {
+  buildEmailVerificationContinueUrl,
+  formatFirebaseAuthError,
+  normalizeAuthEmail,
+} from './utils/authHelpers';
 import { auth, db, googleProvider } from './utils/firebase';
 import {
   findEmployeeCandidatesByNameInFirestore,
@@ -53,6 +66,7 @@ import {
   deleteEntryInFirestore,
   fetchLinkedUserProfileByEmail,
   fetchProfilesForEmails,
+  linkVerifiedEmployeeEmailInFirestore,
   loadSessionAccessAndEmployees,
   removeAdminInFirestore,
   restoreSampleEmployeesInFirestore,
@@ -72,9 +86,14 @@ import {
 } from './utils/leaveCalculator';
 import {
   loadEmployeeNameSession,
+  loadLocalEmployeeProfileDraft,
+  loadPendingEmployeeVerification,
   loadSelectedEmployeeId,
   saveEmployeeNameSession,
+  saveLocalEmployeeProfileDraft,
+  savePendingEmployeeVerification,
   saveSelectedEmployeeId,
+  type LocalEmployeeProfileDraft,
 } from './utils/storage';
 
 function parseReadableError(error: unknown, fallback: string): string {
@@ -137,6 +156,13 @@ export default function App() {
   const [isSignOutModalOpen, setIsSignOutModalOpen] = useState(false);
   const [isSigningOut, setIsSigningOut] = useState(false);
 
+  const [localEmployeeProfileDraft, setLocalEmployeeProfileDraft] =
+    useState<LocalEmployeeProfileDraft | null>(() =>
+      loadLocalEmployeeProfileDraft(loadSelectedEmployeeId()),
+    );
+  const [profileNotice, setProfileNotice] = useState<string | null>(null);
+  const hasHandledEmailLinkRef = useRef(false);
+
   if (fatalError) {
     throw fatalError;
   }
@@ -147,6 +173,44 @@ export default function App() {
     };
     window.addEventListener('gmp-quota-exceeded', handleQuotaExceeded);
     return () => window.removeEventListener('gmp-quota-exceeded', handleQuotaExceeded);
+  }, []);
+
+  useEffect(() => {
+    if (hasHandledEmailLinkRef.current || typeof window === 'undefined') {
+      return;
+    }
+    const currentUrl = window.location.href;
+    if (!isSignInWithEmailLink(auth, currentUrl)) {
+      return;
+    }
+    hasHandledEmailLinkRef.current = true;
+    const pending = loadPendingEmployeeVerification();
+    if (!pending?.targetEmail) {
+      setAuthError(
+        'Email verification link detected, but the pending verification session was not found on this browser. Please open the link in the same browser where you requested it.',
+      );
+      window.history.replaceState({}, document.title, window.location.pathname);
+      return;
+    }
+
+    setIsSigningIn(true);
+    void signInWithEmailLink(auth, pending.targetEmail, currentUrl)
+      .then(() => {
+        window.history.replaceState({}, document.title, window.location.pathname);
+      })
+      .catch((error) => {
+        savePendingEmployeeVerification(null);
+        setAuthError(
+          formatFirebaseAuthError(
+            error,
+            'Could not complete email link verification. Please request a fresh verification link.',
+          ),
+        );
+        window.history.replaceState({}, document.title, window.location.pathname);
+      })
+      .finally(() => {
+        setIsSigningIn(false);
+      });
   }, []);
 
   useEffect(() => {
@@ -184,7 +248,46 @@ export default function App() {
     setIsDbLoading(true);
     setDbError(null);
     try {
-      const loadedProfile = await syncUserAccountOnLogin(signedInUser);
+      let loadedProfile = await syncUserAccountOnLogin(signedInUser);
+
+      const pending = loadPendingEmployeeVerification();
+      const signedInEmail = normalizeEmail(signedInUser.email);
+      if (
+        pending &&
+        signedInUser.emailVerified &&
+        (pending.allowAnyGoogleEmail ||
+          normalizeEmail(pending.targetEmail) === signedInEmail)
+      ) {
+        savePendingEmployeeVerification(null);
+        const localDraft = loadLocalEmployeeProfileDraft(pending.employeeId);
+        const mergedPhoto = pending.customPhotoURL || localDraft?.customPhotoURL || '';
+        const mergedContact = pending.contactNumber || localDraft?.contactNumber || '';
+
+        if (mergedPhoto || mergedContact) {
+          loadedProfile = await updateUserProfileInFirestore(signedInUser, {
+            customPhotoURL: mergedPhoto,
+            contactNumber: mergedContact,
+          });
+        }
+
+        const linkResult = await linkVerifiedEmployeeEmailInFirestore(
+          signedInUser,
+          pending.employeeId,
+        );
+        if (linkResult.status === 'conflict') {
+          setDbError(
+            `This leave card is already linked to ${linkResult.existingMaskedEmail || 'another verified email address'}. Please verify with that email or contact an administrator.`,
+          );
+        } else {
+          saveLocalEmployeeProfileDraft(null, pending.employeeId);
+          setLocalEmployeeProfileDraft(null);
+          setSelectedEmployeeId(pending.employeeId);
+          setProfileNotice(
+            `Verified ${signedInEmail} and synced your profile picture and contact number.`,
+          );
+        }
+      }
+
       setUserProfile(loadedProfile);
       const normalizedSelfEmail = normalizeEmail(loadedProfile.email);
       if (normalizedSelfEmail) {
@@ -355,6 +458,7 @@ export default function App() {
 
   useEffect(() => {
     saveSelectedEmployeeId(selectedEmployeeId);
+    setLocalEmployeeProfileDraft(loadLocalEmployeeProfileDraft(selectedEmployeeId));
   }, [selectedEmployeeId]);
 
   useEffect(() => {
@@ -570,6 +674,8 @@ export default function App() {
       setIsAdminSettingsModalOpen(false);
       setVerificationError(null);
       setVerificationStatus(null);
+      setProfileNotice(null);
+      savePendingEmployeeVerification(null);
       saveEmployeeNameSession(null);
       setEmployeeNameSession(null);
       setCandidateEmployees([]);
@@ -619,12 +725,34 @@ export default function App() {
     };
   }, [authReady, user, isEmailVerified, selectedEmployeeEmail, isOnline]);
 
-  const selectedEmployeeLinkedProfile = selectedEmployeeEmail
-    ? (linkedProfilesByEmail[selectedEmployeeEmail] ??
-      (userProfile && normalizeEmail(userProfile.email) === selectedEmployeeEmail
-        ? userProfile
-        : null))
-    : null;
+  const selectedEmployeeLinkedProfile = useMemo<UserProfile | null>(() => {
+    if (selectedEmployeeEmail) {
+      return (
+        linkedProfilesByEmail[selectedEmployeeEmail] ??
+        (userProfile && normalizeEmail(userProfile.email) === selectedEmployeeEmail
+          ? userProfile
+          : null)
+      );
+    }
+    if (!user && selectedEmployee && localEmployeeProfileDraft?.employeeId === selectedEmployee.id) {
+      return {
+        uid: 'employee-name-session',
+        displayName: selectedEmployee.name,
+        email: '',
+        photoURL: '',
+        customPhotoURL: localEmployeeProfileDraft.customPhotoURL,
+        contactNumber: localEmployeeProfileDraft.contactNumber,
+      };
+    }
+    return null;
+  }, [
+    selectedEmployeeEmail,
+    linkedProfilesByEmail,
+    userProfile,
+    user,
+    selectedEmployee,
+    localEmployeeProfileDraft,
+  ]);
 
   const computedRows = useMemo(() => {
     if (!selectedEmployee) return [];
@@ -700,7 +828,11 @@ export default function App() {
     setDbError(null);
     try {
       if (editingEmployee) {
-        const sanitized = await updateEmployeeInFirestore(user.uid, editingEmployee.id, data);
+        const emailChanged =
+          normalizeEmail(editingEmployee.employeeEmail) !== normalizeEmail(data.employeeEmail);
+        const sanitized = await updateEmployeeInFirestore(user.uid, editingEmployee.id, data, {
+          clearLinkedUid: emailChanged,
+        });
         setEmployees((prev) =>
           sortEmployeesAlphabetically(
             prev.map((emp) =>
@@ -708,6 +840,7 @@ export default function App() {
                 ? {
                     ...emp,
                     ...sanitized,
+                    ...(emailChanged ? { employeeUid: '' } : {}),
                   }
                 : emp,
             ),
@@ -879,7 +1012,26 @@ export default function App() {
     customPhotoURL: string;
     contactNumber: string;
   }) => {
-    if (!user) return;
+    if (!user) {
+      if (!selectedEmployee) {
+        throw new Error('No employee leave card selected.');
+      }
+      const nextDraft: LocalEmployeeProfileDraft = {
+        employeeId: selectedEmployee.id,
+        customPhotoURL: data.customPhotoURL,
+        contactNumber: data.contactNumber,
+        updatedAt: Date.now(),
+      };
+      saveLocalEmployeeProfileDraft(nextDraft, selectedEmployee.id);
+      setLocalEmployeeProfileDraft(
+        nextDraft.customPhotoURL || nextDraft.contactNumber ? nextDraft : null,
+      );
+      setProfileNotice(
+        'Saved PFP and contact number on this device. Verify an email address in Edit Profile to sync across devices.',
+      );
+      return;
+    }
+
     setIsSaving(true);
     try {
       const updated = await updateUserProfileInFirestore(user, data);
@@ -891,6 +1043,7 @@ export default function App() {
           [normalizedSelfEmail]: updated,
         }));
       }
+      setProfileNotice('Profile picture and contact number updated.');
     } catch (error) {
       const message = parseReadableError(error, 'Failed to update profile settings.');
       if (message.includes('Missing or insufficient permissions')) {
@@ -899,6 +1052,187 @@ export default function App() {
       throw new Error(message);
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const handleSendEmployeeEmailVerification = async (
+    draft: EmailVerificationDraft,
+  ): Promise<EmailVerificationResult> => {
+    if (!selectedEmployee) {
+      throw new Error('No employee leave card is currently selected.');
+    }
+    const targetEmail = normalizeAuthEmail(draft.email);
+    const continueUrl = buildEmailVerificationContinueUrl();
+
+    savePendingEmployeeVerification({
+      employeeId: selectedEmployee.id,
+      targetEmail,
+      customPhotoURL: draft.customPhotoURL,
+      contactNumber: draft.contactNumber,
+      displayName: selectedEmployee.name,
+      createdAt: Date.now(),
+    });
+
+    if (user && isEmailVerified) {
+      try {
+        await linkVerifiedEmployeeEmailInFirestore(user, selectedEmployee.id);
+        await verifyBeforeUpdateEmail(user, targetEmail, {
+          url: continueUrl,
+          handleCodeInApp: true,
+        });
+        return {
+          status: 'link-sent',
+          message: `Verification link sent to ${targetEmail}. Open your inbox and click the link, then return or tap "I've Clicked the Link — Confirm".`,
+        };
+      } catch (error) {
+        const code =
+          typeof error === 'object' && error !== null && 'code' in error
+            ? String((error as { code?: unknown }).code ?? '')
+            : '';
+        if (code === 'auth/requires-recent-login') {
+          return {
+            status: 'requires-recent-login',
+            message:
+              'For security, please re-authenticate before changing your verified email address.',
+          };
+        }
+        savePendingEmployeeVerification(null);
+        throw new Error(
+          formatFirebaseAuthError(
+            error,
+            'Could not send email verification link. Please try again.',
+          ),
+        );
+      }
+    }
+
+    if (draft.password) {
+      try {
+        const credential = await createUserWithEmailAndPassword(auth, targetEmail, draft.password);
+        await updateProfile(credential.user, { displayName: selectedEmployee.name });
+        await sendEmailVerification(credential.user);
+        return {
+          status: 'password-link-sent',
+          message: `Verification link sent to ${targetEmail}. Open your inbox and click the link to finish verifying your email.`,
+        };
+      } catch (error) {
+        savePendingEmployeeVerification(null);
+        throw new Error(
+          formatFirebaseAuthError(
+            error,
+            'Unable to send verification email. Please check your details and try again.',
+          ),
+        );
+      }
+    }
+
+    try {
+      await sendSignInLinkToEmail(auth, targetEmail, {
+        url: continueUrl,
+        handleCodeInApp: true,
+      });
+      return {
+        status: 'link-sent',
+        message: `Verification link sent to ${targetEmail}. Open your inbox and click the link to verify your email and sync your profile.`,
+      };
+    } catch (error) {
+      const code =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code?: unknown }).code ?? '')
+          : '';
+      if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
+        return {
+          status: 'requires-password-fallback',
+          message:
+            'Passwordless email link sign-in is not yet enabled in Firebase Console. Set a quick password below to receive a verification link, or click "Verify with Google".',
+        };
+      }
+      savePendingEmployeeVerification(null);
+      throw new Error(
+        formatFirebaseAuthError(
+          error,
+          'Unable to send verification link right now. Please try again.',
+        ),
+      );
+    }
+  };
+
+  const handleVerifyEmployeeWithGoogle = async (draft: {
+    customPhotoURL: string;
+    contactNumber: string;
+  }) => {
+    if (!selectedEmployee) {
+      throw new Error('No employee leave card is currently selected.');
+    }
+    savePendingEmployeeVerification({
+      employeeId: selectedEmployee.id,
+      targetEmail: '',
+      customPhotoURL: draft.customPhotoURL,
+      contactNumber: draft.contactNumber,
+      displayName: selectedEmployee.name,
+      allowAnyGoogleEmail: true,
+      createdAt: Date.now(),
+    });
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (error) {
+      savePendingEmployeeVerification(null);
+      throw new Error(
+        formatFirebaseAuthError(error, 'Google verification failed. Please try again.'),
+      );
+    }
+  };
+
+  const handleCheckProfileEmailVerified = async (draft: {
+    targetEmail: string;
+    customPhotoURL: string;
+    contactNumber: string;
+  }): Promise<{ verified: boolean; message: string }> => {
+    const currentUser = auth.currentUser;
+    if (!currentUser) {
+      return {
+        verified: false,
+        message: 'Open the verification link sent to your email inbox to finish verification.',
+      };
+    }
+    await currentUser.reload();
+    await currentUser.getIdToken(true);
+    const refreshed = auth.currentUser;
+    const expected = normalizeAuthEmail(draft.targetEmail);
+    const actual = normalizeAuthEmail(refreshed?.email ?? '');
+    if (refreshed?.emailVerified && (!expected || actual === expected)) {
+      if (selectedEmployee) {
+        savePendingEmployeeVerification({
+          employeeId: selectedEmployee.id,
+          targetEmail: actual,
+          customPhotoURL: draft.customPhotoURL,
+          contactNumber: draft.contactNumber,
+          displayName: selectedEmployee.name,
+          createdAt: Date.now(),
+        });
+      }
+      setUser(refreshed);
+      setIsEmailVerified(true);
+      await loadAccountAndEmployees(refreshed);
+      return { verified: true, message: 'Email verified and synced!' };
+    }
+    return {
+      verified: false,
+      message:
+        'Your new email is not verified yet. Please click the verification link in your inbox, then tap again.',
+    };
+  };
+
+  const handleReauthenticateGoogleForEmailChange = async () => {
+    if (!auth.currentUser) {
+      throw new Error('No signed-in user session.');
+    }
+    try {
+      await reauthenticateWithPopup(auth.currentUser, googleProvider);
+    } catch (error) {
+      throw new Error(
+        formatFirebaseAuthError(error, 'Could not re-authenticate with Google. Please try again.'),
+      );
     }
   };
 
@@ -1023,12 +1357,10 @@ export default function App() {
     displayName: user?.displayName || user?.email || employeeDisplayLabel,
     email: user?.email || '',
     photoURL: user?.photoURL || '',
-    customPhotoURL: '',
-    contactNumber: '',
+    customPhotoURL: selectedEmployeeLinkedProfile?.customPhotoURL || '',
+    contactNumber: selectedEmployeeLinkedProfile?.contactNumber || '',
   };
-  const headerAvatarSrc = user
-    ? getSafeAvatarSrc(resolvedProfile.customPhotoURL, user.photoURL)
-    : null;
+  const headerAvatarSrc = getSafeAvatarSrc(resolvedProfile.customPhotoURL, user?.photoURL);
   const activeAccountLabel = user?.email ?? employeeDisplayLabel;
 
   const mapsQuotaBanner = isMapsQuotaExceeded ? (
@@ -1167,56 +1499,39 @@ export default function App() {
           )}
 
           <div className="flex items-center gap-1.5 md:pl-2 md:border-l md:border-slate-200">
-            {user ? (
-              <button
-                type="button"
-                onClick={() =>
-                  isAdmin ? setIsAdminSettingsModalOpen(true) : setIsProfileModalOpen(true)
-                }
-                aria-label={isAdmin ? 'Open admin settings and profile' : 'Edit profile'}
-                title={
-                  isAdmin
-                    ? 'Edit profile picture, contact number, and credentials'
-                    : 'Edit profile picture and contact number'
-                }
-                data-testid="profile-button"
-                className="inline-flex items-center gap-2 min-h-[36px] px-1.5 py-1 rounded-md hover:bg-slate-100 transition-colors cursor-pointer"
-              >
-                {headerAvatarSrc ? (
-                  <img
-                    src={headerAvatarSrc}
-                    alt={resolvedProfile.displayName}
-                    referrerPolicy="no-referrer"
-                    className="w-7 h-7 rounded-full border border-slate-300 object-cover shrink-0"
-                  />
-                ) : (
-                  <div className="w-7 h-7 rounded-full bg-[#1E3A5F] text-white text-xs font-semibold flex items-center justify-center shrink-0">
-                    {resolvedProfile.displayName.slice(0, 1).toUpperCase()}
-                  </div>
-                )}
-                <span
-                  title={resolvedProfile.email || resolvedProfile.displayName}
-                  className="hidden lg:inline max-w-[140px] truncate text-xs font-medium text-slate-700"
-                >
-                  {resolvedProfile.displayName}
-                </span>
-              </button>
-            ) : (
-              <div
-                data-testid="employee-session-badge"
-                className="inline-flex items-center gap-2 min-h-[36px] px-1.5 py-1"
-              >
+            <button
+              type="button"
+              onClick={() =>
+                isAdmin ? setIsAdminSettingsModalOpen(true) : setIsProfileModalOpen(true)
+              }
+              aria-label={isAdmin ? 'Open admin settings and profile' : 'Edit profile'}
+              title={
+                isAdmin
+                  ? 'Edit profile picture, contact number, and credentials'
+                  : 'Edit profile picture, contact number, and verified email'
+              }
+              data-testid={user ? 'profile-button' : 'employee-session-badge'}
+              className="inline-flex items-center gap-2 min-h-[36px] px-1.5 py-1 rounded-md hover:bg-slate-100 transition-colors cursor-pointer"
+            >
+              {headerAvatarSrc ? (
+                <img
+                  src={headerAvatarSrc}
+                  alt={resolvedProfile.displayName}
+                  referrerPolicy="no-referrer"
+                  className="w-7 h-7 rounded-full border border-slate-300 object-cover shrink-0"
+                />
+              ) : (
                 <div className="w-7 h-7 rounded-full bg-[#1E3A5F] text-white text-xs font-semibold flex items-center justify-center shrink-0">
                   {resolvedProfile.displayName.slice(0, 1).toUpperCase()}
                 </div>
-                <span
-                  title={resolvedProfile.displayName}
-                  className="hidden lg:inline max-w-[160px] truncate text-xs font-medium text-slate-700"
-                >
-                  {resolvedProfile.displayName}
-                </span>
-              </div>
-            )}
+              )}
+              <span
+                title={resolvedProfile.email || resolvedProfile.displayName}
+                className="hidden lg:inline max-w-[140px] truncate text-xs font-medium text-slate-700"
+              >
+                {resolvedProfile.displayName}
+              </span>
+            </button>
             <button
               type="button"
               onClick={requestSignOut}
@@ -1242,6 +1557,27 @@ export default function App() {
       >
         <main className="flex-1 w-full min-w-0 p-3 pb-24 sm:p-6 sm:pb-24 md:pb-6 overflow-y-auto print-full-width">
           <div className="max-w-[1240px] w-full min-w-0 mx-auto space-y-4 sm:space-y-5 print-full-width">
+            {profileNotice && (
+              <div
+                role="status"
+                data-testid="profile-notice-banner"
+                className="no-print flex items-center justify-between gap-3 px-4 py-2.5 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-800"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" aria-hidden="true" />
+                  <span>{profileNotice}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setProfileNotice(null)}
+                  aria-label="Dismiss notification"
+                  className="min-h-[28px] min-w-[28px] inline-flex items-center justify-center text-emerald-700 hover:bg-emerald-100 rounded transition-colors cursor-pointer shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            )}
+
             {dbError && (
               <div
                 role="alert"
@@ -1316,6 +1652,7 @@ export default function App() {
                   linkedProfile={selectedEmployeeLinkedProfile}
                   readOnly={!isAdmin}
                   onEditEmployee={handleOpenEditEmployee}
+                  onEditProfile={!isAdmin ? () => setIsProfileModalOpen(true) : undefined}
                   onExportCard={() => setIsExportModalOpen(true)}
                   onPrintCard={() => setIsPrintModalOpen(true)}
                   onDeleteEmployee={() => void handleDeleteEmployee(selectedEmployee.id)}
@@ -1439,14 +1776,22 @@ export default function App() {
         </>
       )}
 
-      {!isAdmin && user && (
+      {!isAdmin && (user || employeeNameSession) && (
         <ProfileModal
           isOpen={isProfileModalOpen}
           profile={resolvedProfile}
           role={userRole}
+          hasVerifiedAuth={Boolean(user && isEmailVerified)}
+          linkedCardEmailHint={
+            selectedEmployee?.hasLinkedEmail ? selectedEmployee.maskedLinkedEmail : ''
+          }
           isSaving={isSaving}
           onClose={() => setIsProfileModalOpen(false)}
           onSave={handleSaveUserProfile}
+          onSendEmailVerification={handleSendEmployeeEmailVerification}
+          onVerifyWithGoogle={handleVerifyEmployeeWithGoogle}
+          onCheckEmailVerified={handleCheckProfileEmailVerified}
+          onReauthenticateGoogle={handleReauthenticateGoogleForEmailChange}
         />
       )}
 
