@@ -364,6 +364,7 @@ export function loadCachedWeatherReport(): WeatherReport | null {
     if (parsed && typeof parsed.locationLabel === 'string') {
       return {
         ...(parsed as WeatherReport),
+        forecastDays: Array.isArray(parsed.forecastDays) ? parsed.forecastDays : [],
         fetchedAtIso:
           typeof parsed.fetchedAtIso === 'string' && parsed.fetchedAtIso.trim()
             ? parsed.fetchedAtIso
