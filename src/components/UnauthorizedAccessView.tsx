@@ -35,7 +35,7 @@ export function UnauthorizedAccessView({
           </div>
 
           <p className="text-sm text-slate-600 leading-relaxed">
-            Your account does not have administrator permissions and is not yet linked to an employee leave card. Ask an administrator to either add your email as an Admin or attach it to your employee leave card for read-only viewing.
+            This email does not have administrator permissions and is not linked to an employee profile. Ask an administrator to grant Admin access, or sign out and use the <strong>Employee</strong> tab with just your surname or full name to view your leave card.
           </p>
 
           <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2">

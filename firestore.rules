@@ -386,12 +386,16 @@ service cloud.firestore {
     }
 
     match /employees/{employeeId} {
+      // Read-only employee sign-in supports bounded lookup by full name or surname without email login
       allow get: if isValidId(employeeId) && (
         isAdmin() ||
-        (isVerifiedAuth() && existing().employeeEmail != '' && existing().employeeEmail == request.auth.token.email.lower())
+        isBoundedString(existing().name, 1, 160)
       );
-      allow list: if isAdmin() ||
-        (isVerifiedAuth() && existing().employeeEmail != '' && existing().employeeEmail == request.auth.token.email.lower());
+      allow list: if isAdmin() || (
+        request.query.limit is int &&
+        request.query.limit > 0 &&
+        request.query.limit <= 100
+      );
       allow create: if isAdmin() &&
         isValidId(employeeId) &&
         isValidEmployeeCard(incoming()) &&
@@ -424,16 +428,14 @@ service cloud.firestore {
       match /entries/{entryId} {
         allow get: if isValidId(employeeId) && isValidId(entryId) && (
           isAdmin() ||
-          (isVerifiedAuth() &&
-            exists(/databases/$(database)/documents/employees/$(employeeId)) &&
-            get(/databases/$(database)/documents/employees/$(employeeId)).data.employeeEmail != '' &&
-            get(/databases/$(database)/documents/employees/$(employeeId)).data.employeeEmail == request.auth.token.email.lower())
+          exists(/databases/$(database)/documents/employees/$(employeeId))
         );
-        allow list: if isAdmin() ||
-          (isVerifiedAuth() &&
-            exists(/databases/$(database)/documents/employees/$(employeeId)) &&
-            get(/databases/$(database)/documents/employees/$(employeeId)).data.employeeEmail != '' &&
-            get(/databases/$(database)/documents/employees/$(employeeId)).data.employeeEmail == request.auth.token.email.lower());
+        allow list: if isAdmin() || (
+          request.query.limit is int &&
+          request.query.limit > 0 &&
+          request.query.limit <= 500 &&
+          exists(/databases/$(database)/documents/employees/$(employeeId))
+        );
         allow create: if isAdmin() &&
           isValidId(employeeId) &&
           isValidId(entryId) &&

@@ -22,6 +22,7 @@ import type {
   UserProfile,
 } from '../types/leave';
 import { OperationType, db, handleFirestoreError } from './firebase';
+import { matchEmployeesByName } from './employeeNameAuth';
 import {
   type EmployeeInputPayload,
   type EntryInputPayload,
@@ -619,6 +620,88 @@ export async function loadSessionAccessAndEmployees(user: User): Promise<{
     employees,
     admins: [],
   };
+}
+
+function redactEmployeeEmailForNameSession(employee: Employee): Employee {
+  return {
+    ...employee,
+    employeeEmail: '',
+  };
+}
+
+export async function findEmployeeCandidatesByNameInFirestore(
+  nameQuery: string,
+): Promise<{ candidates: Employee[]; resolvedEmployees: Employee[] }> {
+  let empSnap;
+  try {
+    empSnap = await getDocs(query(collection(db, 'employees'), limit(100)));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'employees');
+  }
+
+  const employeeDocs = empSnap.docs.map((docSnap) => ({
+    id: docSnap.id,
+    data: docSnap.data() as Record<string, unknown>,
+  }));
+
+  const headerCards = mapStoredDocsToEmployees(employeeDocs, {}).map(
+    redactEmployeeEmailForNameSession,
+  );
+  const matchedHeaders = matchEmployeesByName(headerCards, nameQuery);
+
+  if (matchedHeaders.length === 0) {
+    return { candidates: [], resolvedEmployees: [] };
+  }
+
+  if (matchedHeaders.length === 1) {
+    const matchedDoc = employeeDocs.filter((d) => d.id === matchedHeaders[0].id);
+    const fullEmployees = (await fetchEntriesForEmployees(matchedDoc)).map(
+      redactEmployeeEmailForNameSession,
+    );
+    return {
+      candidates: matchedHeaders,
+      resolvedEmployees: fullEmployees,
+    };
+  }
+
+  return {
+    candidates: matchedHeaders,
+    resolvedEmployees: [],
+  };
+}
+
+export async function loadEmployeeCardsByIdsInFirestore(
+  employeeIds: string[],
+): Promise<Employee[]> {
+  const uniqueIds = Array.from(
+    new Set(employeeIds.map((id) => sanitizeFirestoreId(id, 'emp')).filter(Boolean)),
+  ).slice(0, 10);
+
+  if (uniqueIds.length === 0) return [];
+
+  const docPairs = await Promise.all(
+    uniqueIds.map(async (id) => {
+      const empPath = `employees/${id}`;
+      try {
+        const snap = await getDoc(doc(db, 'employees', id));
+        if (!snap.exists()) return null;
+        return {
+          id: snap.id,
+          data: snap.data() as Record<string, unknown>,
+        };
+      } catch (error) {
+        handleFirestoreError(error, OperationType.GET, empPath);
+      }
+    }),
+  );
+
+  const validDocs = docPairs.filter(
+    (entry): entry is { id: string; data: Record<string, unknown> } => entry !== null,
+  );
+  if (validDocs.length === 0) return [];
+
+  const loaded = await fetchEntriesForEmployees(validDocs);
+  return loaded.map(redactEmployeeEmailForNameSession);
 }
 
 export async function fetchAdminsList(): Promise<AdminRecord[]> {

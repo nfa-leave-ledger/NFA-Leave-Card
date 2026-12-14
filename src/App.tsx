@@ -44,6 +44,8 @@ import type {
 import { formatFirebaseAuthError, normalizeAuthEmail } from './utils/authHelpers';
 import { auth, db, googleProvider } from './utils/firebase';
 import {
+  findEmployeeCandidatesByNameInFirestore,
+  loadEmployeeCardsByIdsInFirestore,
   addAdminInFirestore,
   addEntryInFirestore,
   createEmployeeInFirestore,
@@ -60,6 +62,7 @@ import {
   updateEntryInFirestore,
   updateUserProfileInFirestore,
 } from './utils/firestoreLedger';
+import type { EmployeeNameSession } from './utils/employeeNameAuth';
 import { normalizeEmail } from './utils/firestorePayloads';
 import { getSafeAvatarSrc } from './utils/profileHelpers';
 import {
@@ -67,7 +70,12 @@ import {
   sortEmployeesAlphabetically,
   summarizeLeaveBalances,
 } from './utils/leaveCalculator';
-import { loadSelectedEmployeeId, saveSelectedEmployeeId } from './utils/storage';
+import {
+  loadEmployeeNameSession,
+  loadSelectedEmployeeId,
+  saveEmployeeNameSession,
+  saveSelectedEmployeeId,
+} from './utils/storage';
 
 function parseReadableError(error: unknown, fallback: string): string {
   const raw = error instanceof Error ? error.message : String(error);
@@ -86,6 +94,10 @@ function parseReadableError(error: unknown, fallback: string): string {
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
+  const [employeeNameSession, setEmployeeNameSession] = useState<EmployeeNameSession | null>(() =>
+    loadEmployeeNameSession(),
+  );
+  const [candidateEmployees, setCandidateEmployees] = useState<Employee[]>([]);
   const [isEmailVerified, setIsEmailVerified] = useState(false);
   const [userRole, setUserRole] = useState<UserAccessRole | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
@@ -111,6 +123,7 @@ export default function App() {
   const isOnline = useOnlineStatus();
   const wasOfflineRef = useRef(!isOnline);
   const hasAutoRoutedDashboardRef = useRef(false);
+  const skipNextNameSessionFetchRef = useRef(false);
 
   const [activeView, setActiveView] = useState<ActiveView>('card');
   const [isEmployeeModalOpen, setIsEmployeeModalOpen] = useState(false);
@@ -143,13 +156,19 @@ export default function App() {
       setAuthReady(true);
       setAuthError(null);
       setVerificationError(null);
-      if (!firebaseUser) {
-        setUserRole(null);
-        setUserProfile(null);
-        setEmployees([]);
-        setAdmins([]);
-        setLinkedProfilesByEmail({});
-        setDbError(null);
+      if (firebaseUser) {
+        saveEmployeeNameSession(null);
+        setEmployeeNameSession(null);
+        setCandidateEmployees([]);
+      } else {
+        if (!loadEmployeeNameSession()) {
+          setUserRole(null);
+          setUserProfile(null);
+          setEmployees([]);
+          setAdmins([]);
+          setLinkedProfilesByEmail({});
+          setDbError(null);
+        }
         setVerificationStatus(null);
         setIsSignOutModalOpen(false);
         setIsSigningOut(false);
@@ -226,10 +245,64 @@ export default function App() {
     }
   }, []);
 
+  const loadReadOnlyEmployeeSession = useCallback(async (session: EmployeeNameSession) => {
+    setIsDbLoading(true);
+    setDbError(null);
+    try {
+      const loaded = await loadEmployeeCardsByIdsInFirestore(session.employeeIds);
+      if (loaded.length === 0) {
+        saveEmployeeNameSession(null);
+        setEmployeeNameSession(null);
+        setUserRole(null);
+        setEmployees([]);
+        setAuthError(
+          'Your leave card could not be found. Please re-enter your surname or full name.',
+        );
+        return;
+      }
+      setUserRole('employee');
+      setUserProfile(null);
+      setAdmins([]);
+      setLinkedProfilesByEmail({});
+      setEmployees(loaded);
+      hasAutoRoutedDashboardRef.current = false;
+      setActiveView('card');
+      setSelectedEmployeeId(
+        loaded.some((emp) => emp.id === session.selectedEmployeeId)
+          ? session.selectedEmployeeId
+          : loaded[0].id,
+      );
+    } catch (error) {
+      const message = parseReadableError(error, 'Failed to load your leave card from Firestore.');
+      if (message.includes('Missing or insufficient permissions')) {
+        setFatalError(error instanceof Error ? error : new Error(message));
+      } else if (message.includes('the client is offline')) {
+        setUserRole('employee');
+        setDbError(
+          'You are currently offline and no cached leave card was found on this device yet. Connect to the internet once to view and cache your card.',
+        );
+      } else {
+        setUserRole('employee');
+        setDbError(message);
+      }
+    } finally {
+      setIsDbLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (!authReady || !user || !isEmailVerified) return;
     void loadAccountAndEmployees(user);
   }, [authReady, user, isEmailVerified, loadAccountAndEmployees]);
+
+  useEffect(() => {
+    if (!authReady || user || !employeeNameSession) return;
+    if (skipNextNameSessionFetchRef.current) {
+      skipNextNameSessionFetchRef.current = false;
+      return;
+    }
+    void loadReadOnlyEmployeeSession(employeeNameSession);
+  }, [authReady, user, employeeNameSession, loadReadOnlyEmployeeSession]);
 
   useEffect(() => {
     if (!isOnline) {
@@ -237,7 +310,9 @@ export default function App() {
       return;
     }
 
-    if (!wasOfflineRef.current || !authReady || !user || !isEmailVerified) {
+    const canSyncAdminOrVerified = Boolean(authReady && user && isEmailVerified);
+    const canSyncNameSession = Boolean(authReady && !user && employeeNameSession);
+    if (!wasOfflineRef.current || (!canSyncAdminOrVerified && !canSyncNameSession)) {
       return;
     }
 
@@ -249,7 +324,11 @@ export default function App() {
       try {
         await waitForPendingWrites(db);
         if (!cancelled) {
-          await loadAccountAndEmployees(user);
+          if (user && isEmailVerified) {
+            await loadAccountAndEmployees(user);
+          } else if (employeeNameSession) {
+            await loadReadOnlyEmployeeSession(employeeNameSession);
+          }
         }
       } catch {
         // Keep current cached view; user can retry if network dropped again
@@ -264,7 +343,15 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [isOnline, authReady, user, isEmailVerified, loadAccountAndEmployees]);
+  }, [
+    isOnline,
+    authReady,
+    user,
+    isEmailVerified,
+    employeeNameSession,
+    loadAccountAndEmployees,
+    loadReadOnlyEmployeeSession,
+  ]);
 
   useEffect(() => {
     saveSelectedEmployeeId(selectedEmployeeId);
@@ -280,6 +367,84 @@ export default function App() {
       setSelectedEmployeeId(employees[0].id);
     }
   }, [employees, selectedEmployeeId]);
+
+  const activateEmployeeNameSession = (emp: Employee, queryName: string) => {
+    const nextSession: EmployeeNameSession = {
+      mode: 'employee-name',
+      employeeIds: [emp.id],
+      selectedEmployeeId: emp.id,
+      displayName: emp.name,
+      queryName: queryName.trim(),
+    };
+    skipNextNameSessionFetchRef.current = true;
+    saveEmployeeNameSession(nextSession);
+    setEmployeeNameSession(nextSession);
+    setCandidateEmployees([]);
+    setUserRole('employee');
+    setUserProfile(null);
+    setAdmins([]);
+    setLinkedProfilesByEmail({});
+    setEmployees([emp]);
+    setSelectedEmployeeId(emp.id);
+    hasAutoRoutedDashboardRef.current = false;
+    setActiveView('card');
+    setDbError(null);
+  };
+
+  const handleEmployeeNameLookup = async (fullNameOrSurname: string) => {
+    setIsSigningIn(true);
+    setAuthError(null);
+    setCandidateEmployees([]);
+    try {
+      const { candidates, resolvedEmployees } =
+        await findEmployeeCandidatesByNameInFirestore(fullNameOrSurname);
+
+      if (candidates.length === 0) {
+        setAuthError(
+          `No leave card found for "${fullNameOrSurname.trim()}". Try entering your surname only (e.g. AMOYAN) or check with an administrator.`,
+        );
+        return;
+      }
+
+      if (resolvedEmployees.length === 1) {
+        activateEmployeeNameSession(resolvedEmployees[0], fullNameOrSurname);
+        return;
+      }
+
+      if (candidates.length > 1) {
+        setCandidateEmployees(candidates);
+      }
+    } catch (error) {
+      const message = parseReadableError(error, 'Unable to look up your leave card.');
+      if (message.includes('the client is offline')) {
+        setAuthError(
+          'You are currently offline. Connect to the internet once to look up and cache your leave card.',
+        );
+      } else {
+        setAuthError(message);
+      }
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleSelectEmployeeCandidate = async (candidate: Employee) => {
+    setIsSigningIn(true);
+    setAuthError(null);
+    try {
+      const loaded = await loadEmployeeCardsByIdsInFirestore([candidate.id]);
+      if (loaded.length === 0) {
+        setAuthError('That leave card is no longer available. Please search again.');
+        setCandidateEmployees([]);
+        return;
+      }
+      activateEmployeeNameSession(loaded[0], candidate.name);
+    } catch (error) {
+      setAuthError(parseReadableError(error, 'Unable to open the selected leave card.'));
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
 
   const handleGoogleSignIn = async () => {
     setIsSigningIn(true);
@@ -405,14 +570,24 @@ export default function App() {
       setIsAdminSettingsModalOpen(false);
       setVerificationError(null);
       setVerificationStatus(null);
-      await signOut(auth);
+      saveEmployeeNameSession(null);
+      setEmployeeNameSession(null);
+      setCandidateEmployees([]);
+      setUserRole(null);
+      setEmployees([]);
+      setAdmins([]);
+      setLinkedProfilesByEmail({});
+      setDbError(null);
+      if (auth.currentUser) {
+        await signOut(auth);
+      }
       setIsSignOutModalOpen(false);
     } finally {
       setIsSigningOut(false);
     }
   };
 
-  const isAdmin = userRole === 'admin';
+  const isAdmin = Boolean(user) && userRole === 'admin';
   const isReadOnlyEmployee = userRole === 'employee';
 
   const selectedEmployee = useMemo(
@@ -778,11 +953,15 @@ export default function App() {
     );
   }
 
-  if (!user) {
+  if (!user && !employeeNameSession) {
     return (
       <GoogleSignInGate
         isSigningIn={isSigningIn}
         errorMessage={authError}
+        candidateEmployees={candidateEmployees}
+        onEmployeeNameLookup={handleEmployeeNameLookup}
+        onSelectEmployeeCandidate={handleSelectEmployeeCandidate}
+        onClearEmployeeCandidates={() => setCandidateEmployees([])}
         onGoogleSignIn={handleGoogleSignIn}
         onEmailSignIn={handleEmailSignIn}
         onEmailSignUp={handleEmailSignUp}
@@ -792,7 +971,7 @@ export default function App() {
     );
   }
 
-  if (!isEmailVerified) {
+  if (user && !isEmailVerified) {
     return (
       <>
         <EmailVerificationGate
@@ -816,7 +995,7 @@ export default function App() {
     );
   }
 
-  if (userRole === 'unauthorized' && !isDbLoading) {
+  if (user && userRole === 'unauthorized' && !isDbLoading) {
     return (
       <>
         <UnauthorizedAccessView
@@ -837,15 +1016,20 @@ export default function App() {
   }
 
   const canViewEmployees = isAdmin || (isReadOnlyEmployee && employees.length > 1);
+  const employeeDisplayLabel =
+    selectedEmployee?.name || employeeNameSession?.displayName || 'Employee';
   const resolvedProfile: UserProfile = userProfile ?? {
-    uid: user.uid,
-    displayName: user.displayName || user.email || 'NFA User',
-    email: user.email || '',
-    photoURL: user.photoURL || '',
+    uid: user?.uid ?? 'employee-name-session',
+    displayName: user?.displayName || user?.email || employeeDisplayLabel,
+    email: user?.email || '',
+    photoURL: user?.photoURL || '',
     customPhotoURL: '',
     contactNumber: '',
   };
-  const headerAvatarSrc = getSafeAvatarSrc(resolvedProfile.customPhotoURL, user.photoURL);
+  const headerAvatarSrc = user
+    ? getSafeAvatarSrc(resolvedProfile.customPhotoURL, user.photoURL)
+    : null;
+  const activeAccountLabel = user?.email ?? employeeDisplayLabel;
 
   const mapsQuotaBanner = isMapsQuotaExceeded ? (
     <div
@@ -983,39 +1167,56 @@ export default function App() {
           )}
 
           <div className="flex items-center gap-1.5 md:pl-2 md:border-l md:border-slate-200">
-            <button
-              type="button"
-              onClick={() =>
-                isAdmin ? setIsAdminSettingsModalOpen(true) : setIsProfileModalOpen(true)
-              }
-              aria-label={isAdmin ? 'Open admin settings and profile' : 'Edit profile'}
-              title={
-                isAdmin
-                  ? 'Edit profile picture, contact number, and credentials'
-                  : 'Edit profile picture and contact number'
-              }
-              data-testid="profile-button"
-              className="inline-flex items-center gap-2 min-h-[36px] px-1.5 py-1 rounded-md hover:bg-slate-100 transition-colors cursor-pointer"
-            >
-              {headerAvatarSrc ? (
-                <img
-                  src={headerAvatarSrc}
-                  alt={resolvedProfile.displayName}
-                  referrerPolicy="no-referrer"
-                  className="w-7 h-7 rounded-full border border-slate-300 object-cover shrink-0"
-                />
-              ) : (
+            {user ? (
+              <button
+                type="button"
+                onClick={() =>
+                  isAdmin ? setIsAdminSettingsModalOpen(true) : setIsProfileModalOpen(true)
+                }
+                aria-label={isAdmin ? 'Open admin settings and profile' : 'Edit profile'}
+                title={
+                  isAdmin
+                    ? 'Edit profile picture, contact number, and credentials'
+                    : 'Edit profile picture and contact number'
+                }
+                data-testid="profile-button"
+                className="inline-flex items-center gap-2 min-h-[36px] px-1.5 py-1 rounded-md hover:bg-slate-100 transition-colors cursor-pointer"
+              >
+                {headerAvatarSrc ? (
+                  <img
+                    src={headerAvatarSrc}
+                    alt={resolvedProfile.displayName}
+                    referrerPolicy="no-referrer"
+                    className="w-7 h-7 rounded-full border border-slate-300 object-cover shrink-0"
+                  />
+                ) : (
+                  <div className="w-7 h-7 rounded-full bg-[#1E3A5F] text-white text-xs font-semibold flex items-center justify-center shrink-0">
+                    {resolvedProfile.displayName.slice(0, 1).toUpperCase()}
+                  </div>
+                )}
+                <span
+                  title={resolvedProfile.email || resolvedProfile.displayName}
+                  className="hidden lg:inline max-w-[140px] truncate text-xs font-medium text-slate-700"
+                >
+                  {resolvedProfile.displayName}
+                </span>
+              </button>
+            ) : (
+              <div
+                data-testid="employee-session-badge"
+                className="inline-flex items-center gap-2 min-h-[36px] px-1.5 py-1"
+              >
                 <div className="w-7 h-7 rounded-full bg-[#1E3A5F] text-white text-xs font-semibold flex items-center justify-center shrink-0">
                   {resolvedProfile.displayName.slice(0, 1).toUpperCase()}
                 </div>
-              )}
-              <span
-                title={resolvedProfile.email || resolvedProfile.displayName}
-                className="hidden lg:inline max-w-[140px] truncate text-xs font-medium text-slate-700"
-              >
-                {resolvedProfile.displayName}
-              </span>
-            </button>
+                <span
+                  title={resolvedProfile.displayName}
+                  className="hidden lg:inline max-w-[160px] truncate text-xs font-medium text-slate-700"
+                >
+                  {resolvedProfile.displayName}
+                </span>
+              </div>
+            )}
             <button
               type="button"
               onClick={requestSignOut}
@@ -1050,7 +1251,13 @@ export default function App() {
                 <div className="flex items-center gap-2 shrink-0">
                   <button
                     type="button"
-                    onClick={() => void loadAccountAndEmployees(user)}
+                    onClick={() => {
+                      if (user) {
+                        void loadAccountAndEmployees(user);
+                      } else if (employeeNameSession) {
+                        void loadReadOnlyEmployeeSession(employeeNameSession);
+                      }
+                    }}
                     className="px-2.5 py-1 font-medium text-red-800 bg-white border border-red-300 rounded hover:bg-red-100 hover:border-red-400 transition-colors cursor-pointer"
                   >
                     Retry
@@ -1072,7 +1279,7 @@ export default function App() {
                   Loading leave ledger from Firebase...
                 </p>
               </section>
-            ) : isAdmin && activeView === 'dashboard' ? (
+            ) : isAdmin && user && activeView === 'dashboard' ? (
               <AdminDashboard
                 currentUserEmail={user.email ?? ''}
                 currentProfile={resolvedProfile}
@@ -1180,7 +1387,7 @@ export default function App() {
         </div>
       )}
 
-      {isAdmin && (
+      {isAdmin && user && (
         <>
           <AddEmployeeModal
             isOpen={isEmployeeModalOpen}
@@ -1232,7 +1439,7 @@ export default function App() {
         </>
       )}
 
-      {!isAdmin && (
+      {!isAdmin && user && (
         <ProfileModal
           isOpen={isProfileModalOpen}
           profile={resolvedProfile}
@@ -1245,7 +1452,7 @@ export default function App() {
 
       <SignOutConfirmModal
         isOpen={isSignOutModalOpen}
-        userEmail={user.email}
+        userEmail={activeAccountLabel}
         isSigningOut={isSigningOut}
         onCancel={() => setIsSignOutModalOpen(false)}
         onConfirm={() => void handleConfirmSignOut()}

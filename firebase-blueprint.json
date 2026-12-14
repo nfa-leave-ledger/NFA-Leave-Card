@@ -401,7 +401,7 @@
     },
     "/employees/{employeeId}": {
       "schema": { "$ref": "#/entities/EmployeeCard" },
-      "description": "Shared NFA Employee Leave Cards managed by admins and readable in read-only mode by the linked employee."
+      "description": "Shared NFA Employee Leave Cards managed by admins and readable in bounded read-only mode by matching employees via full name or surname."
     },
     "/employees/{employeeId}/entries/{entryId}": {
       "schema": { "$ref": "#/entities/LeaveEntryRecord" },

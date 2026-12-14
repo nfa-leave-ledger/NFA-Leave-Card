@@ -1,8 +1,10 @@
 import { SEED_EMPLOYEES } from '../data/seedEmployees';
 import type { Employee } from '../types/leave';
+import type { EmployeeNameSession } from './employeeNameAuth';
 
 const STORAGE_KEY = 'nfa_leave_card_employees_v1';
 const SELECTED_EMPLOYEE_KEY = 'nfa_leave_card_selected_employee_v1';
+const EMPLOYEE_NAME_SESSION_KEY = 'nfa_leave_card_employee_name_session_v1';
 
 export function loadEmployees(): Employee[] {
   try {
@@ -43,6 +45,52 @@ export function saveSelectedEmployeeId(id: string | null): void {
       window.localStorage.setItem(SELECTED_EMPLOYEE_KEY, id);
     } else {
       window.localStorage.removeItem(SELECTED_EMPLOYEE_KEY);
+    }
+  } catch {
+    // Ignore storage errors gracefully
+  }
+}
+
+export function loadEmployeeNameSession(): EmployeeNameSession | null {
+  try {
+    const raw = window.localStorage.getItem(EMPLOYEE_NAME_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<EmployeeNameSession>;
+    if (
+      parsed?.mode !== 'employee-name' ||
+      !Array.isArray(parsed.employeeIds) ||
+      parsed.employeeIds.length === 0 ||
+      typeof parsed.selectedEmployeeId !== 'string' ||
+      !parsed.selectedEmployeeId ||
+      typeof parsed.displayName !== 'string' ||
+      typeof parsed.queryName !== 'string'
+    ) {
+      return null;
+    }
+    const validIds = parsed.employeeIds.filter(
+      (id): id is string => typeof id === 'string' && id.trim().length > 0,
+    );
+    if (validIds.length === 0) return null;
+    return {
+      mode: 'employee-name',
+      employeeIds: validIds,
+      selectedEmployeeId: validIds.includes(parsed.selectedEmployeeId)
+        ? parsed.selectedEmployeeId
+        : validIds[0],
+      displayName: parsed.displayName,
+      queryName: parsed.queryName,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveEmployeeNameSession(session: EmployeeNameSession | null): void {
+  try {
+    if (session) {
+      window.localStorage.setItem(EMPLOYEE_NAME_SESSION_KEY, JSON.stringify(session));
+    } else {
+      window.localStorage.removeItem(EMPLOYEE_NAME_SESSION_KEY);
     }
   } catch {
     // Ignore storage errors gracefully

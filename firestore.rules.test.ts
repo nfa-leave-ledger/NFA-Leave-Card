@@ -277,19 +277,21 @@ function evaluateEmployeeRead(
   op: 'get' | 'list',
   adminsDb: Record<string, { email: string }>,
   employeeId: string,
-  existingData: { employeeEmail: string },
+  existingData: { employeeEmail: string; name?: string },
+  queryLimit?: number | null,
 ): 'ALLOW' | 'PERMISSION_DENIED' {
   if (op === 'get' && !isValidId(employeeId)) return 'PERMISSION_DENIED';
   if (isAdmin(auth, adminsDb)) return 'ALLOW';
-  if (
-    auth &&
-    auth.emailVerified &&
-    existingData.employeeEmail !== '' &&
-    existingData.employeeEmail === auth.email.toLowerCase()
-  ) {
-    return 'ALLOW';
+  const hasValidName = isBoundedString(existingData.name ?? '', 1, 160);
+  if (op === 'get') {
+    return hasValidName ? 'ALLOW' : 'PERMISSION_DENIED';
   }
-  return 'PERMISSION_DENIED';
+  return typeof queryLimit === 'number' &&
+    Number.isInteger(queryLimit) &&
+    queryLimit > 0 &&
+    queryLimit <= 100
+    ? 'ALLOW'
+    : 'PERMISSION_DENIED';
 }
 
 function evaluateEmployeeWrite(
@@ -435,9 +437,12 @@ test('Dirty Dozen 1-5: Auth, PII isolation, admin privilege escalation, primary 
     [emailKey('coadmin@gmail.com')]: { email: 'coadmin@gmail.com' },
   };
 
-  // 1. Unauthenticated read
+  // 1. Unauthenticated PII/admin read denied; bounded read-only employee card lookup allowed
   assert.equal(evaluateUserRead(null, 'get', 'uid-primary'), 'PERMISSION_DENIED');
-  assert.equal(evaluateEmployeeRead(null, 'get', adminsDb, 'emp-1', { employeeEmail: 'juan@gmail.com' }), 'PERMISSION_DENIED');
+  assert.equal(evaluateEmployeeRead(null, 'get', adminsDb, 'emp-1', { employeeEmail: '', name: 'AMOYAN, MARK RAY E.' }), 'ALLOW');
+  assert.equal(evaluateEmployeeRead(null, 'list', adminsDb, 'emp-1', { employeeEmail: '', name: 'AMOYAN, MARK RAY E.' }, 100), 'ALLOW');
+  assert.equal(evaluateEmployeeRead(null, 'list', adminsDb, 'emp-1', { employeeEmail: '', name: 'AMOYAN, MARK RAY E.' }, null), 'PERMISSION_DENIED');
+  assert.equal(evaluateEmployeeRead(null, 'list', adminsDb, 'emp-1', { employeeEmail: '', name: 'AMOYAN, MARK RAY E.' }, 250), 'PERMISSION_DENIED');
 
   // 2. Cross-user PII read
   assert.equal(evaluateUserRead(empAuth, 'get', 'uid-primary'), 'PERMISSION_DENIED');
@@ -605,10 +610,15 @@ test('Dirty Dozen 6-12: Read-only self-view isolation, mutation blocking, ghost 
     updatedAt: REQUEST_TIME,
   };
 
-  // 6. Employee Ana cannot view Juan's card or an unassigned card; Juan CAN view his own
-  assert.equal(evaluateEmployeeRead(anaAuth, 'get', adminsDb, 'emp-1', { employeeEmail: 'juan@gmail.com' }), 'PERMISSION_DENIED');
-  assert.equal(evaluateEmployeeRead(anaAuth, 'list', adminsDb, 'emp-2', { employeeEmail: '' }), 'PERMISSION_DENIED');
-  assert.equal(evaluateEmployeeRead(juanAuth, 'get', adminsDb, 'emp-1', { employeeEmail: 'juan@gmail.com' }), 'ALLOW');
+  // 6. Read-only lookup requires bounded query and valid IDs; unauthenticated/employee writes remain denied
+  assert.equal(evaluateEmployeeRead(anaAuth, 'get', adminsDb, '../bad', { employeeEmail: 'juan@gmail.com', name: 'DELA CRUZ, JUAN' }), 'PERMISSION_DENIED');
+  assert.equal(evaluateEmployeeRead(anaAuth, 'get', adminsDb, 'emp-2', { employeeEmail: '', name: '' }), 'PERMISSION_DENIED');
+  assert.equal(evaluateEmployeeRead(anaAuth, 'list', adminsDb, 'emp-2', { employeeEmail: '', name: '' }, 500), 'PERMISSION_DENIED');
+  assert.equal(evaluateEmployeeRead(juanAuth, 'get', adminsDb, 'emp-1', { employeeEmail: 'juan@gmail.com', name: 'DELA CRUZ, JUAN' }), 'ALLOW');
+  assert.equal(
+    evaluateEmployeeWrite(null, 'update', adminsDb, 'emp-1', { ...validEmployee, initialVlBalance: 999 }, validEmployee),
+    'PERMISSION_DENIED',
+  );
 
   // 7 & 8. Read-only employee Juan cannot update own card or create leave entry
   assert.equal(
