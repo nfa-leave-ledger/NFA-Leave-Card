@@ -15,7 +15,6 @@ import {
   EyeOff,
   KeyRound,
   Mail,
-  MapPin,
   Phone,
   RotateCcw,
   Save,
@@ -33,12 +32,6 @@ import {
   normalizeContactNumber,
   validateContactNumber,
 } from '../utils/profileHelpers';
-import {
-  NFA_WEATHER_PRESETS,
-  type SavedWeatherPreference,
-  loadWeatherLocationPreference,
-  saveWeatherLocationPreference,
-} from '../utils/weatherApi';
 
 interface AdminSettingsModalProps {
   isOpen: boolean;
@@ -53,7 +46,6 @@ interface AdminSettingsModalProps {
     contactNumber: string;
   }) => Promise<void>;
   onOpenManageAdmins: () => void;
-  onWeatherPreferenceChanged: () => void;
 }
 
 type SettingsTab = 'profile' | 'credentials';
@@ -67,7 +59,6 @@ export function AdminSettingsModal({
   onClose,
   onSaveProfile,
   onOpenManageAdmins,
-  onWeatherPreferenceChanged,
 }: AdminSettingsModalProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>('profile');
 
@@ -75,7 +66,6 @@ export function AdminSettingsModal({
   const [displayName, setDisplayName] = useState(profile.displayName);
   const [customPhotoURL, setCustomPhotoURL] = useState(profile.customPhotoURL);
   const [contactNumber, setContactNumber] = useState(profile.contactNumber);
-  const [weatherPresetId, setWeatherPresetId] = useState(() => loadWeatherLocationPreference().presetId);
   const [isProcessingImage, setIsProcessingImage] = useState(false);
 
   // Credentials fields
@@ -102,7 +92,6 @@ export function AdminSettingsModal({
     setDisplayName(profile.displayName);
     setCustomPhotoURL(profile.customPhotoURL);
     setContactNumber(profile.contactNumber);
-    setWeatherPresetId(loadWeatherLocationPreference().presetId);
     setCurrentPassword('');
     setNewPassword('');
     setConfirmNewPassword('');
@@ -166,25 +155,12 @@ export function AdminSettingsModal({
     setError(null);
     setStatusMessage(null);
     try {
-      const chosenPreset = NFA_WEATHER_PRESETS.find((p) => p.id === weatherPresetId);
-      if (chosenPreset) {
-        const pref: SavedWeatherPreference = {
-          mode: 'preset',
-          presetId: chosenPreset.id,
-          label: chosenPreset.city,
-          latitude: chosenPreset.latitude,
-          longitude: chosenPreset.longitude,
-        };
-        saveWeatherLocationPreference(pref);
-        onWeatherPreferenceChanged();
-      }
-
       await onSaveProfile({
         displayName: trimmedName,
         customPhotoURL,
         contactNumber: normalizeContactNumber(contactNumber),
       });
-      setStatusMessage('Admin profile picture, name, contact number, and preferences saved.');
+      setStatusMessage('Admin profile picture, name, and contact number saved.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save your settings.');
     }
@@ -288,7 +264,7 @@ export function AdminSettingsModal({
               Admin Settings
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Edit your profile picture, display details, weather branch, and sign-in credentials.
+              Edit your profile picture, display details, and sign-in credentials.
             </p>
           </div>
           <button
@@ -481,36 +457,6 @@ export function AdminSettingsModal({
                     placeholder="e.g. +63 917 123 4567"
                     className="w-full pl-9 pr-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
                   />
-                </div>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="admin-settings-weather-branch"
-                  className="block text-xs font-medium text-slate-700 mb-1"
-                >
-                  Default Dashboard Weather Location
-                </label>
-                <div className="relative">
-                  <MapPin
-                    className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                    aria-hidden="true"
-                  />
-                  <select
-                    id="admin-settings-weather-branch"
-                    value={weatherPresetId === 'gps' ? 'custom' : weatherPresetId}
-                    onChange={(e) => setWeatherPresetId(e.target.value)}
-                    className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
-                  >
-                    {weatherPresetId === 'gps' && (
-                      <option value="custom">Custom GPS Coordinates</option>
-                    )}
-                    {NFA_WEATHER_PRESETS.map((preset) => (
-                      <option key={preset.id} value={preset.id}>
-                        {preset.label}
-                      </option>
-                    ))}
-                  </select>
                 </div>
               </div>
 

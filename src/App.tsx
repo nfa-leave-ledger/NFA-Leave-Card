@@ -117,7 +117,6 @@ export default function App() {
   const [isAdminModalOpen, setIsAdminModalOpen] = useState(false);
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const [isAdminSettingsModalOpen, setIsAdminSettingsModalOpen] = useState(false);
-  const [weatherRefreshSignal, setWeatherRefreshSignal] = useState(0);
   const [isMapsQuotaExceeded, setIsMapsQuotaExceeded] = useState(false);
   const [editingEmployee, setEditingEmployee] = useState<Employee | null>(null);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
@@ -1082,7 +1081,6 @@ export default function App() {
                 profilesByEmail={linkedProfilesByEmail}
                 isOnline={isOnline}
                 isBusy={isSaving || isDbLoading}
-                weatherRefreshSignal={weatherRefreshSignal}
                 onOpenEmployeeCard={(id) => {
                   setSelectedEmployeeId(id);
                   setActiveView('card');
@@ -1212,7 +1210,6 @@ export default function App() {
             onClose={() => setIsAdminSettingsModalOpen(false)}
             onSaveProfile={handleSaveAdminSettings}
             onOpenManageAdmins={() => setIsAdminModalOpen(true)}
-            onWeatherPreferenceChanged={() => setWeatherRefreshSignal((n) => n + 1)}
           />
         </>
       )}

@@ -118,7 +118,6 @@ interface AdminDashboardProps {
   profilesByEmail: Record<string, UserProfile | null>;
   isOnline: boolean;
   isBusy: boolean;
-  weatherRefreshSignal: number;
   onOpenEmployeeCard: (employeeId: string) => void;
   onEditEmployee: (employee: Employee) => void;
   onAddEmployee: () => void;
@@ -134,7 +133,6 @@ export function AdminDashboard({
   profilesByEmail,
   isOnline,
   isBusy,
-  weatherRefreshSignal,
   onOpenEmployeeCard,
   onEditEmployee,
   onAddEmployee,
@@ -205,7 +203,7 @@ export function AdminDashboard({
       return;
     }
     void loadWeather(latestPref);
-  }, [isOnline, weatherRefreshSignal, loadWeather]);
+  }, [isOnline, loadWeather]);
 
   useEffect(() => {
     const handleVisibilityOrFocus = () => {
