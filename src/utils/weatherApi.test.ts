@@ -5,8 +5,10 @@ import {
   doesCachedReportMatchPreference,
   isQuotaExceededApiError,
   isWeatherReportStale,
+  mapWmoWeatherCode,
   parseCurrentConditionsPayload,
   parseDailyForecastPayload,
+  parseOpenMeteoPayload,
 } from './weatherApi';
 
 test('isQuotaExceededApiError flags 429 and RESOURCE_EXHAUSTED without false positives on 404/500', () => {
@@ -130,4 +132,51 @@ test('parseCurrentConditionsPayload formats Google Weather API payload and stale
   const fetchedMs = Date.parse(fetchedAt);
   assert.equal(isWeatherReportStale(report, fetchedMs + 2 * 60 * 1000), false);
   assert.equal(isWeatherReportStale(report, fetchedMs + 15 * 60 * 1000), true);
+});
+
+test('parseOpenMeteoPayload and mapWmoWeatherCode produce complete live WeatherReport', () => {
+  assert.equal(mapWmoWeatherCode(51).conditionType, 'DRIZZLE');
+  assert.equal(mapWmoWeatherCode(95).conditionText, 'Thunderstorm');
+
+  const report = parseOpenMeteoPayload(
+    {
+      timezone: 'Asia/Manila',
+      current: {
+        time: '2026-12-14T08:30',
+        temperature_2m: 27.1,
+        relative_humidity_2m: 84,
+        apparent_temperature: 31.9,
+        is_day: 1,
+        weather_code: 51,
+        wind_speed_10m: 9.1,
+        wind_direction_10m: 30,
+      },
+      hourly: {
+        time: ['2026-12-14T08:00'],
+        precipitation_probability: [42],
+      },
+      daily: {
+        time: ['2026-12-14', '2026-12-15', '2026-12-16'],
+        weather_code: [51, 2, 0],
+        temperature_2m_max: [31.5, 32.0, 32.8],
+        temperature_2m_min: [24.0, 23.8, 24.2],
+        precipitation_probability_max: [65, 20, 10],
+      },
+    },
+    { label: 'Tagum City', latitude: 7.47, longitude: 125.83 },
+    '2026-12-14T00:35:00.000Z',
+  );
+
+  assert.equal(report.locationLabel, 'Tagum City');
+  assert.equal(report.temperatureC, 27.1);
+  assert.equal(report.feelsLikeC, 31.9);
+  assert.equal(report.conditionText, 'Light drizzle');
+  assert.equal(report.humidityPercent, 84);
+  assert.equal(report.windKph, 9.1);
+  assert.equal(report.windCardinal, 'NNE');
+  assert.equal(report.rainChancePercent, 42);
+  assert.equal(report.forecastDays.length, 3);
+  assert.equal(report.forecastDays[0].dateKey, '2026-12-14');
+  assert.equal(report.forecastDays[1].conditionText, 'Partly cloudy');
+  assert.equal(report.forecastDays[2].maxTempC, 32.8);
 });

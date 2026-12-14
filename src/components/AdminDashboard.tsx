@@ -4,17 +4,24 @@ import {
   Calendar as CalendarIcon,
   ChevronLeft,
   ChevronRight,
+  Cloud,
+  CloudDrizzle,
+  CloudFog,
+  CloudLightning,
+  CloudRain,
   CloudSun,
   Compass,
   Crown,
   Droplets,
   MapPin,
+  Moon,
   Pencil,
   Phone,
   RefreshCw,
   Search,
   Settings,
   ShieldCheck,
+  Sun,
   UserPlus,
   Users,
   Wind,
@@ -71,6 +78,36 @@ function formatWeatherUpdatedTime(isoString: string | undefined): string {
     hour: 'numeric',
     minute: '2-digit',
   });
+}
+
+function renderFallbackWeatherIcon(conditionType: string, isDaytime: boolean) {
+  switch (conditionType) {
+    case 'THUNDERSTORM':
+      return <CloudLightning className="w-7 h-7 text-amber-600" aria-hidden="true" />;
+    case 'RAIN':
+      return <CloudRain className="w-7 h-7 text-sky-700" aria-hidden="true" />;
+    case 'DRIZZLE':
+      return <CloudDrizzle className="w-7 h-7 text-sky-600" aria-hidden="true" />;
+    case 'FOG':
+      return <CloudFog className="w-7 h-7 text-slate-600" aria-hidden="true" />;
+    case 'CLOUDY':
+      return <Cloud className="w-7 h-7 text-slate-600" aria-hidden="true" />;
+    case 'PARTLY_CLOUDY':
+    case 'MOSTLY_CLEAR':
+      return isDaytime ? (
+        <CloudSun className="w-7 h-7 text-sky-700" aria-hidden="true" />
+      ) : (
+        <Moon className="w-7 h-7 text-indigo-600" aria-hidden="true" />
+      );
+    case 'CLEAR':
+      return isDaytime ? (
+        <Sun className="w-7 h-7 text-amber-500" aria-hidden="true" />
+      ) : (
+        <Moon className="w-7 h-7 text-indigo-600" aria-hidden="true" />
+      );
+    default:
+      return <CloudSun className="w-7 h-7 text-sky-700" aria-hidden="true" />;
+  }
 }
 
 interface AdminDashboardProps {
@@ -723,7 +760,7 @@ export function AdminDashboard({
 
               {isLoadingWeather && !weatherReport ? (
                 <div className="py-5 text-center text-xs text-slate-500">
-                  Loading Google Maps Weather data...
+                  Loading real-time weather data...
                 </div>
               ) : weatherReport ? (
                 <>
@@ -765,7 +802,10 @@ export function AdminDashboard({
                           className="w-10 h-10 object-contain"
                         />
                       ) : (
-                        <CloudSun className="w-7 h-7 text-sky-700" aria-hidden="true" />
+                        renderFallbackWeatherIcon(
+                          weatherReport.conditionType,
+                          weatherReport.isDaytime,
+                        )
                       )}
                     </div>
                   </div>

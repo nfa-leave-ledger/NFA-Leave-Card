@@ -387,24 +387,209 @@ export function saveCachedWeatherReport(report: WeatherReport): void {
   }
 }
 
+export function mapWmoWeatherCode(code: unknown): { conditionText: string; conditionType: string } {
+  const numeric = typeof code === 'number' && Number.isFinite(code) ? Math.round(code) : -1;
+  switch (numeric) {
+    case 0:
+      return { conditionText: 'Clear sky', conditionType: 'CLEAR' };
+    case 1:
+      return { conditionText: 'Mainly clear', conditionType: 'MOSTLY_CLEAR' };
+    case 2:
+      return { conditionText: 'Partly cloudy', conditionType: 'PARTLY_CLOUDY' };
+    case 3:
+      return { conditionText: 'Overcast', conditionType: 'CLOUDY' };
+    case 45:
+    case 48:
+      return { conditionText: 'Foggy', conditionType: 'FOG' };
+    case 51:
+      return { conditionText: 'Light drizzle', conditionType: 'DRIZZLE' };
+    case 53:
+      return { conditionText: 'Moderate drizzle', conditionType: 'DRIZZLE' };
+    case 55:
+      return { conditionText: 'Dense drizzle', conditionType: 'DRIZZLE' };
+    case 56:
+    case 57:
+      return { conditionText: 'Freezing drizzle', conditionType: 'DRIZZLE' };
+    case 61:
+      return { conditionText: 'Light rain', conditionType: 'RAIN' };
+    case 63:
+      return { conditionText: 'Moderate rain', conditionType: 'RAIN' };
+    case 65:
+      return { conditionText: 'Heavy rain', conditionType: 'RAIN' };
+    case 66:
+    case 67:
+      return { conditionText: 'Freezing rain', conditionType: 'RAIN' };
+    case 71:
+    case 73:
+    case 75:
+    case 77:
+      return { conditionText: 'Snow', conditionType: 'SNOW' };
+    case 80:
+      return { conditionText: 'Light rain showers', conditionType: 'RAIN' };
+    case 81:
+      return { conditionText: 'Rain showers', conditionType: 'RAIN' };
+    case 82:
+      return { conditionText: 'Heavy rain showers', conditionType: 'RAIN' };
+    case 85:
+    case 86:
+      return { conditionText: 'Snow showers', conditionType: 'SNOW' };
+    case 95:
+      return { conditionText: 'Thunderstorm', conditionType: 'THUNDERSTORM' };
+    case 96:
+    case 99:
+      return { conditionText: 'Thunderstorm with hail', conditionType: 'THUNDERSTORM' };
+    default:
+      return { conditionText: 'Current Conditions', conditionType: 'CLEAR' };
+  }
+}
+
+function degreesToCardinal(deg: unknown): string {
+  if (typeof deg !== 'number' || !Number.isFinite(deg)) return '';
+  const dirs = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
+  const normalized = ((deg % 360) + 360) % 360;
+  return dirs[Math.round(normalized / 22.5) % 16];
+}
+
+function formatIsoDateKeyToShortLabel(dateKey: string): string {
+  const parts = dateKey.split('-').map((p) => Number.parseInt(p, 10));
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return dateKey;
+  const [y, m, d] = parts;
+  const dt = new Date(y, m - 1, d);
+  return dt.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+}
+
+export function parseOpenMeteoPayload(
+  payload: unknown,
+  location: { label: string; latitude: number; longitude: number },
+  fetchedAtIso: string = new Date().toISOString(),
+): WeatherReport {
+  const root = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+  const current = (root.current && typeof root.current === 'object' ? root.current : {}) as Record<
+    string,
+    unknown
+  >;
+  const daily = (root.daily && typeof root.daily === 'object' ? root.daily : {}) as Record<
+    string,
+    unknown
+  >;
+  const hourly = (root.hourly && typeof root.hourly === 'object' ? root.hourly : {}) as Record<
+    string,
+    unknown
+  >;
+
+  const dailyTimes = Array.isArray(daily.time) ? daily.time : [];
+  const dailyCodes = Array.isArray(daily.weather_code) ? daily.weather_code : [];
+  const dailyMax = Array.isArray(daily.temperature_2m_max) ? daily.temperature_2m_max : [];
+  const dailyMin = Array.isArray(daily.temperature_2m_min) ? daily.temperature_2m_min : [];
+  const dailyRain = Array.isArray(daily.precipitation_probability_max)
+    ? daily.precipitation_probability_max
+    : [];
+
+  const forecastDays: WeatherForecastDaySummary[] = dailyTimes.slice(0, 3).map((rawDate, idx) => {
+    const dateKey = typeof rawDate === 'string' ? rawDate : '';
+    const mapped = mapWmoWeatherCode(dailyCodes[idx]);
+    return {
+      dateKey: dateKey || undefined,
+      dateLabel: dateKey ? formatIsoDateKeyToShortLabel(dateKey) : '—',
+      conditionText: mapped.conditionText,
+      conditionType: mapped.conditionType,
+      iconUrl: '',
+      maxTempC: readFiniteNumber(dailyMax[idx]),
+      minTempC: readFiniteNumber(dailyMin[idx]),
+      rainChancePercent: readFiniteNumber(dailyRain[idx]),
+    };
+  });
+
+  // Match current hour precipitation probability if available
+  let currentRainProb: number | null = readFiniteNumber(dailyRain[0]);
+  const currentTimeStr = typeof current.time === 'string' ? current.time : '';
+  const hourlyTimes = Array.isArray(hourly.time) ? hourly.time : [];
+  const hourlyProbs = Array.isArray(hourly.precipitation_probability)
+    ? hourly.precipitation_probability
+    : [];
+  if (currentTimeStr && hourlyTimes.length > 0) {
+    const hourPrefix = currentTimeStr.slice(0, 13);
+    const matchIdx = hourlyTimes.findIndex(
+      (t) => typeof t === 'string' && t.startsWith(hourPrefix),
+    );
+    if (matchIdx >= 0) {
+      const matchedProb = readFiniteNumber(hourlyProbs[matchIdx]);
+      if (matchedProb !== null) currentRainProb = matchedProb;
+    }
+  }
+
+  const currentCond = mapWmoWeatherCode(current.weather_code);
+  return {
+    locationLabel: location.label,
+    latitude: location.latitude,
+    longitude: location.longitude,
+    observedAtIso: fetchedAtIso,
+    fetchedAtIso,
+    timeZoneId: typeof root.timezone === 'string' && root.timezone ? root.timezone : 'Asia/Manila',
+    isDaytime: current.is_day === 0 ? false : true,
+    temperatureC: readFiniteNumber(current.temperature_2m),
+    feelsLikeC: readFiniteNumber(current.apparent_temperature),
+    conditionText: currentCond.conditionText,
+    conditionType: currentCond.conditionType,
+    iconUrl: '',
+    humidityPercent: readFiniteNumber(current.relative_humidity_2m),
+    windKph: readFiniteNumber(current.wind_speed_10m),
+    windCardinal: degreesToCardinal(current.wind_direction_10m),
+    rainChancePercent: currentRainProb,
+    uvIndex: null,
+    forecastDays,
+  };
+}
+
+async function fetchOpenMeteoWeatherReport(location: {
+  label: string;
+  latitude: number;
+  longitude: number;
+}): Promise<WeatherReport> {
+  const url = new URL('https://api.open-meteo.com/v1/forecast');
+  url.searchParams.set('latitude', String(location.latitude));
+  url.searchParams.set('longitude', String(location.longitude));
+  url.searchParams.set(
+    'current',
+    'temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,wind_speed_10m,wind_direction_10m',
+  );
+  url.searchParams.set(
+    'daily',
+    'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max',
+  );
+  url.searchParams.set('hourly', 'precipitation_probability');
+  url.searchParams.set('forecast_days', '3');
+  url.searchParams.set('timezone', 'auto');
+
+  const res = await fetch(url.toString(), { method: 'GET', cache: 'no-store' });
+  if (!res.ok) {
+    throw new Error(`Unable to fetch live weather (${res.status}).`);
+  }
+  const payload = await res.json();
+  const report = parseOpenMeteoPayload(payload, location, new Date().toISOString());
+  saveCachedWeatherReport(report);
+  return report;
+}
+
 export async function fetchGoogleWeatherReport(location: {
   label: string;
   latitude: number;
   longitude: number;
 }): Promise<WeatherReport> {
-  const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY?.trim();
-  if (!apiKey) {
-    throw new Error('Weather service API key is not configured yet.');
+  const rawKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY?.trim() ?? '';
+  const hasUsableGoogleKey = Boolean(rawKey && rawKey !== 'MY_GOOGLE_MAPS_API_KEY');
+  if (!hasUsableGoogleKey) {
+    return fetchOpenMeteoWeatherReport(location);
   }
 
   const currentUrl = new URL('https://weather.googleapis.com/v1/currentConditions:lookup');
-  currentUrl.searchParams.set('key', apiKey);
+  currentUrl.searchParams.set('key', rawKey);
   currentUrl.searchParams.set('location.latitude', String(location.latitude));
   currentUrl.searchParams.set('location.longitude', String(location.longitude));
   currentUrl.searchParams.set('unitsSystem', 'METRIC');
 
   const dailyUrl = new URL('https://weather.googleapis.com/v1/forecast/days:lookup');
-  dailyUrl.searchParams.set('key', apiKey);
+  dailyUrl.searchParams.set('key', rawKey);
   dailyUrl.searchParams.set('location.latitude', String(location.latitude));
   dailyUrl.searchParams.set('location.longitude', String(location.longitude));
   dailyUrl.searchParams.set('unitsSystem', 'METRIC');
@@ -418,10 +603,16 @@ export async function fetchGoogleWeatherReport(location: {
     },
   };
 
-  const [currentRes, dailyRes] = await Promise.all([
-    fetch(currentUrl.toString(), requestInit),
-    fetch(dailyUrl.toString(), requestInit).catch(() => null),
-  ]);
+  let currentRes: Response;
+  let dailyRes: Response | null = null;
+  try {
+    [currentRes, dailyRes] = await Promise.all([
+      fetch(currentUrl.toString(), requestInit),
+      fetch(dailyUrl.toString(), requestInit).catch(() => null),
+    ]);
+  } catch {
+    return fetchOpenMeteoWeatherReport(location);
+  }
 
   let currentPayload: unknown = null;
   try {
@@ -438,6 +629,10 @@ export async function fetchGoogleWeatherReport(location: {
   }
 
   if (!currentRes.ok) {
+    // If key is restricted or rejected on an external origin (e.g., GitHub Pages), fall back to live Open-Meteo
+    if (currentRes.status === 400 || currentRes.status === 401 || currentRes.status === 403) {
+      return fetchOpenMeteoWeatherReport(location);
+    }
     throw new Error(`Unable to fetch current weather (${currentRes.status}).`);
   }
 
