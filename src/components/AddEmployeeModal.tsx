@@ -1,8 +1,10 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { X } from 'lucide-react';
+import { ScanLine, X } from 'lucide-react';
 import type { Employee, EmployeeFormInput, EmployeeSectionCode } from '../types/leave';
+import type { ScannedCredentialFields } from '../utils/credentialScanner';
 import { parseLeaveInput, validateEmployeeForm } from '../utils/leaveCalculator';
 import { NFA_SECTIONS, normalizeSectionCode } from '../utils/sections';
+import { CredentialScannerModal } from './CredentialScannerModal';
 
 interface AddEmployeeModalProps {
   isOpen: boolean;
@@ -69,11 +71,15 @@ export function AddEmployeeModal({
     getInitialFormState(editingEmployee, nextCardNumber),
   );
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [isScannerOpen, setIsScannerOpen] = useState(false);
+  const [scanSummary, setScanSummary] = useState<string | null>(null);
 
   useEffect(() => {
     if (isOpen) {
       setForm(getInitialFormState(editingEmployee, nextCardNumber));
       setErrors({});
+      setIsScannerOpen(false);
+      setScanSummary(null);
     }
   }, [isOpen, editingEmployee, nextCardNumber]);
 
@@ -113,6 +119,38 @@ export function AddEmployeeModal({
     onClose();
   };
 
+  const handleScannedEmployeeCredentials = (
+    credentials: ScannedCredentialFields,
+    detectedCount: number,
+  ) => {
+    setForm((prev) => ({
+      ...prev,
+      name: credentials.name || prev.name,
+      cardNumber: credentials.cardNumber || prev.cardNumber,
+      employeeEmail: credentials.email || prev.employeeEmail,
+      position: credentials.position || prev.position,
+      employmentStatus: credentials.employmentStatus || prev.employmentStatus,
+      civilStatus: credentials.civilStatus || prev.civilStatus,
+      entranceToDuty: credentials.entranceToDuty || prev.entranceToDuty,
+      directorateOffice: credentials.directorateOffice || prev.directorateOffice,
+      section: credentials.section || prev.section,
+      initialVlBalance: credentials.initialVlBalance || prev.initialVlBalance,
+      initialSlBalance: credentials.initialSlBalance || prev.initialSlBalance,
+    }));
+    setErrors((prev) => ({
+      ...prev,
+      name: credentials.name ? '' : prev.name,
+      employeeEmail: credentials.email ? '' : prev.employeeEmail,
+      position: credentials.position ? '' : prev.position,
+      employmentStatus: credentials.employmentStatus ? '' : prev.employmentStatus,
+      initialVlBalance: credentials.initialVlBalance ? '' : prev.initialVlBalance,
+      initialSlBalance: credentials.initialSlBalance ? '' : prev.initialSlBalance,
+    }));
+    setScanSummary(
+      `Auto-filled ${detectedCount} field${detectedCount === 1 ? '' : 's'} from image. Review details before saving.`,
+    );
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 no-print"
@@ -141,6 +179,27 @@ export function AddEmployeeModal({
         </div>
 
         <form onSubmit={handleSubmit} noValidate className="p-6 space-y-5 overflow-y-auto">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-lg bg-[#1E3A5F]/[0.04] border border-[#1E3A5F]/20">
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-slate-900">
+                Scan Leave Card or Employee ID
+              </p>
+              <p className="text-[11px] text-slate-600 mt-0.5">
+                {scanSummary ??
+                  'Capture or upload a physical leave card, appointment sheet, or ID to auto-fill fields below.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsScannerOpen(true)}
+              data-testid="employee-form-scan-button"
+              className="shrink-0 min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#1E3A5F] rounded-md hover:bg-[#294973] transition-colors cursor-pointer"
+            >
+              <ScanLine className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Scan Image</span>
+            </button>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="sm:col-span-2">
               <label htmlFor="emp-name" className="block text-xs font-medium text-slate-700 mb-1">
@@ -377,6 +436,14 @@ export function AddEmployeeModal({
           </div>
         </form>
       </div>
+      <CredentialScannerModal
+        isOpen={isScannerOpen}
+        target="employee-card"
+        title="Scan Employee Leave Card"
+        subtitle="Capture or upload an ID badge, leave card, or appointment paper to auto-fill matching fields."
+        onClose={() => setIsScannerOpen(false)}
+        onDetected={handleScannedEmployeeCredentials}
+      />
     </div>
   );
 }

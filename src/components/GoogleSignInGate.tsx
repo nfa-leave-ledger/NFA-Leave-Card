@@ -8,6 +8,7 @@ import {
   KeyRound,
   LogIn,
   Mail,
+  ScanLine,
   Search,
   ShieldCheck,
   UserPlus,
@@ -22,7 +23,9 @@ import {
   validateSignUpInput,
   type AuthValidationErrors,
 } from '../utils/authHelpers';
+import type { ScannedCredentialFields } from '../utils/credentialScanner';
 import { validateEmployeeNameQuery } from '../utils/employeeNameAuth';
+import { CredentialScannerModal } from './CredentialScannerModal';
 import { NfaLogo } from './NfaLogo';
 import { OfflineIndicator } from './OfflineIndicator';
 
@@ -72,6 +75,8 @@ export function GoogleSignInGate({
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<AuthValidationErrors>({});
   const [resetSentMessage, setResetSentMessage] = useState<string | null>(null);
+  const [scanNotice, setScanNotice] = useState<string | null>(null);
+  const [scannerTarget, setScannerTarget] = useState<'employee-lookup' | 'admin-auth' | null>(null);
 
   const isOnline = useOnlineStatus();
 
@@ -80,6 +85,7 @@ export function GoogleSignInGate({
     setEmployeeNameError(null);
     setFieldErrors({});
     setResetSentMessage(null);
+    setScanNotice(null);
     onClearEmployeeCandidates();
     onClearError();
   };
@@ -101,6 +107,49 @@ export function GoogleSignInGate({
     }
     setEmployeeNameError(null);
     await onEmployeeNameLookup(employeeNameInput);
+  };
+
+  const handleScannedCredentials = async (credentials: ScannedCredentialFields) => {
+    setScanNotice(null);
+    if (scannerTarget === 'employee-lookup') {
+      const scannedName = credentials.name.trim();
+      if (!scannedName) return;
+      setEmployeeNameInput(scannedName);
+      setEmployeeNameError(null);
+      onClearEmployeeCandidates();
+      onClearError();
+      const validationError = validateEmployeeNameQuery(scannedName);
+      if (validationError) {
+        setEmployeeNameError(validationError);
+        return;
+      }
+      await onEmployeeNameLookup(scannedName);
+      return;
+    }
+
+    if (scannerTarget === 'admin-auth') {
+      const updatedFields: string[] = [];
+      if (credentials.email) {
+        setEmail(credentials.email);
+        updatedFields.push('email');
+      }
+      if (credentials.name && adminMode === 'signup') {
+        setDisplayName(credentials.name);
+        updatedFields.push('name');
+      }
+      if (credentials.password) {
+        setPassword(credentials.password);
+        if (adminMode === 'signup') {
+          setConfirmPassword(credentials.password);
+        }
+        updatedFields.push('password');
+      }
+      setFieldErrors({});
+      onClearError();
+      if (updatedFields.length > 0) {
+        setScanNotice(`Scanned and filled ${updatedFields.join(', ')} from your image.`);
+      }
+    }
   };
 
   const handleSignInSubmit = async (e: FormEvent) => {
@@ -228,6 +277,17 @@ export function GoogleSignInGate({
             </div>
           )}
 
+          {scanNotice && (
+            <div
+              role="status"
+              data-testid="auth-scan-notice"
+              className="flex items-start gap-2 p-3 rounded-md bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 leading-relaxed"
+            >
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-700" aria-hidden="true" />
+              <span>{scanNotice}</span>
+            </div>
+          )}
+
           {errorMessage && (
             <div
               role="alert"
@@ -285,15 +345,28 @@ export function GoogleSignInGate({
                   )}
                 </div>
 
-                <button
-                  type="submit"
-                  disabled={isSigningIn}
-                  data-testid="employee-name-submit"
-                  className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-[#1E3A5F] rounded-lg hover:bg-[#294973] active:bg-[#162D4A] disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer"
-                >
-                  <Search className="w-4 h-4" aria-hidden="true" />
-                  <span>{isSigningIn ? 'Looking up leave card...' : 'View My Leave Card'}</span>
-                </button>
+                <div className="space-y-2">
+                  <button
+                    type="submit"
+                    disabled={isSigningIn}
+                    data-testid="employee-name-submit"
+                    className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-[#1E3A5F] rounded-lg hover:bg-[#294973] active:bg-[#162D4A] disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                  >
+                    <Search className="w-4 h-4" aria-hidden="true" />
+                    <span>{isSigningIn ? 'Looking up leave card...' : 'View My Leave Card'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isSigningIn}
+                    onClick={() => setScannerTarget('employee-lookup')}
+                    data-testid="employee-scan-credentials-button"
+                    className="w-full min-h-[40px] inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-[#1E3A5F] bg-white border border-slate-300 rounded-lg hover:bg-slate-50 hover:border-slate-400 disabled:opacity-60 transition-colors cursor-pointer"
+                  >
+                    <ScanLine className="w-4 h-4" aria-hidden="true" />
+                    <span>Scan ID / Leave Card Photo</span>
+                  </button>
+                </div>
               </form>
 
               {candidateEmployees.length > 1 && (
@@ -704,12 +777,39 @@ export function GoogleSignInGate({
                     </svg>
                     <span>{isSigningIn ? 'Signing in...' : 'Continue with Gmail / Google'}</span>
                   </button>
+
+                  <button
+                    type="button"
+                    disabled={isSigningIn}
+                    onClick={() => setScannerTarget('admin-auth')}
+                    data-testid="admin-scan-credentials-button"
+                    className="w-full min-h-[40px] inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-[#1E3A5F] bg-slate-50 border border-slate-300 rounded-lg hover:bg-slate-100 hover:border-slate-400 disabled:opacity-60 transition-colors cursor-pointer"
+                  >
+                    <ScanLine className="w-4 h-4" aria-hidden="true" />
+                    <span>Scan Credentials Image</span>
+                  </button>
                 </>
               )}
             </div>
           )}
         </div>
       </div>
+      <CredentialScannerModal
+        isOpen={scannerTarget !== null}
+        target={scannerTarget ?? 'employee-lookup'}
+        title={
+          scannerTarget === 'admin-auth'
+            ? 'Scan Admin Credentials'
+            : 'Scan ID or Leave Card'
+        }
+        subtitle={
+          scannerTarget === 'admin-auth'
+            ? 'Capture or upload an image containing your email or credential note to auto-fill your sign-in fields.'
+            : 'Capture or upload your ID card or leave card to automatically fill your name and open your record.'
+        }
+        onClose={() => setScannerTarget(null)}
+        onDetected={handleScannedCredentials}
+      />
       <OfflineIndicator />
     </div>
   );

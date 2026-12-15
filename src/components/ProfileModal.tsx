@@ -9,6 +9,7 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  ScanLine,
   Send,
   Shield,
   X,
@@ -18,6 +19,7 @@ import {
   normalizeAuthEmail,
   validateEmployeeEmailInput,
 } from '../utils/authHelpers';
+import type { ScannedCredentialFields } from '../utils/credentialScanner';
 import {
   CONTACT_NUMBER_MAX_LENGTH,
   compressProfileImageFile,
@@ -25,6 +27,7 @@ import {
   normalizeContactNumber,
   validateContactNumber,
 } from '../utils/profileHelpers';
+import { CredentialScannerModal } from './CredentialScannerModal';
 
 export interface EmailVerificationDraft {
   email: string;
@@ -85,6 +88,7 @@ export function ProfileModal({
   const [pendingVerificationEmail, setPendingVerificationEmail] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [isScannerOpen, setIsScannerOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const currentVerifiedEmail = hasVerifiedAuth ? normalizeAuthEmail(profile.email) : '';
@@ -102,6 +106,7 @@ export function ProfileModal({
     setPendingVerificationEmail(null);
     setError(null);
     setStatusMessage(null);
+    setIsScannerOpen(false);
     setIsProcessingImage(false);
     setIsVerifyingEmail(false);
     setIsCheckingVerified(false);
@@ -275,6 +280,24 @@ export function ProfileModal({
       setError(err instanceof Error ? err.message : 'Unable to re-authenticate.');
     } finally {
       setIsVerifyingEmail(false);
+    }
+  };
+
+  const handleScannedProfileContact = (credentials: ScannedCredentialFields) => {
+    const updated: string[] = [];
+    if (credentials.contactNumber) {
+      setContactNumber(normalizeContactNumber(credentials.contactNumber));
+      updated.push('contact number');
+    }
+    if (credentials.email) {
+      setEmailInput(credentials.email);
+      setShowPasswordFallback(false);
+      setPendingVerificationEmail(null);
+      updated.push('email address');
+    }
+    setError(null);
+    if (updated.length > 0) {
+      setStatusMessage(`Scanned and filled ${updated.join(' and ')} from image.`);
     }
   };
 
@@ -459,12 +482,24 @@ export function ProfileModal({
           {/* Contact Number Field */}
           <div className="space-y-4">
             <div>
-              <label
-                htmlFor="profile-contact-number"
-                className="block text-xs font-medium text-slate-700 mb-1.5"
-              >
-                Contact Number
-              </label>
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <label
+                  htmlFor="profile-contact-number"
+                  className="block text-xs font-medium text-slate-700"
+                >
+                  Contact Number
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setIsScannerOpen(true)}
+                  disabled={isBusy}
+                  data-testid="profile-scan-credentials-button"
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-[#1E3A5F] bg-slate-100 hover:bg-slate-200/80 rounded transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <ScanLine className="w-3 h-3" aria-hidden="true" />
+                  <span>Scan Contact / Email</span>
+                </button>
+              </div>
               <div className="relative">
                 <Phone
                   className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
@@ -651,6 +686,14 @@ export function ProfileModal({
           </div>
         </form>
       </div>
+      <CredentialScannerModal
+        isOpen={isScannerOpen}
+        target="profile-contact"
+        title="Scan Contact & Email"
+        subtitle="Capture or upload an ID card or contact note to fill your phone number and email address."
+        onClose={() => setIsScannerOpen(false)}
+        onDetected={handleScannedProfileContact}
+      />
     </div>
   );
 }

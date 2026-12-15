@@ -1,6 +1,6 @@
 {
   "name": "NFA Leave Card",
   "description": "Digital employee leave card ledger system with automatic Vacation Leave and Sick Leave balance calculation.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["camera"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
