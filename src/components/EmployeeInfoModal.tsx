@@ -150,7 +150,7 @@ export function EmployeeInfoModal({
                 ) : maskedEmailHint ? (
                   <span className="text-emerald-700 font-medium">Verified ({maskedEmailHint})</span>
                 ) : (
-                  <span className="text-slate-400 italic font-normal">Not linked</span>
+                  <span className="text-slate-400 italic font-normal pr-0.5">Not linked</span>
                 )}
               </span>
             </div>

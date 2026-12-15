@@ -272,6 +272,38 @@ function evaluatePrimaryAdminConfigOp(
     : 'PERMISSION_DENIED';
 }
 
+function evaluateRosterSyncConfigOp(
+  auth: AuthContext | null,
+  op: 'get' | 'list' | 'create' | 'update' | 'delete',
+  configId: string,
+  adminsDb: Record<string, { email: string }>,
+  data?: Record<string, unknown>,
+): 'ALLOW' | 'PERMISSION_DENIED' {
+  if (op === 'list' || op === 'delete') return 'PERMISSION_DENIED';
+  if (configId !== 'rosterSync' || !isValidId(configId)) return 'PERMISSION_DENIED';
+  if (op === 'get') return 'ALLOW';
+  if (!isAdmin(auth, adminsDb) || !data) return 'PERMISSION_DENIED';
+  const required = ['version', 'syncedCount', 'updatedAt'];
+  const keys = Object.keys(data);
+  if (!required.every((k) => k in data) || !keys.every((k) => required.includes(k))) {
+    return 'PERMISSION_DENIED';
+  }
+  if (
+    typeof data.version !== 'number' ||
+    !Number.isInteger(data.version) ||
+    data.version < 1 ||
+    data.version > 100 ||
+    typeof data.syncedCount !== 'number' ||
+    !Number.isInteger(data.syncedCount) ||
+    data.syncedCount < 0 ||
+    data.syncedCount > 500 ||
+    data.updatedAt !== REQUEST_TIME
+  ) {
+    return 'PERMISSION_DENIED';
+  }
+  return 'ALLOW';
+}
+
 function evaluateEmployeeRead(
   auth: AuthContext | null,
   op: 'get' | 'list',
@@ -463,6 +495,7 @@ test('firestore.rules file contains all RBAC and Eight Pillars primitives', () =
   assert.match(RULES_TEXT, /christiansuico678@gmail\.com/);
   assert.match(RULES_TEXT, /isValidAdminRecord/);
   assert.match(RULES_TEXT, /isValidPrimaryAdminConfig/);
+  assert.match(RULES_TEXT, /isValidRosterSyncConfig/);
   assert.match(RULES_TEXT, /isValidEmployeeSection/);
   assert.match(RULES_TEXT, /isValidEmployeeCard/);
   assert.match(RULES_TEXT, /isValidLeaveEntryRecord/);
@@ -1043,6 +1076,51 @@ test('Read-only employee can link or update only their own verified email while 
       },
       claimedCard,
     ),
+    'PERMISSION_DENIED',
+  );
+});
+
+test('/appConfig/rosterSync allows public get for fallback checks and enforces admin-only validated writes', () => {
+  const coAdminAuth: AuthContext = { uid: 'uid-co', email: 'coadmin@gmail.com', emailVerified: true };
+  const empAuth: AuthContext = { uid: 'uid-emp', email: 'juan@gmail.com', emailVerified: true };
+  const adminsDb = {
+    [emailKey('coadmin@gmail.com')]: { email: 'coadmin@gmail.com' },
+  };
+
+  assert.equal(evaluateRosterSyncConfigOp(null, 'get', 'rosterSync', adminsDb), 'ALLOW');
+  assert.equal(evaluateRosterSyncConfigOp(null, 'list', 'rosterSync', adminsDb), 'PERMISSION_DENIED');
+  assert.equal(evaluateRosterSyncConfigOp(coAdminAuth, 'delete', 'rosterSync', adminsDb), 'PERMISSION_DENIED');
+
+  const validSync = {
+    version: 1,
+    syncedCount: 36,
+    updatedAt: REQUEST_TIME,
+  };
+  assert.equal(evaluateRosterSyncConfigOp(coAdminAuth, 'create', 'rosterSync', adminsDb, validSync), 'ALLOW');
+  assert.equal(evaluateRosterSyncConfigOp(coAdminAuth, 'update', 'rosterSync', adminsDb, validSync), 'ALLOW');
+  assert.equal(evaluateRosterSyncConfigOp(empAuth, 'create', 'rosterSync', adminsDb, validSync), 'PERMISSION_DENIED');
+  assert.equal(evaluateRosterSyncConfigOp(null, 'create', 'rosterSync', adminsDb, validSync), 'PERMISSION_DENIED');
+  assert.equal(
+    evaluateRosterSyncConfigOp(coAdminAuth, 'create', 'rosterSync', adminsDb, {
+      ...validSync,
+      extraField: 'bad',
+    }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateRosterSyncConfigOp(coAdminAuth, 'create', 'rosterSync', adminsDb, {
+      version: 0,
+      syncedCount: 36,
+      updatedAt: REQUEST_TIME,
+    }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateRosterSyncConfigOp(coAdminAuth, 'create', 'rosterSync', adminsDb, {
+      version: 1,
+      syncedCount: 36,
+      updatedAt: '2026-12-14T00:00:00Z',
+    }),
     'PERMISSION_DENIED',
   );
 });

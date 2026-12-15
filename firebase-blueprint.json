@@ -193,6 +193,31 @@
       },
       "required": ["email", "updatedByUid", "updatedByEmail", "createdAt", "updatedAt"]
     },
+    "RosterSyncConfig": {
+      "title": "RosterSyncConfig",
+      "description": "Non-PII singleton tracking whether the official 36-employee section roster has been synchronized to Firestore.",
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Monotonic roster synchronization schema version."
+        },
+        "syncedCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 500,
+          "description": "Number of roster employees included in the latest sync."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the roster sync was completed."
+        }
+      },
+      "required": ["version", "syncedCount", "updatedAt"]
+    },
     "EmployeeCard": {
       "title": "EmployeeCard",
       "description": "NFA Employee Leave Card header profile, optional linked employee email for read-only access, and opening balances.",
@@ -403,7 +428,7 @@
     },
     "/appConfig/{configId}": {
       "schema": { "$ref": "#/entities/PrimaryAdminConfig" },
-      "description": "App-level role configuration such as /appConfig/primaryAdmin for transferring Primary Admin ownership."
+      "description": "App-level configuration singletons: /appConfig/primaryAdmin for transferring Primary Admin ownership and /appConfig/rosterSync for tracking official roster sync."
     },
     "/employees/{employeeId}": {
       "schema": { "$ref": "#/entities/EmployeeCard" },

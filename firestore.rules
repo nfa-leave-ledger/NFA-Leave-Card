@@ -173,6 +173,18 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidRosterSyncConfig(data) {
+      return data.keys().hasAll(['version', 'syncedCount', 'updatedAt']) &&
+        data.keys().hasOnly(['version', 'syncedCount', 'updatedAt']) &&
+        data.version is int &&
+        data.version >= 1 &&
+        data.version <= 100 &&
+        data.syncedCount is int &&
+        data.syncedCount >= 0 &&
+        data.syncedCount <= 500 &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidEmployeeSection(val) {
       return val is string && val in ['', 'AGS', 'BSM', 'FIN', 'FM', 'OBM', 'QA'];
     }
@@ -367,23 +379,37 @@ service cloud.firestore {
     }
 
     match /appConfig/{configId} {
-      allow get: if configId == 'primaryAdmin' && isValidId(configId) && isAdmin();
+      allow get: if isValidId(configId) && (
+        (configId == 'primaryAdmin' && isAdmin()) ||
+        configId == 'rosterSync'
+      );
       allow list: if false;
-      allow create: if configId == 'primaryAdmin' &&
-        isValidId(configId) &&
-        isPrimaryAdmin() &&
-        isValidPrimaryAdminConfig(incoming()) &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        existsAfter(/databases/$(database)/documents/admins/$(emailKey(incoming().email)));
-      allow update: if configId == 'primaryAdmin' &&
-        isValidId(configId) &&
-        isPrimaryAdmin() &&
-        isValidPrimaryAdminConfig(incoming()) &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedByUid', 'updatedByEmail', 'updatedAt']) &&
-        existsAfter(/databases/$(database)/documents/admins/$(emailKey(incoming().email)));
+      allow create: if isValidId(configId) && (
+        (configId == 'primaryAdmin' &&
+          isPrimaryAdmin() &&
+          isValidPrimaryAdminConfig(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          existsAfter(/databases/$(database)/documents/admins/$(emailKey(incoming().email)))) ||
+        (configId == 'rosterSync' &&
+          isAdmin() &&
+          isValidRosterSyncConfig(incoming()) &&
+          incoming().updatedAt == request.time)
+      );
+      allow update: if isValidId(configId) && (
+        (configId == 'primaryAdmin' &&
+          isPrimaryAdmin() &&
+          isValidPrimaryAdminConfig(incoming()) &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedByUid', 'updatedByEmail', 'updatedAt']) &&
+          existsAfter(/databases/$(database)/documents/admins/$(emailKey(incoming().email)))) ||
+        (configId == 'rosterSync' &&
+          isAdmin() &&
+          isValidRosterSyncConfig(incoming()) &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['version', 'syncedCount', 'updatedAt']))
+      );
       allow delete: if false;
     }
 

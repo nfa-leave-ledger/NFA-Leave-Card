@@ -278,6 +278,10 @@ export default function App() {
           setDbError(
             `This leave card is already linked to ${linkResult.existingMaskedEmail || 'another verified email address'}. Please verify with that email or contact an administrator.`,
           );
+        } else if (linkResult.status === 'not-synced') {
+          setProfileNotice(
+            `Verified ${signedInEmail} and saved your profile photo and contact number. Your card will finish linking once an administrator signs in.`,
+          );
         } else {
           saveLocalEmployeeProfileDraft(null, pending.employeeId);
           setLocalEmployeeProfileDraft(null);
@@ -1075,7 +1079,17 @@ export default function App() {
 
     if (user && isEmailVerified) {
       try {
-        await linkVerifiedEmployeeEmailInFirestore(user, selectedEmployee.id);
+        const linkResult = await linkVerifiedEmployeeEmailInFirestore(user, selectedEmployee.id);
+        if (linkResult.status === 'conflict') {
+          throw new Error(
+            `This leave card is already linked to ${linkResult.existingMaskedEmail || 'another verified email address'}.`,
+          );
+        }
+        if (linkResult.status === 'not-synced') {
+          throw new Error(
+            'Your leave card has not finished syncing to the database yet. Ask an administrator to sign in once, then link your email.',
+          );
+        }
         await verifyBeforeUpdateEmail(user, targetEmail, {
           url: continueUrl,
           handleCodeInApp: true,

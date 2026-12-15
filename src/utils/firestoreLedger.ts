@@ -47,6 +47,13 @@ import {
   resolveUserAccessRole,
   sanitizeFirestoreId,
 } from './firestorePayloads';
+import {
+  ROSTER_SYNC_VERSION,
+  mergeEmployeesWithRosterFallback,
+  normalizeEmployeeMatchKey,
+  planRosterSyncOperations,
+} from './rosterSync';
+import { normalizeSectionCode } from './sections';
 
 function createDocId(prefix: string): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -550,6 +557,115 @@ async function migrateLegacyUserEmployeesIfAny(adminUid: string): Promise<Employ
   return fetchEntriesForEmployees(employeeDocs);
 }
 
+async function getRosterSyncStatusInFirestore(): Promise<{
+  exists: boolean;
+  upToDate: boolean;
+}> {
+  try {
+    const snap = await getDoc(doc(db, 'appConfig', 'rosterSync'));
+    if (!snap.exists()) {
+      return { exists: false, upToDate: false };
+    }
+    const version = Number(snap.data()?.version ?? 0);
+    return {
+      exists: true,
+      upToDate: Number.isFinite(version) && version >= ROSTER_SYNC_VERSION,
+    };
+  } catch {
+    return { exists: false, upToDate: false };
+  }
+}
+
+async function syncOfficialRosterIfNeeded(
+  adminUid: string,
+  existingEmployeeDocs: Array<{ id: string; data: Record<string, unknown> }>,
+): Promise<Array<{ id: string; data: Record<string, unknown> }>> {
+  if (isBrowserOffline()) {
+    return existingEmployeeDocs;
+  }
+
+  const status = await getRosterSyncStatusInFirestore();
+  if (status.upToDate) {
+    return existingEmployeeDocs;
+  }
+
+  const plan = planRosterSyncOperations(existingEmployeeDocs, SEED_EMPLOYEES);
+  const batch = writeBatch(db);
+  const safeUid = sanitizeFirestoreId(adminUid, 'admin');
+
+  for (const updatePlan of plan.updates) {
+    batch.update(doc(db, 'employees', updatePlan.id), {
+      section: updatePlan.section,
+      updatedByUid: safeUid,
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  for (const createPlan of plan.creates) {
+    const empRef = doc(db, 'employees', createPlan.id);
+    const empPayload = buildEmployeeCreateFields(adminUid, {
+      cardNumber: createPlan.employee.cardNumber,
+      name: createPlan.employee.name,
+      employeeEmail: createPlan.employee.employeeEmail ?? '',
+      position: createPlan.employee.position,
+      employmentStatus: createPlan.employee.employmentStatus,
+      civilStatus: createPlan.employee.civilStatus,
+      entranceToDuty: createPlan.employee.entranceToDuty,
+      directorateOffice: createPlan.employee.directorateOffice,
+      section: createPlan.employee.section,
+      initialVlBalance: createPlan.employee.initialVlBalance,
+      initialSlBalance: createPlan.employee.initialSlBalance,
+    });
+
+    batch.set(empRef, {
+      ...empPayload,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    for (const seedEntry of createPlan.employee.entries) {
+      const safeEntryId = sanitizeFirestoreId(seedEntry.id, 'entry');
+      const entryRef = doc(db, 'employees', createPlan.id, 'entries', safeEntryId);
+      const entryPayload = buildLeaveEntryCreateFields(adminUid, createPlan.id, {
+        year: seedEntry.year,
+        period: seedEntry.period,
+        particulars: seedEntry.particulars,
+        vl: seedEntry.vl,
+        sl: seedEntry.sl,
+      });
+      batch.set(entryRef, {
+        ...entryPayload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  }
+
+  const rosterSyncRef = doc(db, 'appConfig', 'rosterSync');
+  const syncPayload = {
+    version: ROSTER_SYNC_VERSION,
+    syncedCount: SEED_EMPLOYEES.length,
+    updatedAt: serverTimestamp(),
+  };
+  if (status.exists) {
+    batch.update(rosterSyncRef, syncPayload);
+  } else {
+    batch.set(rosterSyncRef, syncPayload);
+  }
+
+  await executeFirestoreWrite(batch.commit(), OperationType.WRITE, 'employees');
+
+  try {
+    const refreshedSnap = await getDocs(query(collection(db, 'employees'), limit(100)));
+    return refreshedSnap.docs.map((docSnap) => ({
+      id: docSnap.id,
+      data: docSnap.data() as Record<string, unknown>,
+    }));
+  } catch {
+    return existingEmployeeDocs;
+  }
+}
+
 export async function loadSessionAccessAndEmployees(user: User): Promise<{
   role: UserAccessRole;
   employees: Employee[];
@@ -566,16 +682,21 @@ export async function loadSessionAccessAndEmployees(user: User): Promise<{
       handleFirestoreError(error, OperationType.LIST, 'employees');
     }
 
-    let employees: Employee[];
     if (empSnap.empty) {
-      employees = await migrateLegacyUserEmployeesIfAny(user.uid);
-    } else {
-      const employeeDocs = empSnap.docs.map((docSnap) => ({
-        id: docSnap.id,
-        data: docSnap.data() as Record<string, unknown>,
-      }));
-      employees = await fetchEntriesForEmployees(employeeDocs);
+      await migrateLegacyUserEmployeesIfAny(user.uid);
+      try {
+        empSnap = await getDocs(query(collection(db, 'employees'), limit(100)));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, 'employees');
+      }
     }
+
+    const initialEmployeeDocs = empSnap.docs.map((docSnap) => ({
+      id: docSnap.id,
+      data: docSnap.data() as Record<string, unknown>,
+    }));
+    const syncedEmployeeDocs = await syncOfficialRosterIfNeeded(user.uid, initialEmployeeDocs);
+    const employees = await fetchEntriesForEmployees(syncedEmployeeDocs);
 
     const admins = await fetchAdminsList();
     return {
@@ -634,7 +755,7 @@ export async function loadSessionAccessAndEmployees(user: User): Promise<{
 export async function linkVerifiedEmployeeEmailInFirestore(
   user: User,
   employeeId: string,
-): Promise<{ status: 'linked' | 'conflict'; existingMaskedEmail?: string }> {
+): Promise<{ status: 'linked' | 'conflict' | 'not-synced'; existingMaskedEmail?: string }> {
   const verifiedEmail = normalizeEmail(user.email);
   if (!user.emailVerified || !isValidEmailAddress(verifiedEmail)) {
     throw new Error('Your email address must be verified before linking it to a leave card.');
@@ -652,7 +773,7 @@ export async function linkVerifiedEmployeeEmailInFirestore(
   }
 
   if (!snap.exists()) {
-    throw new Error('The selected employee leave card could not be found.');
+    return { status: 'not-synced' };
   }
 
   const data = snap.data() as Record<string, unknown>;
@@ -698,12 +819,35 @@ function redactEmployeeEmailForNameSession(employee: Employee): Employee {
   };
 }
 
+function applyFallbackSectionIfUnassigned(employee: Employee): Employee {
+  const existingSection = normalizeSectionCode(employee.section, employee.directorateOffice);
+  if (existingSection) {
+    return employee;
+  }
+  const key = normalizeEmployeeMatchKey(employee.name);
+  if (!key) {
+    return employee;
+  }
+  const seedMatch = SEED_EMPLOYEES.find((seed) => normalizeEmployeeMatchKey(seed.name) === key);
+  if (!seedMatch?.section) {
+    return employee;
+  }
+  return {
+    ...employee,
+    section: seedMatch.section,
+  };
+}
+
 export async function findEmployeeCandidatesByNameInFirestore(
   nameQuery: string,
 ): Promise<{ candidates: Employee[]; resolvedEmployees: Employee[] }> {
   let empSnap;
+  let syncStatus = { exists: false, upToDate: false };
   try {
-    empSnap = await getDocs(query(collection(db, 'employees'), limit(100)));
+    [empSnap, syncStatus] = await Promise.all([
+      getDocs(query(collection(db, 'employees'), limit(100))),
+      getRosterSyncStatusInFirestore(),
+    ]);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'employees');
   }
@@ -713,9 +857,15 @@ export async function findEmployeeCandidatesByNameInFirestore(
     data: docSnap.data() as Record<string, unknown>,
   }));
 
-  const headerCards = mapStoredDocsToEmployees(employeeDocs, {}).map(
+  const firestoreHeaderCards = mapStoredDocsToEmployees(employeeDocs, {}).map(
     redactEmployeeEmailForNameSession,
   );
+  const headerCards = syncStatus.upToDate
+    ? firestoreHeaderCards
+    : mergeEmployeesWithRosterFallback(
+        firestoreHeaderCards,
+        SEED_EMPLOYEES.map(redactEmployeeEmailForNameSession),
+      );
   const matchedHeaders = matchEmployeesByName(headerCards, nameQuery);
 
   if (matchedHeaders.length === 0) {
@@ -723,13 +873,21 @@ export async function findEmployeeCandidatesByNameInFirestore(
   }
 
   if (matchedHeaders.length === 1) {
-    const matchedDoc = employeeDocs.filter((d) => d.id === matchedHeaders[0].id);
-    const fullEmployees = (await fetchEntriesForEmployees(matchedDoc)).map(
-      redactEmployeeEmailForNameSession,
-    );
+    const target = matchedHeaders[0];
+    const matchedDoc = employeeDocs.filter((d) => d.id === target.id);
+    if (matchedDoc.length > 0) {
+      const fullEmployees = (await fetchEntriesForEmployees(matchedDoc)).map((emp) => {
+        const redacted = redactEmployeeEmailForNameSession(emp);
+        return syncStatus.upToDate ? redacted : applyFallbackSectionIfUnassigned(redacted);
+      });
+      return {
+        candidates: matchedHeaders,
+        resolvedEmployees: fullEmployees,
+      };
+    }
     return {
       candidates: matchedHeaders,
-      resolvedEmployees: fullEmployees,
+      resolvedEmployees: [redactEmployeeEmailForNameSession(target)],
     };
   }
 
@@ -748,29 +906,52 @@ export async function loadEmployeeCardsByIdsInFirestore(
 
   if (uniqueIds.length === 0) return [];
 
-  const docPairs = await Promise.all(
-    uniqueIds.map(async (id) => {
-      const empPath = `employees/${id}`;
-      try {
-        const snap = await getDoc(doc(db, 'employees', id));
-        if (!snap.exists()) return null;
-        return {
-          id: snap.id,
-          data: snap.data() as Record<string, unknown>,
-        };
-      } catch (error) {
-        handleFirestoreError(error, OperationType.GET, empPath);
-      }
-    }),
-  );
+  const [syncStatus, docPairs] = await Promise.all([
+    getRosterSyncStatusInFirestore(),
+    Promise.all(
+      uniqueIds.map(async (id) => {
+        const empPath = `employees/${id}`;
+        try {
+          const snap = await getDoc(doc(db, 'employees', id));
+          if (!snap.exists()) return { id, docData: null as { id: string; data: Record<string, unknown> } | null };
+          return {
+            id,
+            docData: {
+              id: snap.id,
+              data: snap.data() as Record<string, unknown>,
+            },
+          };
+        } catch (error) {
+          handleFirestoreError(error, OperationType.GET, empPath);
+        }
+      }),
+    ),
+  ]);
 
-  const validDocs = docPairs.filter(
-    (entry): entry is { id: string; data: Record<string, unknown> } => entry !== null,
-  );
-  if (validDocs.length === 0) return [];
+  const validDocs = docPairs
+    .map((entry) => entry.docData)
+    .filter((entry): entry is { id: string; data: Record<string, unknown> } => entry !== null);
 
-  const loaded = await fetchEntriesForEmployees(validDocs);
-  return loaded.map(redactEmployeeEmailForNameSession);
+  const loadedFromFirestore =
+    validDocs.length > 0
+      ? (await fetchEntriesForEmployees(validDocs)).map((emp) => {
+          const redacted = redactEmployeeEmailForNameSession(emp);
+          return syncStatus.upToDate ? redacted : applyFallbackSectionIfUnassigned(redacted);
+        })
+      : [];
+
+  if (syncStatus.upToDate) {
+    return loadedFromFirestore;
+  }
+
+  const foundFirestoreIds = new Set(loadedFromFirestore.map((emp) => emp.id));
+  const fallbackCards = docPairs
+    .filter((entry) => !entry.docData && !foundFirestoreIds.has(entry.id))
+    .map((entry) => SEED_EMPLOYEES.find((seed) => seed.id === entry.id))
+    .filter((seed): seed is Employee => Boolean(seed))
+    .map(redactEmployeeEmailForNameSession);
+
+  return [...loadedFromFirestore, ...fallbackCards];
 }
 
 export async function fetchAdminsList(): Promise<AdminRecord[]> {
@@ -1173,6 +1354,7 @@ export async function restoreSampleEmployeesInFirestore(adminUid: string): Promi
       civilStatus: seedEmp.civilStatus,
       entranceToDuty: seedEmp.entranceToDuty,
       directorateOffice: seedEmp.directorateOffice,
+      section: seedEmp.section,
       initialVlBalance: seedEmp.initialVlBalance,
       initialSlBalance: seedEmp.initialSlBalance,
     });

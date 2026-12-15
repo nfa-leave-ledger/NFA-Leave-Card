@@ -39,6 +39,8 @@ const SUFFIX_TOKENS = new Set(['jr', 'sr', 'ii', 'iii', 'iv', 'v']);
 
 function tokenizeSegment(raw: string): string[] {
   return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/\./g, ' ')
     .replace(/[^a-z0-9\s'-]/g, ' ')
