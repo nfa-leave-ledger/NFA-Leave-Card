@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  applyActionCode,
   createUserWithEmailAndPassword,
   isSignInWithEmailLink,
   onAuthStateChanged,
@@ -77,7 +78,7 @@ import {
   updateUserProfileInFirestore,
 } from './utils/firestoreLedger';
 import type { EmployeeNameSession } from './utils/employeeNameAuth';
-import { normalizeEmail } from './utils/firestorePayloads';
+import { maskEmailAddress, normalizeEmail } from './utils/firestorePayloads';
 import { getSafeAvatarSrc } from './utils/profileHelpers';
 import {
   computeLeaveLedger,
@@ -180,37 +181,80 @@ export default function App() {
       return;
     }
     const currentUrl = window.location.href;
-    if (!isSignInWithEmailLink(auth, currentUrl)) {
-      return;
-    }
-    hasHandledEmailLinkRef.current = true;
-    const pending = loadPendingEmployeeVerification();
-    if (!pending?.targetEmail) {
-      setAuthError(
-        'Email verification link detected, but the pending verification session was not found on this browser. Please open the link in the same browser where you requested it.',
-      );
-      window.history.replaceState({}, document.title, window.location.pathname);
+    const reportLinkError = (message: string) => {
+      setAuthError(message);
+      if (loadEmployeeNameSession()) {
+        setDbError(message);
+      }
+    };
+
+    if (isSignInWithEmailLink(auth, currentUrl)) {
+      hasHandledEmailLinkRef.current = true;
+      const pending = loadPendingEmployeeVerification();
+      if (!pending?.targetEmail) {
+        reportLinkError(
+          'Email verification link detected, but the pending verification session was not found on this browser. Please open the link in the same browser where you requested it.',
+        );
+        window.history.replaceState({}, document.title, window.location.pathname);
+        return;
+      }
+
+      setIsSigningIn(true);
+      void signInWithEmailLink(auth, pending.targetEmail, currentUrl)
+        .then(() => {
+          window.history.replaceState({}, document.title, window.location.pathname);
+        })
+        .catch((error) => {
+          savePendingEmployeeVerification(null);
+          reportLinkError(
+            formatFirebaseAuthError(
+              error,
+              'Could not complete email link verification. Please request a fresh verification link.',
+            ),
+          );
+          window.history.replaceState({}, document.title, window.location.pathname);
+        })
+        .finally(() => {
+          setIsSigningIn(false);
+        });
       return;
     }
 
-    setIsSigningIn(true);
-    void signInWithEmailLink(auth, pending.targetEmail, currentUrl)
-      .then(() => {
-        window.history.replaceState({}, document.title, window.location.pathname);
-      })
-      .catch((error) => {
-        savePendingEmployeeVerification(null);
-        setAuthError(
-          formatFirebaseAuthError(
-            error,
-            'Could not complete email link verification. Please request a fresh verification link.',
-          ),
-        );
-        window.history.replaceState({}, document.title, window.location.pathname);
-      })
-      .finally(() => {
-        setIsSigningIn(false);
-      });
+    const params = new URLSearchParams(window.location.search);
+    const mode = params.get('mode');
+    const oobCode = params.get('oobCode');
+    if (oobCode && (mode === 'verifyAndChangeEmail' || mode === 'verifyEmail')) {
+      hasHandledEmailLinkRef.current = true;
+      void applyActionCode(auth, oobCode)
+        .then(async () => {
+          window.history.replaceState({}, document.title, window.location.pathname);
+          const currentUser = auth.currentUser;
+          if (currentUser) {
+            try {
+              await currentUser.reload();
+              await currentUser.getIdToken(true);
+              setUser(auth.currentUser);
+              setIsEmailVerified(Boolean(auth.currentUser?.emailVerified));
+              setProfileNotice('Your email address has been verified.');
+              return;
+            } catch {
+              // Email change can revoke the prior session token; prompt sign-in below
+            }
+          }
+          setProfileNotice(
+            'Your email address has been verified. Sign in with your verified email if prompted.',
+          );
+        })
+        .catch((error) => {
+          window.history.replaceState({}, document.title, window.location.pathname);
+          reportLinkError(
+            formatFirebaseAuthError(
+              error,
+              'This verification link is invalid or has expired. Please request a new link.',
+            ),
+          );
+        });
+    }
   }, []);
 
   useEffect(() => {
@@ -581,9 +625,12 @@ export default function App() {
   const handleEmailSignUp = async (displayName: string, email: string, password: string) => {
     setIsSigningIn(true);
     setAuthError(null);
+    setVerificationError(null);
+    let accountCreated = false;
     try {
       const normalizedEmail = normalizeAuthEmail(email);
       const credential = await createUserWithEmailAndPassword(auth, normalizedEmail, password);
+      accountCreated = true;
       const trimmedName = displayName.trim();
       if (trimmedName) {
         await updateProfile(credential.user, { displayName: trimmedName });
@@ -593,7 +640,17 @@ export default function App() {
         `Verification link sent to ${normalizedEmail}. Verify your email, then click "I've Verified — Continue".`,
       );
     } catch (error) {
-      setAuthError(formatFirebaseAuthError(error, 'Could not create account. Please try again.'));
+      const message = formatFirebaseAuthError(
+        error,
+        accountCreated
+          ? 'Your account was created, but we could not send the verification email yet. Tap "Resend Verification Email" below.'
+          : 'Could not create account. Please try again.',
+      );
+      if (accountCreated) {
+        setVerificationError(message);
+      } else {
+        setAuthError(message);
+      }
     } finally {
       setIsSigningIn(false);
     }
@@ -844,6 +901,8 @@ export default function App() {
                 ? {
                     ...emp,
                     ...sanitized,
+                    hasLinkedEmail: Boolean(sanitized.employeeEmail),
+                    maskedLinkedEmail: maskEmailAddress(sanitized.employeeEmail),
                     ...(emailChanged ? { employeeUid: '' } : {}),
                   }
                 : emp,
@@ -1092,7 +1151,7 @@ export default function App() {
         }
         await verifyBeforeUpdateEmail(user, targetEmail, {
           url: continueUrl,
-          handleCodeInApp: true,
+          handleCodeInApp: false,
         });
         return {
           status: 'link-sent',
@@ -1121,22 +1180,34 @@ export default function App() {
     }
 
     if (draft.password) {
+      let accountCreated = false;
       try {
         const credential = await createUserWithEmailAndPassword(auth, targetEmail, draft.password);
+        accountCreated = true;
         await updateProfile(credential.user, { displayName: selectedEmployee.name });
         await sendEmailVerification(credential.user);
+        const message = `Verification link sent to ${targetEmail}. Open your inbox and click the link to finish verifying your email.`;
+        setVerificationError(null);
+        setVerificationStatus(message);
         return {
           status: 'password-link-sent',
-          message: `Verification link sent to ${targetEmail}. Open your inbox and click the link to finish verifying your email.`,
+          message,
         };
       } catch (error) {
-        savePendingEmployeeVerification(null);
-        throw new Error(
-          formatFirebaseAuthError(
-            error,
-            'Unable to send verification email. Please check your details and try again.',
-          ),
+        const message = formatFirebaseAuthError(
+          error,
+          accountCreated
+            ? 'Your account was created, but we could not send the verification email yet. Tap "Resend Verification Email" below.'
+            : 'Unable to send verification email. Please check your details and try again.',
         );
+        if (accountCreated) {
+          // Keep pending verification link so the user can retry from EmailVerificationGate
+          setVerificationStatus(null);
+          setVerificationError(message);
+        } else {
+          savePendingEmployeeVerification(null);
+        }
+        throw new Error(message);
       }
     }
 
@@ -1209,8 +1280,25 @@ export default function App() {
         message: 'Open the verification link sent to your email inbox to finish verification.',
       };
     }
-    await currentUser.reload();
-    await currentUser.getIdToken(true);
+    try {
+      await currentUser.reload();
+      await currentUser.getIdToken(true);
+    } catch (error) {
+      const code =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code?: unknown }).code ?? '')
+          : '';
+      if (code === 'auth/user-token-expired') {
+        return {
+          verified: false,
+          message:
+            'Your email was updated and your previous session expired. Please sign out and sign in again with your new email address (or surname) to confirm.',
+        };
+      }
+      throw new Error(
+        formatFirebaseAuthError(error, 'Could not confirm email verification yet. Please try again.'),
+      );
+    }
     const refreshed = auth.currentUser;
     const expected = normalizeAuthEmail(draft.targetEmail);
     const actual = normalizeAuthEmail(refreshed?.email ?? '');
@@ -1292,6 +1380,30 @@ export default function App() {
     return String(new Date().getFullYear());
   }, [selectedEmployee]);
 
+  const employeeDisplayLabel =
+    selectedEmployee?.name || employeeNameSession?.displayName || 'Employee';
+  const resolvedProfile = useMemo<UserProfile>(
+    () =>
+      userProfile ?? {
+        uid: user?.uid ?? 'employee-name-session',
+        displayName: user?.displayName || user?.email || employeeDisplayLabel,
+        email: user?.email || '',
+        photoURL: user?.photoURL || '',
+        customPhotoURL: selectedEmployeeLinkedProfile?.customPhotoURL || '',
+        contactNumber: selectedEmployeeLinkedProfile?.contactNumber || '',
+      },
+    [
+      userProfile,
+      user?.uid,
+      user?.displayName,
+      user?.email,
+      user?.photoURL,
+      employeeDisplayLabel,
+      selectedEmployeeLinkedProfile?.customPhotoURL,
+      selectedEmployeeLinkedProfile?.contactNumber,
+    ],
+  );
+
   if (!authReady) {
     return (
       <div className="min-h-screen bg-[#F4F6F9] flex flex-col items-center justify-center p-6 gap-3">
@@ -1349,6 +1461,7 @@ export default function App() {
         <UnauthorizedAccessView
           email={user.email ?? 'Unknown email'}
           isChecking={isDbLoading}
+          errorMessage={dbError}
           onRetry={() => void loadAccountAndEmployees(user)}
           onSignOut={requestSignOut}
         />
@@ -1364,16 +1477,6 @@ export default function App() {
   }
 
   const canViewEmployees = isAdmin || (isReadOnlyEmployee && employees.length > 1);
-  const employeeDisplayLabel =
-    selectedEmployee?.name || employeeNameSession?.displayName || 'Employee';
-  const resolvedProfile: UserProfile = userProfile ?? {
-    uid: user?.uid ?? 'employee-name-session',
-    displayName: user?.displayName || user?.email || employeeDisplayLabel,
-    email: user?.email || '',
-    photoURL: user?.photoURL || '',
-    customPhotoURL: selectedEmployeeLinkedProfile?.customPhotoURL || '',
-    contactNumber: selectedEmployeeLinkedProfile?.contactNumber || '',
-  };
   const headerAvatarSrc = getSafeAvatarSrc(resolvedProfile.customPhotoURL, user?.photoURL);
   const activeAccountLabel = user?.email ?? employeeDisplayLabel;
 

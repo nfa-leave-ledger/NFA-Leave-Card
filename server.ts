@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import express, { type Request, type Response } from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import path from 'node:path';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
@@ -10,9 +10,121 @@ import {
   type ScanTargetMode,
 } from './src/utils/credentialScanner.ts';
 
-const PORT = Number.parseInt(process.env.PORT ?? '3000', 10) || 3000;
+function resolveServerPort(): number {
+  const portFlagIndex = process.argv.indexOf('--port');
+  if (portFlagIndex !== -1 && process.argv[portFlagIndex + 1]) {
+    const cliPort = Number.parseInt(process.argv[portFlagIndex + 1], 10);
+    if (Number.isFinite(cliPort) && cliPort > 0) return cliPort;
+  }
+  const envPort = Number.parseInt(process.env.PORT ?? '3000', 10);
+  return Number.isFinite(envPort) && envPort > 0 ? envPort : 3000;
+}
+
+const PORT = resolveServerPort();
 const ROOT_DIR = import.meta.dirname;
 const GEMINI_SCAN_MODEL = 'gemini-3.5-flash-lite';
+
+const DEV_VITE_CLIENT_SHIM = `import "/node_modules/vite/dist/client/env.mjs";
+
+const sheetsMap = new Map();
+const linkSheetsMap = new Map();
+if ("document" in globalThis) {
+  document.querySelectorAll("style[data-vite-dev-id]").forEach((el) => {
+    sheetsMap.set(el.getAttribute("data-vite-dev-id"), el);
+  });
+  document.querySelectorAll('link[rel="stylesheet"][data-vite-dev-id]').forEach((el) => {
+    linkSheetsMap.set(el.getAttribute("data-vite-dev-id"), el);
+  });
+}
+
+let lastInsertedStyle;
+function updateStyle(id, content) {
+  if (linkSheetsMap.has(id)) return;
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement("style");
+    style.setAttribute("type", "text/css");
+    style.setAttribute("data-vite-dev-id", id);
+    style.textContent = content;
+    if (!lastInsertedStyle) {
+      document.head.appendChild(style);
+      setTimeout(() => {
+        lastInsertedStyle = undefined;
+      }, 0);
+    } else {
+      lastInsertedStyle.insertAdjacentElement("afterend", style);
+    }
+    lastInsertedStyle = style;
+  } else if (style.textContent !== content) {
+    style.textContent = content;
+  }
+  sheetsMap.set(id, style);
+}
+
+function removeStyle(id) {
+  if (linkSheetsMap.has(id)) {
+    document
+      .querySelectorAll(\`link[rel="stylesheet"][data-vite-dev-id="\${CSS.escape(id)}"]\`)
+      .forEach((el) => el.remove());
+    linkSheetsMap.delete(id);
+  }
+  const style = sheetsMap.get(id);
+  if (style && style.parentNode) {
+    style.parentNode.removeChild(style);
+    sheetsMap.delete(id);
+  }
+}
+
+function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    decline() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+
+function injectQuery(url, queryToInject) {
+  if (url[0] !== "." && url[0] !== "/") return url;
+  const pathname = url.replace(/[?#].*$/, "");
+  const { search, hash } = new URL(url, "http://vite.dev");
+  return \`\${pathname}?\${queryToInject}\${search ? "&" + search.slice(1) : ""}\${hash || ""}\`;
+}
+
+const { HTMLElement = class {} } = globalThis;
+class ErrorOverlay extends HTMLElement {
+  close() {
+    this.parentNode?.removeChild(this);
+  }
+}
+
+export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle };
+`;
+
+const DEV_SW_CLEANUP_SHIM = `self.addEventListener('install', () => {
+  self.skipWaiting();
+});
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    self.registration
+      .unregister()
+      .then(() => self.clients.matchAll({ type: 'window' }))
+      .then((clients) => {
+        clients.forEach((client) => {
+          if ('navigate' in client) {
+            void client.navigate(client.url);
+          }
+        });
+      }),
+  );
+});
+`;
 
 const SCAN_RESPONSE_SCHEMA = {
   type: Type.OBJECT,
@@ -259,16 +371,58 @@ async function startServer() {
     }
   });
 
+  app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    const status =
+      typeof err === 'object' && err !== null && 'status' in err && typeof err.status === 'number'
+        ? err.status
+        : 400;
+    const type =
+      typeof err === 'object' && err !== null && 'type' in err && typeof err.type === 'string'
+        ? err.type
+        : '';
+    if (type === 'entity.too.large' || status === 413) {
+      res.status(413).json({ error: 'Uploaded image is too large. Please choose a smaller photo.' });
+      return;
+    }
+    if (type === 'entity.parse.failed' || status === 400) {
+      res.status(400).json({ error: 'Invalid request payload. Please try again.' });
+      return;
+    }
+    console.error('[server] unhandled error:', err);
+    res.status(500).json({ error: 'An unexpected server error occurred. Please try again.' });
+  });
+
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(ROOT_DIR, 'dist');
     app.use(express.static(distDir));
+    app.all('/api/*', (_req, res) => {
+      res.status(404).json({ error: 'API endpoint not found.' });
+    });
+    app.get('/assets/*', (_req, res) => {
+      res.status(404).type('text/plain').send('Asset not found.');
+    });
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {
+    app.get('/@vite/client', (_req, res) => {
+      res.set('Cache-Control', 'no-store').type('application/javascript').send(DEV_VITE_CLIENT_SHIM);
+    });
+    app.get(['/dev-sw.js', '/sw.js'], (_req, res) => {
+      res.set('Cache-Control', 'no-store').type('application/javascript').send(DEV_SW_CLEANUP_SHIM);
+    });
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+        watch: null,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);

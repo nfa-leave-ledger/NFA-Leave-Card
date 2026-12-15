@@ -90,11 +90,24 @@ export function ProfileModal({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [isScannerOpen, setIsScannerOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const wasOpenRef = useRef(false);
+  const lastIdentityRef = useRef('');
 
   const currentVerifiedEmail = hasVerifiedAuth ? normalizeAuthEmail(profile.email) : '';
+  const profileIdentity = `${profile.uid}|${hasVerifiedAuth ? '1' : '0'}|${normalizeAuthEmail(profile.email)}`;
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      wasOpenRef.current = false;
+      return;
+    }
+    const justOpened = !wasOpenRef.current;
+    const identityChanged = lastIdentityRef.current !== profileIdentity;
+    if (!justOpened && !identityChanged) {
+      return;
+    }
+    wasOpenRef.current = true;
+    lastIdentityRef.current = profileIdentity;
     setCustomPhotoURL(profile.customPhotoURL);
     setContactNumber(profile.contactNumber);
     setEmailInput(hasVerifiedAuth ? profile.email : '');
@@ -110,18 +123,24 @@ export function ProfileModal({
     setIsProcessingImage(false);
     setIsVerifyingEmail(false);
     setIsCheckingVerified(false);
-  }, [isOpen, profile, hasVerifiedAuth]);
+  }, [isOpen, profileIdentity, profile, hasVerifiedAuth]);
 
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !isSaving && !isVerifyingEmail && !isCheckingVerified) {
+      if (
+        e.key === 'Escape' &&
+        !isScannerOpen &&
+        !isSaving &&
+        !isVerifyingEmail &&
+        !isCheckingVerified
+      ) {
         onClose();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, isSaving, isVerifyingEmail, isCheckingVerified, onClose]);
+  }, [isOpen, isScannerOpen, isSaving, isVerifyingEmail, isCheckingVerified, onClose]);
 
   if (!isOpen) {
     return null;

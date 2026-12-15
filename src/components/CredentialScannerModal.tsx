@@ -47,6 +47,7 @@ export function CredentialScannerModal({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const isOpenRef = useRef(isOpen);
 
   const stopCameraStream = useCallback(() => {
     if (streamRef.current) {
@@ -61,6 +62,7 @@ export function CredentialScannerModal({
   }, []);
 
   useEffect(() => {
+    isOpenRef.current = isOpen;
     if (!isOpen) {
       stopCameraStream();
       return;
@@ -73,6 +75,7 @@ export function CredentialScannerModal({
     setError(null);
 
     return () => {
+      isOpenRef.current = false;
       stopCameraStream();
     };
   }, [isOpen, stopCameraStream]);
@@ -109,6 +112,12 @@ export function CredentialScannerModal({
           },
           audio: false,
         });
+        if (!isOpenRef.current) {
+          for (const track of stream.getTracks()) {
+            track.stop();
+          }
+          return;
+        }
         streamRef.current = stream;
         if (videoRef.current) {
           videoRef.current.srcObject = stream;

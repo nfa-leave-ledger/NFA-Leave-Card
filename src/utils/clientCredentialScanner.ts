@@ -116,14 +116,22 @@ export async function scanCredentialsFromImage(params: {
   mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
   target: ScanTargetMode;
 }): Promise<ScanCredentialsApiResponse> {
-  const response = await fetch('/api/scan-credentials', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(params),
-  });
+  let response: Response;
+  try {
+    response = await fetch('/api/scan-credentials', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(params),
+    });
+  } catch {
+    throw new Error(
+      'Could not reach the credential scanner service. Please check your connection and try again.',
+    );
+  }
 
+  const contentType = response.headers.get('content-type') ?? '';
   const payload = (await response.json().catch(() => ({}))) as {
     credentials?: ScannedCredentialFields;
     detectedCount?: number;
@@ -131,6 +139,11 @@ export async function scanCredentialsFromImage(params: {
   };
 
   if (!response.ok) {
+    if ((response.status === 404 || response.status === 405) && !contentType.includes('application/json')) {
+      throw new Error(
+        'Credential image scanning requires the live app server and is unavailable on static hosting.',
+      );
+    }
     throw new Error(
       payload.error || 'Unable to scan credentials from the image right now. Please try again.',
     );

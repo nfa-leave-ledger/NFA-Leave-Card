@@ -26,6 +26,7 @@ import { matchEmployeesByName } from './employeeNameAuth';
 import {
   type EmployeeInputPayload,
   type EntryInputPayload,
+  BLUEPRINT_LIMITS,
   PRIMARY_ADMIN_EMAIL,
   buildAdminCreateFields,
   buildEmployeeCreateFields,
@@ -153,13 +154,22 @@ export async function syncUserAccountOnLogin(user: User): Promise<UserProfile> {
       OperationType.CREATE,
       userPath,
     );
-    return mapStoredUserAccount(user);
+    const createdProfile = mapStoredUserAccount(user);
+    await syncUserProfileDirectoryEntry(createdProfile);
+    return createdProfile;
   }
 
   const storedData = existingSnap.data() as Record<string, unknown>;
+  const storedDisplayName =
+    typeof storedData.displayName === 'string'
+      ? storedData.displayName.trim().slice(0, BLUEPRINT_LIMITS.user.displayNameMax)
+      : '';
+  // Preserve custom display name edited via Admin Settings when non-empty
+  const effectiveDisplayName = storedDisplayName || profileFields.displayName;
+
   await executeFirestoreWrite(
     updateDoc(userRef, {
-      displayName: profileFields.displayName,
+      displayName: effectiveDisplayName,
       email: profileFields.email,
       photoURL: profileFields.photoURL,
       lastLoginAt: serverTimestamp(),
@@ -167,24 +177,11 @@ export async function syncUserAccountOnLogin(user: User): Promise<UserProfile> {
     OperationType.UPDATE,
     userPath,
   );
-  const resolvedProfile = mapStoredUserAccount(user, storedData);
-  if (
-    typeof storedData.displayName === 'string' &&
-    storedData.displayName.trim() &&
-    storedData.displayName.trim() !== (user.displayName ?? '').trim()
-  ) {
-    // Keep stored custom display name if updated via Admin Settings
-    await executeFirestoreWrite(
-      updateDoc(userRef, {
-        displayName: storedData.displayName.trim(),
-        email: profileFields.email,
-        photoURL: profileFields.photoURL,
-        lastLoginAt: serverTimestamp(),
-      }),
-      OperationType.UPDATE,
-      userPath,
-    );
-  }
+  const resolvedProfile = mapStoredUserAccount(user, {
+    ...storedData,
+    displayName: effectiveDisplayName,
+    email: profileFields.email,
+  });
   await syncUserProfileDirectoryEntry(resolvedProfile);
   return resolvedProfile;
 }
@@ -204,34 +201,42 @@ async function syncUserProfileDirectoryEntry(profile: UserProfile): Promise<void
   try {
     existingDir = await getDoc(directoryRef);
   } catch {
-    if (!isBrowserOffline()) {
-      return;
-    }
-  }
-
-  if (!existingDir || !existingDir.exists()) {
-    await executeFirestoreWrite(
-      setDoc(directoryRef, {
-        ...fields,
-        updatedAt: serverTimestamp(),
-      }),
-      OperationType.CREATE,
-      directoryPath,
-    );
     return;
   }
 
-  await executeFirestoreWrite(
-    updateDoc(directoryRef, {
-      displayName: fields.displayName,
-      photoURL: fields.photoURL,
-      customPhotoURL: fields.customPhotoURL,
-      contactNumber: fields.contactNumber,
-      updatedAt: serverTimestamp(),
-    }),
-    OperationType.UPDATE,
-    directoryPath,
-  );
+  try {
+    if (!existingDir.exists()) {
+      await executeFirestoreWrite(
+        setDoc(directoryRef, {
+          ...fields,
+          updatedAt: serverTimestamp(),
+        }),
+        OperationType.CREATE,
+        directoryPath,
+      );
+      return;
+    }
+
+    const existingUid = existingDir.data()?.uid;
+    if (typeof existingUid === 'string' && existingUid && existingUid !== fields.uid) {
+      return;
+    }
+
+    await executeFirestoreWrite(
+      updateDoc(directoryRef, {
+        displayName: fields.displayName,
+        photoURL: fields.photoURL,
+        customPhotoURL: fields.customPhotoURL,
+        contactNumber: fields.contactNumber,
+        updatedAt: serverTimestamp(),
+      }),
+      OperationType.UPDATE,
+      directoryPath,
+    );
+  } catch (error) {
+    // Secondary profile directory mirror should not block sign-in or profile edits
+    console.warn(`Skipped syncing ${directoryPath}:`, error);
+  }
 }
 
 export async function fetchLinkedUserProfileByEmail(
@@ -360,14 +365,15 @@ export async function updateUserProfileInFirestore(
     userPath,
   );
 
+  const normalizedEmail = normalizeEmail(user.email);
   const updatedProfile = mapStoredUserAccount(user, {
     ...(existingSnap.data() as Record<string, unknown>),
+    ...(normalizedEmail ? { email: normalizedEmail } : {}),
     ...sanitized,
   });
   await syncUserProfileDirectoryEntry(updatedProfile);
 
   // If this user has an /admins/{emailKey} entry and changed displayName, sync it too
-  const normalizedEmail = normalizeEmail(user.email);
   if (sanitized.displayName && isValidEmailAddress(normalizedEmail)) {
     const adminId = emailToAdminDocId(normalizedEmail);
     const adminRef = doc(db, 'admins', adminId);

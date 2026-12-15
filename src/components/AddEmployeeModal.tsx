@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ScanLine, X } from 'lucide-react';
 import type { Employee, EmployeeFormInput, EmployeeSectionCode } from '../types/leave';
 import type { ScannedCredentialFields } from '../utils/credentialScanner';
@@ -73,24 +73,34 @@ export function AddEmployeeModal({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [isScannerOpen, setIsScannerOpen] = useState(false);
   const [scanSummary, setScanSummary] = useState<string | null>(null);
+  const wasOpenRef = useRef(false);
+  const lastEditingIdRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (isOpen) {
-      setForm(getInitialFormState(editingEmployee, nextCardNumber));
-      setErrors({});
-      setIsScannerOpen(false);
-      setScanSummary(null);
+    if (!isOpen) {
+      wasOpenRef.current = false;
+      return;
     }
+    const editingId = editingEmployee?.id ?? null;
+    if (wasOpenRef.current && lastEditingIdRef.current === editingId) {
+      return;
+    }
+    wasOpenRef.current = true;
+    lastEditingIdRef.current = editingId;
+    setForm(getInitialFormState(editingEmployee, nextCardNumber));
+    setErrors({});
+    setIsScannerOpen(false);
+    setScanSummary(null);
   }, [isOpen, editingEmployee, nextCardNumber]);
 
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !isScannerOpen) onClose();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, isScannerOpen, onClose]);
 
   if (!isOpen) return null;
 

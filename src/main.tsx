@@ -19,7 +19,18 @@ if (typeof window !== 'undefined') {
   };
 
   if ('serviceWorker' in navigator) {
-    registerSW({ immediate: true });
+    if (import.meta.env.DEV) {
+      void navigator.serviceWorker
+        .getRegistrations()
+        .then((registrations) =>
+          Promise.all(registrations.map((registration) => registration.unregister())),
+        )
+        .catch(() => {
+          // Ignore service worker cleanup errors in restricted browser contexts
+        });
+    } else {
+      registerSW({ immediate: true });
+    }
   }
 }
 

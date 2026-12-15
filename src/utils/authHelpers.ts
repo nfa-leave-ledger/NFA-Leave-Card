@@ -124,6 +124,17 @@ const AUTH_ERROR_MAP: Record<string, string> = {
     'This verification link is invalid or has already been used. Please send a new verification link.',
   'auth/expired-action-code':
     'This verification link has expired. Please request a fresh verification link.',
+  'auth/unauthorized-continue-uri':
+    'Email verification links are blocked because this site domain is not in Firebase Authorized Domains. Add the domain in Firebase Console → Authentication → Settings → Authorized domains.',
+  'auth/invalid-continue-uri':
+    'The email verification redirect URL is invalid. Please reload the app and try again.',
+  'auth/missing-continue-uri':
+    'The email verification redirect URL is missing. Please reload the app and try again.',
+  'auth/missing-email': 'Please enter an email address first.',
+  'auth/admin-restricted-operation':
+    'This sign-in or verification method is currently restricted in Firebase Authentication settings.',
+  'auth/user-token-expired':
+    'Your sign-in session expired (for example, after an email or password change). Please sign in again.',
 };
 
 function extractAuthErrorCode(error: unknown): string {

@@ -74,6 +74,12 @@ test('formatFirebaseAuthError maps Firebase Auth error codes to friendly message
   );
   assert.match(formatFirebaseAuthError({ code: 'auth/expired-action-code' }), /expired/i);
   assert.match(formatFirebaseAuthError({ code: 'auth/invalid-action-code' }), /invalid/i);
+  assert.match(
+    formatFirebaseAuthError({ code: 'auth/unauthorized-continue-uri' }),
+    /Authorized domains/i,
+  );
+  assert.match(formatFirebaseAuthError({ code: 'auth/user-token-expired' }), /session expired/i);
+  assert.match(formatFirebaseAuthError({ code: 'auth/missing-email' }), /email address/i);
 });
 
 test('validateEmployeeEmailInput and maskEmailAddress validate and mask employee emails safely', () => {

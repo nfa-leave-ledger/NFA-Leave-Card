@@ -79,6 +79,8 @@ export function AdminSettingsModal({
   const [error, setError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const wasOpenRef = useRef(false);
+  const lastProfileUidRef = useRef('');
 
   const hasPasswordProvider = user.providerData.some((p) => p.providerId === 'password');
   const hasGoogleProvider = user.providerData.some((p) => p.providerId === 'google.com');
@@ -87,7 +89,17 @@ export function AdminSettingsModal({
   );
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      wasOpenRef.current = false;
+      return;
+    }
+    const justOpened = !wasOpenRef.current;
+    const uidChanged = lastProfileUidRef.current !== profile.uid;
+    if (!justOpened && !uidChanged) {
+      return;
+    }
+    wasOpenRef.current = true;
+    lastProfileUidRef.current = profile.uid;
     setActiveTab('profile');
     setDisplayName(profile.displayName);
     setCustomPhotoURL(profile.customPhotoURL);

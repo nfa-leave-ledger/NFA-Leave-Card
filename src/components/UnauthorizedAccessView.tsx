@@ -4,6 +4,7 @@ import { NfaLogo } from './NfaLogo';
 interface UnauthorizedAccessViewProps {
   email: string;
   isChecking: boolean;
+  errorMessage?: string | null;
   onRetry: () => void;
   onSignOut: () => void;
 }
@@ -11,6 +12,7 @@ interface UnauthorizedAccessViewProps {
 export function UnauthorizedAccessView({
   email,
   isChecking,
+  errorMessage,
   onRetry,
   onSignOut,
 }: UnauthorizedAccessViewProps) {
@@ -33,6 +35,15 @@ export function UnauthorizedAccessView({
           <div className="p-3 rounded-md bg-slate-50 border border-slate-200 text-xs text-slate-700">
             Signed in as <strong className="text-slate-900">{email}</strong>
           </div>
+
+          {errorMessage && (
+            <div
+              role="alert"
+              className="p-3 rounded-md bg-red-50 border border-red-200 text-xs text-red-700 leading-relaxed"
+            >
+              {errorMessage}
+            </div>
+          )}
 
           <p className="text-sm text-slate-600 leading-relaxed">
             This email does not have administrator permissions and is not linked to an employee profile. Ask an administrator to grant Admin access, or sign out and use the <strong>Employee</strong> tab with just your surname or full name to view your leave card.
