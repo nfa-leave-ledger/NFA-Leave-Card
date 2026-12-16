@@ -873,9 +873,9 @@ export default function App() {
   }, []);
 
   const handleDeleteWorkbookSheet = useCallback(
-    async (sheetId: string) => {
+    async (sheetId: string): Promise<boolean> => {
       const target = workbookSheets.find((s) => s.sheetId === sheetId);
-      if (!target || workbookSheets.length <= 1) return;
+      if (!target || workbookSheets.length <= 1) return false;
       setWorkbookError(null);
       setWorkbookStatus(null);
       if (target.updatedAt && isAdmin && user) {
@@ -884,8 +884,7 @@ export default function App() {
           await deleteWorkbookSheetFromFirestore(sheetId);
         } catch (error) {
           setWorkbookError(parseReadableError(error, `Could not delete "${target.tabLabel}".`));
-          setIsSavingWorkbook(false);
-          return;
+          return false;
         } finally {
           setIsSavingWorkbook(false);
         }
@@ -893,6 +892,7 @@ export default function App() {
       setWorkbookSheets((prev) => prev.filter((s) => s.sheetId !== sheetId));
       setDirtySheetIds((prev) => prev.filter((id) => id !== sheetId));
       setWorkbookStatus(`Deleted "${target.tabLabel}".`);
+      return true;
     },
     [workbookSheets, isAdmin, user],
   );

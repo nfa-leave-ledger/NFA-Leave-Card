@@ -113,7 +113,7 @@ interface WorkbookWorkspaceProps {
   statusMessage: string | null;
   onChangeSheet: (next: WorkbookSheet) => void;
   onAddSheet?: (sheet: WorkbookSheet) => void;
-  onDeleteSheet?: (sheetId: string) => Promise<void> | void;
+  onDeleteSheet?: (sheetId: string) => Promise<boolean | void> | boolean | void;
   onSaveSheet: (sheet: WorkbookSheet) => Promise<void> | void;
   onResetSheet: (sheetId: string) => void;
   onSyncBalancesFromCards?: () => void;
@@ -546,7 +546,14 @@ export function WorkbookWorkspace({
     const fallbackId =
       idx > 0 ? sheets[idx - 1]?.sheetId : (sheets[1]?.sheetId ?? sheets[0]?.sheetId);
     setConfirmingDeleteSheetId(null);
-    await onDeleteSheet(targetId);
+    const deleted = await onDeleteSheet(targetId);
+    if (deleted === false) return;
+    setViewStateBySheet((prev) => {
+      if (!(targetId in prev)) return prev;
+      const next = { ...prev };
+      delete next[targetId];
+      return next;
+    });
     if (activeSheetId === targetId && fallbackId && fallbackId !== targetId) {
       setActiveSheetId(fallbackId);
       setSelectedRowId(null);
@@ -690,6 +697,7 @@ export function WorkbookWorkspace({
               onClick={() => setShowColorMenu((prev) => !prev)}
               disabled={!selectedRowId}
               data-testid="workbook-fill-color-button"
+              aria-label="Fill color"
               title={
                 selectedRowId
                   ? supportsCellFill && selectedColKey
@@ -732,6 +740,7 @@ export function WorkbookWorkspace({
                       <button
                         key={`row-${opt.key || 'none'}`}
                         type="button"
+                        role="menuitem"
                         onClick={() => applyFillColor(opt.key, 'row')}
                         title={`Fill row ${opt.label}`}
                         aria-label={`Fill entire row ${opt.label}`}
@@ -829,6 +838,7 @@ export function WorkbookWorkspace({
             <button
               type="button"
               onClick={() => setConfirmingReset(true)}
+              aria-label="Reset active sheet"
               title="Reset active sheet to default template"
               className="wb-cell-btn inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium text-slate-600 bg-white border border-slate-300 hover:bg-slate-100"
             >
@@ -840,6 +850,7 @@ export function WorkbookWorkspace({
               type="button"
               onClick={() => setConfirmingDeleteSheetId(activeSheet.sheetId)}
               data-testid="workbook-delete-sheet-button"
+              aria-label={`Delete sheet ${activeSheet.tabLabel}`}
               title={`Delete "${activeSheet.tabLabel}"`}
               className="wb-cell-btn inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50"
             >
@@ -904,6 +915,7 @@ export function WorkbookWorkspace({
           <button
             type="button"
             onClick={() => window.print()}
+            aria-label="Print active sheet"
             className="wb-cell-btn inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-100"
           >
             <Printer className="w-3.5 h-3.5 text-slate-600" aria-hidden="true" />
@@ -1093,6 +1105,7 @@ export function WorkbookWorkspace({
             return (
               <div
                 key={sheet.sheetId}
+                role="presentation"
                 className={`relative inline-flex items-center shrink-0 rounded-t-md border border-b-0 transition-colors ${
                   isActive
                     ? 'bg-white text-[#107C41] border-slate-300 border-t-2 border-t-[#107C41] -mb-px z-10'
@@ -1186,14 +1199,12 @@ export function WorkbookWorkspace({
                   : 'Add sheet'
               }
               onClick={() => {
-                setShowAddSheetMenu((prev) => {
-                  const next = !prev;
-                  if (next && addSheetWrapRef.current) {
-                    const rect = addSheetWrapRef.current.getBoundingClientRect();
-                    setAddMenuAlignRight(rect.left + 272 > window.innerWidth - 12);
-                  }
-                  return next;
-                });
+                const next = !showAddSheetMenu;
+                if (next && addSheetWrapRef.current) {
+                  const rect = addSheetWrapRef.current.getBoundingClientRect();
+                  setAddMenuAlignRight(rect.left + 272 > window.innerWidth - 12);
+                }
+                setShowAddSheetMenu(next);
               }}
               className="wb-cell-btn inline-flex items-center justify-center w-7 h-7 rounded-md text-slate-600 hover:bg-slate-200 hover:text-[#107C41] disabled:opacity-40 transition-colors"
             >
