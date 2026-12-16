@@ -1125,3 +1125,150 @@ test('/appConfig/rosterSync allows public get for fallback checks and enforces a
   );
 });
 
+const WORKBOOK_KEYS = [
+  'sheetId',
+  'sheetType',
+  'tabLabel',
+  'title',
+  'subtitle',
+  'officeName',
+  'officeAddress',
+  'rows',
+  'meta',
+  'signatories',
+  'footerNotes',
+  'createdByUid',
+  'updatedByUid',
+  'createdAt',
+  'updatedAt',
+];
+
+const WORKBOOK_TYPES = new Set([
+  'attendance',
+  'balances',
+  'statement',
+  'perfect_attendance',
+  'leave_schedule',
+]);
+
+function isValidWorkbookSheetPayload(
+  auth: AuthContext,
+  data: Record<string, unknown>,
+  sheetId: string,
+): boolean {
+  const keys = Object.keys(data);
+  if (!WORKBOOK_KEYS.every((k) => keys.includes(k))) return false;
+  if (!keys.every((k) => WORKBOOK_KEYS.includes(k))) return false;
+  if (data.sheetId !== sheetId) return false;
+  if (typeof data.sheetType !== 'string' || !WORKBOOK_TYPES.has(data.sheetType)) return false;
+  if (!isBoundedString(data.tabLabel, 1, 60)) return false;
+  if (!isBoundedString(data.title, 1, 200)) return false;
+  if (!isBoundedString(data.subtitle, 0, 200)) return false;
+  if (!isBoundedString(data.officeName, 0, 160)) return false;
+  if (!isBoundedString(data.officeAddress, 0, 200)) return false;
+  if (!Array.isArray(data.rows) || data.rows.length > 200) return false;
+  if (data.rows.length > 0 && (typeof data.rows[0] !== 'object' || data.rows[0] === null || Array.isArray(data.rows[0]))) return false;
+  if (typeof data.meta !== 'object' || data.meta === null || Array.isArray(data.meta)) return false;
+  if (Object.keys(data.meta as Record<string, unknown>).length > 30) return false;
+  if (!Array.isArray(data.signatories) || data.signatories.length > 6) return false;
+  if (!Array.isArray(data.footerNotes) || data.footerNotes.length > 20) return false;
+  if (!isValidId(data.createdByUid)) return false;
+  if (data.updatedByUid !== auth.uid) return false;
+  return Boolean(data.createdAt) && Boolean(data.updatedAt);
+}
+
+function evaluateWorkbookOp(
+  auth: AuthContext | null,
+  op: 'get' | 'list' | 'create' | 'update' | 'delete',
+  sheetId: string,
+  adminsDb: Record<string, { email: string }>,
+  incomingData?: Record<string, unknown>,
+  existingData?: Record<string, unknown>,
+  queryLimit?: number,
+): 'ALLOW' | 'PERMISSION_DENIED' {
+  if (op === 'list') {
+    return isAdmin(auth, adminsDb) && typeof queryLimit === 'number' && queryLimit > 0 && queryLimit <= 50
+      ? 'ALLOW'
+      : 'PERMISSION_DENIED';
+  }
+  if (!isValidId(sheetId)) return 'PERMISSION_DENIED';
+  if (op === 'get' || op === 'delete') {
+    return isAdmin(auth, adminsDb) ? 'ALLOW' : 'PERMISSION_DENIED';
+  }
+  if (!auth || !auth.emailVerified || !incomingData) return 'PERMISSION_DENIED';
+  if (!isValidWorkbookSheetPayload(auth, incomingData, sheetId)) return 'PERMISSION_DENIED';
+  if (!isAdmin(auth, adminsDb)) return 'PERMISSION_DENIED';
+  if (op === 'create') {
+    return incomingData.createdByUid === auth.uid &&
+      incomingData.createdAt === REQUEST_TIME &&
+      incomingData.updatedAt === REQUEST_TIME
+      ? 'ALLOW'
+      : 'PERMISSION_DENIED';
+  }
+  if (!existingData) return 'PERMISSION_DENIED';
+  if (
+    incomingData.sheetId !== existingData.sheetId ||
+    incomingData.sheetType !== existingData.sheetType ||
+    incomingData.createdByUid !== existingData.createdByUid ||
+    incomingData.createdAt !== existingData.createdAt ||
+    incomingData.updatedAt !== REQUEST_TIME
+  ) {
+    return 'PERMISSION_DENIED';
+  }
+  return 'ALLOW';
+}
+
+test('/workbookSheets enforces strict admin-only confidentiality and blueprint validation', () => {
+  assert.match(RULES_TEXT, /match \/workbookSheets\/\{sheetId\}/);
+  assert.match(RULES_TEXT, /function isValidWorkbookSheet\(data, sheetId\)/);
+
+  const primaryAuth: AuthContext = { uid: 'uid-prim', email: PRIMARY_ADMIN, emailVerified: true };
+  const unverifiedAdmin: AuthContext = { uid: 'uid-prim', email: PRIMARY_ADMIN, emailVerified: false };
+  const empAuth: AuthContext = { uid: 'uid-emp', email: 'juan@gmail.com', emailVerified: true };
+  const adminsDb: Record<string, { email: string }> = {};
+  const validSheet = {
+    sheetId: 'statement-leave-credits-2023',
+    sheetType: 'statement',
+    tabLabel: 'Statement of Credits',
+    title: 'STATEMENT OF LEAVE CREDITS AND BALANCES',
+    subtitle: 'For the Year 2023',
+    officeName: 'Davao Norte Provincial Office',
+    officeAddress: 'Brgy. Magdum, Tagum City',
+    rows: [{ id: 'stmt-1', empNo: 1, name: 'AMOYAN, Gladys O.', basicSalary: 27000 }],
+    meta: { defaultConstantFactor: 0.0481927 },
+    signatories: [{ role: 'Prepared by:', name: 'GLADYS O. AMOYAN', title: 'AO II' }],
+    footerNotes: [],
+    createdByUid: 'uid-prim',
+    updatedByUid: 'uid-prim',
+    createdAt: REQUEST_TIME,
+    updatedAt: REQUEST_TIME,
+  };
+
+  // Confidential reads denied to unauth, unverified spoof, and read-only employee
+  assert.equal(evaluateWorkbookOp(null, 'get', validSheet.sheetId, adminsDb), 'PERMISSION_DENIED');
+  assert.equal(evaluateWorkbookOp(unverifiedAdmin, 'get', validSheet.sheetId, adminsDb), 'PERMISSION_DENIED');
+  assert.equal(evaluateWorkbookOp(empAuth, 'get', validSheet.sheetId, adminsDb), 'PERMISSION_DENIED');
+  assert.equal(evaluateWorkbookOp(empAuth, 'list', validSheet.sheetId, adminsDb, undefined, undefined, 20), 'PERMISSION_DENIED');
+
+  // Admin reads/lists require bounded limit
+  assert.equal(evaluateWorkbookOp(primaryAuth, 'get', validSheet.sheetId, adminsDb), 'ALLOW');
+  assert.equal(evaluateWorkbookOp(primaryAuth, 'list', validSheet.sheetId, adminsDb, undefined, undefined, 20), 'ALLOW');
+  assert.equal(evaluateWorkbookOp(primaryAuth, 'list', validSheet.sheetId, adminsDb, undefined, undefined, 100), 'PERMISSION_DENIED');
+
+  // Create/update validation
+  assert.equal(evaluateWorkbookOp(primaryAuth, 'create', validSheet.sheetId, adminsDb, validSheet), 'ALLOW');
+  assert.equal(evaluateWorkbookOp(empAuth, 'create', validSheet.sheetId, adminsDb, { ...validSheet, createdByUid: empAuth.uid, updatedByUid: empAuth.uid }), 'PERMISSION_DENIED');
+  assert.equal(evaluateWorkbookOp(primaryAuth, 'create', '../bad', adminsDb, validSheet), 'PERMISSION_DENIED');
+  assert.equal(evaluateWorkbookOp(primaryAuth, 'create', validSheet.sheetId, adminsDb, { ...validSheet, isPublic: true }), 'PERMISSION_DENIED');
+  assert.equal(evaluateWorkbookOp(primaryAuth, 'create', validSheet.sheetId, adminsDb, { ...validSheet, rows: new Array(201).fill({ id: 'x' }) }), 'PERMISSION_DENIED');
+  assert.equal(
+    evaluateWorkbookOp(primaryAuth, 'update', validSheet.sheetId, adminsDb, { ...validSheet, sheetType: 'balances', updatedAt: REQUEST_TIME }, validSheet),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateWorkbookOp(primaryAuth, 'update', validSheet.sheetId, adminsDb, { ...validSheet, subtitle: 'Updated', updatedAt: REQUEST_TIME }, validSheet),
+    'ALLOW',
+  );
+});
+
+

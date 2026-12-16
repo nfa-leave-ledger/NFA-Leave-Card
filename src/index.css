@@ -67,6 +67,16 @@ button:not(:disabled):focus-visible,
   }
 }
 
+.wb-cell-btn:not(:disabled):hover {
+  box-shadow: none;
+  filter: none;
+}
+
+.wb-cell-btn:not(:disabled):active {
+  transform: none;
+  filter: none;
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
@@ -87,5 +97,14 @@ button:not(:disabled):focus-visible,
     padding: 0 !important;
     border: none !important;
     box-shadow: none !important;
+  }
+
+  .workbook-print-sheet {
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    width: 100% !important;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
   }
 }

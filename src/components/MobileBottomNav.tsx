@@ -1,10 +1,10 @@
 import {
   Download,
+  FileSpreadsheet,
   FileText,
   LayoutDashboard,
   Printer,
   ShieldCheck,
-  UserPlus,
   Users,
 } from 'lucide-react';
 import type { ActiveView } from '../types/leave';
@@ -17,7 +17,6 @@ interface MobileBottomNavProps {
   hasSelectedEmployee: boolean;
   isBusy: boolean;
   onSelectView: (view: ActiveView) => void;
-  onAddEmployee: () => void;
   onOpenAdmins: () => void;
   onExportCard: () => void;
   onPrintCard: () => void;
@@ -31,7 +30,6 @@ export function MobileBottomNav({
   hasSelectedEmployee,
   isBusy,
   onSelectView,
-  onAddEmployee,
   onOpenAdmins,
   onExportCard,
   onPrintCard,
@@ -132,13 +130,22 @@ export function MobileBottomNav({
           <>
             <button
               type="button"
-              onClick={onAddEmployee}
-              disabled={isBusy}
-              aria-label="Add Employee"
-              className="relative flex flex-col items-center justify-center gap-1 min-h-[44px] px-1 text-[11px] font-semibold leading-none text-[#1E3A5F] hover:bg-[#1E3A5F]/[0.06] disabled:opacity-50 transition-colors cursor-pointer"
+              onClick={() => onSelectView('sheets')}
+              aria-current={activeView === 'sheets' ? 'page' : undefined}
+              className={`relative flex flex-col items-center justify-center gap-1 min-h-[44px] px-1 text-[10px] sm:text-[11px] leading-none transition-colors cursor-pointer ${
+                activeView === 'sheets'
+                  ? 'text-[#107C41] font-semibold bg-emerald-50/70'
+                  : 'text-slate-500 font-medium hover:text-slate-900 hover:bg-slate-50'
+              }`}
             >
-              <UserPlus className="w-[18px] h-[18px]" aria-hidden="true" />
-              <span className="truncate max-w-full">Add</span>
+              {activeView === 'sheets' && (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-0 inset-x-3 h-[2.5px] rounded-b-full bg-[#107C41]"
+                />
+              )}
+              <FileSpreadsheet className="w-[18px] h-[18px]" aria-hidden="true" />
+              <span className="truncate max-w-full">Sheets</span>
             </button>
 
             <button

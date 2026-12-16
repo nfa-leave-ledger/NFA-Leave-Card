@@ -287,6 +287,66 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidWorkbookSheet(data, sheetId) {
+      return data.keys().hasAll([
+          'sheetId',
+          'sheetType',
+          'tabLabel',
+          'title',
+          'subtitle',
+          'officeName',
+          'officeAddress',
+          'rows',
+          'meta',
+          'signatories',
+          'footerNotes',
+          'createdByUid',
+          'updatedByUid',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'sheetId',
+          'sheetType',
+          'tabLabel',
+          'title',
+          'subtitle',
+          'officeName',
+          'officeAddress',
+          'rows',
+          'meta',
+          'signatories',
+          'footerNotes',
+          'createdByUid',
+          'updatedByUid',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.sheetId == sheetId &&
+        data.sheetType is string &&
+        data.sheetType in ['attendance', 'balances', 'statement', 'perfect_attendance', 'leave_schedule'] &&
+        isBoundedString(data.tabLabel, 1, 60) &&
+        isBoundedString(data.title, 1, 200) &&
+        isBoundedString(data.subtitle, 0, 200) &&
+        isBoundedString(data.officeName, 0, 160) &&
+        isBoundedString(data.officeAddress, 0, 200) &&
+        data.rows is list &&
+        data.rows.size() <= 200 &&
+        (data.rows.size() == 0 || data.rows[0] is map) &&
+        data.meta is map &&
+        data.meta.keys().size() <= 30 &&
+        data.signatories is list &&
+        data.signatories.size() <= 6 &&
+        (data.signatories.size() == 0 || data.signatories[0] is map) &&
+        data.footerNotes is list &&
+        data.footerNotes.size() <= 20 &&
+        (data.footerNotes.size() == 0 || data.footerNotes[0] is string) &&
+        isValidId(data.createdByUid) &&
+        data.updatedByUid == request.auth.uid &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     match /users/{userId} {
       allow get: if isVerifiedOwner(userId);
       allow list: if false;
@@ -518,6 +578,46 @@ service cloud.firestore {
           isValidId(entryId) &&
           exists(/databases/$(database)/documents/employees/$(employeeId));
       }
+    }
+
+    match /workbookSheets/{sheetId} {
+      // Strictly admin-only: holds confidential Basic Salary and attendance/tardiness reports
+      allow get: if isValidId(sheetId) && isAdmin();
+      allow list: if isVerifiedAuth() &&
+        request.query.limit is int &&
+        request.query.limit > 0 &&
+        request.query.limit <= 50 &&
+        isAdmin();
+      allow create: if isVerifiedAuth() &&
+        isValidId(sheetId) &&
+        isValidWorkbookSheet(incoming(), sheetId) &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isVerifiedAuth() &&
+        isValidId(sheetId) &&
+        isValidWorkbookSheet(incoming(), sheetId) &&
+        incoming().sheetId == existing().sheetId &&
+        incoming().sheetType == existing().sheetType &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'tabLabel',
+          'title',
+          'subtitle',
+          'officeName',
+          'officeAddress',
+          'rows',
+          'meta',
+          'signatories',
+          'footerNotes',
+          'updatedByUid',
+          'updatedAt'
+        ]) &&
+        isAdmin();
+      allow delete: if isValidId(sheetId) && isAdmin();
     }
   }
 }

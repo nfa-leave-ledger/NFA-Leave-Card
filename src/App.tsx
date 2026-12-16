@@ -17,7 +17,16 @@ import {
   type User,
 } from 'firebase/auth';
 import { waitForPendingWrites } from 'firebase/firestore';
-import { CheckCircle2, Eye, LogOut, Settings, ShieldCheck, UserPlus, X } from 'lucide-react';
+import {
+  CheckCircle2,
+  Eye,
+  FileSpreadsheet,
+  LogOut,
+  Settings,
+  ShieldCheck,
+  UserPlus,
+  X,
+} from 'lucide-react';
 import { AddEmployeeModal } from './components/AddEmployeeModal';
 import { AdminAccessModal } from './components/AdminAccessModal';
 import { AdminDashboard } from './components/AdminDashboard';
@@ -41,6 +50,8 @@ import {
 import { RosterSummaryView } from './components/RosterSummaryView';
 import { SignOutConfirmModal } from './components/SignOutConfirmModal';
 import { UnauthorizedAccessView } from './components/UnauthorizedAccessView';
+import { WorkbookWorkspace } from './components/workbook/WorkbookWorkspace';
+import { createDefaultWorkbookSheets } from './data/seedWorkbook';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import type {
   ActiveView,
@@ -51,6 +62,7 @@ import type {
   UserAccessRole,
   UserProfile,
 } from './types/leave';
+import type { WorkbookSheet } from './types/workbook';
 import {
   buildEmailVerificationContinueUrl,
   formatFirebaseAuthError,
@@ -96,6 +108,10 @@ import {
   saveSelectedEmployeeId,
   type LocalEmployeeProfileDraft,
 } from './utils/storage';
+import {
+  loadWorkbookSheetsFromFirestore,
+  saveWorkbookSheetToFirestore,
+} from './utils/workbookStorage';
 
 function parseReadableError(error: unknown, fallback: string): string {
   const raw = error instanceof Error ? error.message : String(error);
@@ -163,6 +179,16 @@ export default function App() {
     );
   const [profileNotice, setProfileNotice] = useState<string | null>(null);
   const hasHandledEmailLinkRef = useRef(false);
+
+  const [workbookSheets, setWorkbookSheets] = useState<WorkbookSheet[]>(() =>
+    createDefaultWorkbookSheets(),
+  );
+  const [dirtySheetIds, setDirtySheetIds] = useState<string[]>([]);
+  const [hasLoadedWorkbook, setHasLoadedWorkbook] = useState(false);
+  const [isWorkbookLoading, setIsWorkbookLoading] = useState(false);
+  const [isSavingWorkbook, setIsSavingWorkbook] = useState(false);
+  const [workbookError, setWorkbookError] = useState<string | null>(null);
+  const [workbookStatus, setWorkbookStatus] = useState<string | null>(null);
 
   if (fatalError) {
     throw fatalError;
@@ -277,6 +303,11 @@ export default function App() {
           setLinkedProfilesByEmail({});
           setDbError(null);
         }
+        setWorkbookSheets(createDefaultWorkbookSheets());
+        setDirtySheetIds([]);
+        setHasLoadedWorkbook(false);
+        setWorkbookError(null);
+        setWorkbookStatus(null);
         setVerificationStatus(null);
         setIsSignOutModalOpen(false);
         setIsSigningOut(false);
@@ -744,6 +775,11 @@ export default function App() {
       setEmployees([]);
       setAdmins([]);
       setLinkedProfilesByEmail({});
+      setWorkbookSheets(createDefaultWorkbookSheets());
+      setDirtySheetIds([]);
+      setHasLoadedWorkbook(false);
+      setWorkbookError(null);
+      setWorkbookStatus(null);
       setDbError(null);
       if (auth.currentUser) {
         await signOut(auth);
@@ -756,6 +792,122 @@ export default function App() {
 
   const isAdmin = Boolean(user) && userRole === 'admin';
   const isReadOnlyEmployee = userRole === 'employee';
+
+  const loadWorkbookSheets = useCallback(async () => {
+    setIsWorkbookLoading(true);
+    setWorkbookError(null);
+    try {
+      const loaded = await loadWorkbookSheetsFromFirestore();
+      setWorkbookSheets(loaded);
+      setDirtySheetIds([]);
+      setHasLoadedWorkbook(true);
+    } catch (error) {
+      setWorkbookError(
+        parseReadableError(error, 'Could not load saved workbook sheets from Firestore.'),
+      );
+      setHasLoadedWorkbook(true);
+    } finally {
+      setIsWorkbookLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isAdmin && activeView === 'sheets') {
+      setActiveView('card');
+    }
+  }, [isAdmin, activeView]);
+
+  useEffect(() => {
+    if (isAdmin && user && activeView === 'sheets' && !hasLoadedWorkbook && !isWorkbookLoading) {
+      void loadWorkbookSheets();
+    }
+  }, [isAdmin, user, activeView, hasLoadedWorkbook, isWorkbookLoading, loadWorkbookSheets]);
+
+  const handleChangeWorkbookSheet = useCallback((next: WorkbookSheet) => {
+    setWorkbookSheets((prev) =>
+      prev.map((sheet) => (sheet.sheetId === next.sheetId ? next : sheet)),
+    );
+    setDirtySheetIds((prev) => (prev.includes(next.sheetId) ? prev : [...prev, next.sheetId]));
+    setWorkbookStatus(null);
+  }, []);
+
+  const handleSaveWorkbookSheet = useCallback(
+    async (sheet: WorkbookSheet) => {
+      if (!isAdmin || !user) return;
+      setIsSavingWorkbook(true);
+      setWorkbookError(null);
+      setWorkbookStatus(null);
+      try {
+        const saved = await saveWorkbookSheetToFirestore(sheet, user.uid);
+        setWorkbookSheets((prev) =>
+          prev.map((item) => (item.sheetId === saved.sheetId ? saved : item)),
+        );
+        setDirtySheetIds((prev) => prev.filter((id) => id !== saved.sheetId));
+        setWorkbookStatus(`Saved "${saved.tabLabel}" to Firestore.`);
+      } catch (error) {
+        setWorkbookError(parseReadableError(error, `Could not save "${sheet.tabLabel}".`));
+      } finally {
+        setIsSavingWorkbook(false);
+      }
+    },
+    [isAdmin, user],
+  );
+
+  const handleResetWorkbookSheet = useCallback((sheetId: string) => {
+    const defaults = createDefaultWorkbookSheets();
+    const match = defaults.find((s) => s.sheetId === sheetId);
+    if (!match) return;
+    setWorkbookSheets((prev) => prev.map((s) => (s.sheetId === sheetId ? match : s)));
+    setDirtySheetIds((prev) => (prev.includes(sheetId) ? prev : [...prev, sheetId]));
+    setWorkbookStatus(`Reset "${match.tabLabel}" to default template. Click Save Sheet to keep.`);
+  }, []);
+
+  const handleSyncBalancesFromCards = useCallback(() => {
+    const normalizeKey = (name: string) => name.trim().toLowerCase().replace(/\s+/g, ' ');
+    const cardBalances = new Map<string, { sl: number; vl: number }>();
+    for (const emp of employees) {
+      const summary = summarizeLeaveBalances(
+        emp.initialVlBalance,
+        emp.initialSlBalance,
+        emp.entries,
+      );
+      cardBalances.set(normalizeKey(emp.name), {
+        sl: summary.slBalance,
+        vl: summary.vlBalance,
+      });
+    }
+    let updatedCount = 0;
+    const syncedSheetIds: string[] = [];
+    const nextSheets = workbookSheets.map((sheet) => {
+      if (sheet.sheetType !== 'balances') return sheet;
+      let sheetChanged = false;
+      const nextRows = sheet.rows.map((row) => {
+        const match = cardBalances.get(normalizeKey(row.name));
+        if (!match) return row;
+        updatedCount += 1;
+        sheetChanged = true;
+        return { ...row, sl: match.sl, vl: match.vl };
+      });
+      if (sheetChanged) {
+        syncedSheetIds.push(sheet.sheetId);
+        return { ...sheet, rows: nextRows };
+      }
+      return sheet;
+    });
+    if (updatedCount > 0) {
+      setWorkbookSheets(nextSheets);
+      setDirtySheetIds((prev) => {
+        const merged = new Set(prev);
+        for (const id of syncedSheetIds) merged.add(id);
+        return Array.from(merged);
+      });
+      setWorkbookStatus(
+        `Synced SL and VL balances for ${updatedCount} employee${updatedCount === 1 ? '' : 's'} from Leave Cards.`,
+      );
+    } else {
+      setWorkbookStatus('No matching employee names found in Leave Cards to sync.');
+    }
+  }, [employees, workbookSheets]);
 
   const selectedEmployee = useMemo(
     () => employees.find((emp) => emp.id === selectedEmployeeId) ?? null,
@@ -1563,6 +1715,21 @@ export default function App() {
               {isReadOnlyEmployee ? 'My Cards' : 'Employees'}
             </button>
           )}
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => setActiveView('sheets')}
+              data-testid="nav-sheets-tab"
+              className={`inline-flex items-center gap-1.5 px-2 py-1.5 rounded-t-md border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeView === 'sheets'
+                  ? 'border-[#107C41] text-[#0C6132] bg-emerald-50/60'
+                  : 'border-transparent text-slate-500 hover:text-slate-900 hover:bg-slate-100/80 hover:border-slate-300'
+              }`}
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-[#107C41]" aria-hidden="true" />
+              <span>Sheets</span>
+            </button>
+          )}
         </nav>
 
         {/* Zone 3: Primary Actions + Signed-in Personal Account */}
@@ -1606,6 +1773,19 @@ export default function App() {
                 </button>
               )}
             </div>
+          )}
+
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={handleOpenCreateEmployee}
+              disabled={isSaving || isDbLoading}
+              aria-label="Add Employee"
+              title="Add Employee"
+              className="md:hidden inline-flex items-center justify-center min-h-[36px] min-w-[36px] px-2 text-white bg-[#1E3A5F] rounded-md hover:bg-[#294973] disabled:opacity-60 transition-colors cursor-pointer shrink-0"
+            >
+              <UserPlus className="w-4 h-4" aria-hidden="true" />
+            </button>
           )}
 
           {isReadOnlyEmployee && (
@@ -1673,7 +1853,11 @@ export default function App() {
         }`}
       >
         <main className="flex-1 w-full min-w-0 p-3 pb-24 sm:p-6 sm:pb-24 md:pb-6 overflow-y-auto print-full-width">
-          <div className="max-w-[1240px] w-full min-w-0 mx-auto space-y-4 sm:space-y-5 print-full-width">
+          <div
+            className={`${
+              activeView === 'sheets' ? 'max-w-[1460px]' : 'max-w-[1240px]'
+            } w-full min-w-0 mx-auto space-y-4 sm:space-y-5 print-full-width`}
+          >
             {profileNotice && (
               <div
                 role="status"
@@ -1752,6 +1936,22 @@ export default function App() {
                 onAddEmployee={handleOpenCreateEmployee}
                 onOpenAdminAccess={() => setIsAdminModalOpen(true)}
                 onOpenAdminSettings={() => setIsAdminSettingsModalOpen(true)}
+              />
+            ) : isAdmin && user && activeView === 'sheets' ? (
+              <WorkbookWorkspace
+                sheets={workbookSheets}
+                dirtySheetIds={dirtySheetIds}
+                isLoading={isWorkbookLoading}
+                isSaving={isSavingWorkbook}
+                errorMessage={workbookError}
+                statusMessage={workbookStatus}
+                onChangeSheet={handleChangeWorkbookSheet}
+                onSaveSheet={handleSaveWorkbookSheet}
+                onResetSheet={handleResetWorkbookSheet}
+                onSyncBalancesFromCards={handleSyncBalancesFromCards}
+                onReload={() => void loadWorkbookSheets()}
+                onDismissError={() => setWorkbookError(null)}
+                onDismissStatus={() => setWorkbookStatus(null)}
               />
             ) : activeView === 'employees' ? (
               <RosterSummaryView
@@ -1928,7 +2128,6 @@ export default function App() {
         hasSelectedEmployee={Boolean(selectedEmployee)}
         isBusy={isSaving || isDbLoading}
         onSelectView={setActiveView}
-        onAddEmployee={handleOpenCreateEmployee}
         onOpenAdmins={() => setIsAdminModalOpen(true)}
         onExportCard={() => setIsExportModalOpen(true)}
         onPrintCard={() => setIsPrintModalOpen(true)}

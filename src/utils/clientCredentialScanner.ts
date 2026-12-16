@@ -1,8 +1,17 @@
 import type { ScanTargetMode, ScannedCredentialFields } from './credentialScanner';
 
 const MAX_SCAN_DIMENSION_PX = 1600;
-const MAX_UPLOAD_BYTES = 6 * 1024 * 1024;
-const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+const MAX_RAW_UPLOAD_BYTES = 25 * 1024 * 1024;
+const TARGET_MAX_DATA_URL_CHARS = 1_450_000;
+const SCAN_REQUEST_TIMEOUT_MS = 72_000;
+
+const COMPRESSION_STEPS: readonly (readonly [number, number])[] = [
+  [1600, 0.86],
+  [1400, 0.78],
+  [1200, 0.7],
+  [1000, 0.62],
+  [840, 0.56],
+];
 
 export interface PreparedScanImage {
   imageDataUrl: string;
@@ -12,6 +21,13 @@ export interface PreparedScanImage {
 export interface ScanCredentialsApiResponse {
   credentials: ScannedCredentialFields;
   detectedCount: number;
+}
+
+interface DecodedImage {
+  source: CanvasImageSource;
+  width: number;
+  height: number;
+  cleanup: () => void;
 }
 
 function readBlobAsDataUrl(blob: Blob): Promise<string> {
@@ -29,60 +45,121 @@ function readBlobAsDataUrl(blob: Blob): Promise<string> {
   });
 }
 
-function loadImageElement(src: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('The selected file is not a valid readable image.'));
-    img.src = src;
-  });
+async function decodeImageSource(file: Blob): Promise<DecodedImage> {
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(file);
+      if (bitmap.width > 0 && bitmap.height > 0) {
+        return {
+          source: bitmap,
+          width: bitmap.width,
+          height: bitmap.height,
+          cleanup: () => bitmap.close(),
+        };
+      }
+      bitmap.close();
+    } catch {
+      // Fall through to HTMLImageElement decoding
+    }
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () =>
+        reject(
+          new Error(
+            'This image format could not be read by your browser. Please save or screenshot it as JPEG or PNG and try again.',
+          ),
+        );
+      el.src = objectUrl;
+    });
+    const width = img.naturalWidth || img.width;
+    const height = img.naturalHeight || img.height;
+    if (!width || !height) {
+      URL.revokeObjectURL(objectUrl);
+      throw new Error('Unable to read image dimensions.');
+    }
+    return {
+      source: img,
+      width,
+      height,
+      cleanup: () => URL.revokeObjectURL(objectUrl),
+    };
+  } catch (err) {
+    URL.revokeObjectURL(objectUrl);
+    throw err;
+  }
 }
 
-export async function prepareCredentialScanImage(file: Blob): Promise<PreparedScanImage> {
-  const rawType = file.type.toLowerCase();
-  if (rawType && !ALLOWED_IMAGE_TYPES.has(rawType)) {
-    throw new Error('Please choose a JPEG, PNG, or WebP image.');
-  }
-  if (file.size > MAX_UPLOAD_BYTES * 2) {
-    throw new Error('Image is too large. Please choose a photo under 12 MB.');
-  }
-
-  const rawDataUrl = await readBlobAsDataUrl(file);
-  const img = await loadImageElement(rawDataUrl);
-
-  const width = img.naturalWidth || img.width;
-  const height = img.naturalHeight || img.height;
-  if (!width || !height) {
-    throw new Error('Unable to read image dimensions.');
-  }
-
-  const scale = Math.min(1, MAX_SCAN_DIMENSION_PX / Math.max(width, height));
-  const targetWidth = Math.max(1, Math.round(width * scale));
-  const targetHeight = Math.max(1, Math.round(height * scale));
-
-  if (scale === 1 && file.size <= 1_500_000 && (rawType === 'image/png' || rawType === 'image/webp')) {
-    return {
-      imageDataUrl: rawDataUrl,
-      mimeType: rawType as 'image/png' | 'image/webp',
-    };
-  }
-
+function encodeCanvasAdaptively(
+  source: CanvasImageSource,
+  width: number,
+  height: number,
+): PreparedScanImage {
   const canvas = document.createElement('canvas');
-  canvas.width = targetWidth;
-  canvas.height = targetHeight;
   const ctx = canvas.getContext('2d');
   if (!ctx) {
     throw new Error('Browser canvas is unavailable to process this image.');
   }
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fillRect(0, 0, targetWidth, targetHeight);
-  ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
 
-  const jpegDataUrl = canvas.toDataURL('image/jpeg', 0.88);
+  let bestDataUrl = '';
+  for (const [maxDim, quality] of COMPRESSION_STEPS) {
+    const scale = Math.min(1, maxDim / Math.max(width, height));
+    const targetWidth = Math.max(1, Math.round(width * scale));
+    const targetHeight = Math.max(1, Math.round(height * scale));
+    canvas.width = targetWidth;
+    canvas.height = targetHeight;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, targetWidth, targetHeight);
+    ctx.drawImage(source, 0, 0, targetWidth, targetHeight);
+    bestDataUrl = canvas.toDataURL('image/jpeg', quality);
+    if (bestDataUrl.length <= TARGET_MAX_DATA_URL_CHARS) {
+      break;
+    }
+  }
+
   return {
-    imageDataUrl: jpegDataUrl,
+    imageDataUrl: bestDataUrl,
     mimeType: 'image/jpeg',
   };
+}
+
+export async function prepareCredentialScanImage(file: Blob): Promise<PreparedScanImage> {
+  const rawType = file.type.trim().toLowerCase();
+  if (rawType && !rawType.startsWith('image/')) {
+    throw new Error('Please choose an image file (JPEG, PNG, or WebP).');
+  }
+  if (file.size === 0) {
+    throw new Error('The selected image file is empty. Please pick another photo.');
+  }
+  if (file.size > MAX_RAW_UPLOAD_BYTES) {
+    throw new Error('Image is too large. Please choose a photo under 25 MB.');
+  }
+
+  const decoded = await decodeImageSource(file);
+  try {
+    const fitsWithoutResize = Math.max(decoded.width, decoded.height) <= MAX_SCAN_DIMENSION_PX;
+    if (
+      fitsWithoutResize &&
+      file.size <= 900_000 &&
+      (rawType === 'image/png' || rawType === 'image/webp')
+    ) {
+      const rawDataUrl = await readBlobAsDataUrl(file);
+      if (rawDataUrl.length <= TARGET_MAX_DATA_URL_CHARS) {
+        return {
+          imageDataUrl: rawDataUrl,
+          mimeType: rawType as 'image/png' | 'image/webp',
+        };
+      }
+    }
+
+    return encodeCanvasAdaptively(decoded.source, decoded.width, decoded.height);
+  } finally {
+    decoded.cleanup();
+  }
 }
 
 export function captureVideoFrameToDataUrl(video: HTMLVideoElement): PreparedScanImage {
@@ -91,24 +168,17 @@ export function captureVideoFrameToDataUrl(video: HTMLVideoElement): PreparedSca
   if (!width || !height) {
     throw new Error('Camera feed is still starting. Please wait a moment and try again.');
   }
+  return encodeCanvasAdaptively(video, width, height);
+}
 
-  const scale = Math.min(1, MAX_SCAN_DIMENSION_PX / Math.max(width, height));
-  const targetWidth = Math.max(1, Math.round(width * scale));
-  const targetHeight = Math.max(1, Math.round(height * scale));
-
-  const canvas = document.createElement('canvas');
-  canvas.width = targetWidth;
-  canvas.height = targetHeight;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    throw new Error('Could not capture frame from camera.');
+export function resolveScanEndpointUrl(): string {
+  const configuredBase = (
+    (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL ?? ''
+  ).trim();
+  if (configuredBase) {
+    return `${configuredBase.replace(/\/+$/, '')}/api/scan-credentials`;
   }
-  ctx.drawImage(video, 0, 0, targetWidth, targetHeight);
-
-  return {
-    imageDataUrl: canvas.toDataURL('image/jpeg', 0.9),
-    mimeType: 'image/jpeg',
-  };
+  return '/api/scan-credentials';
 }
 
 export async function scanCredentialsFromImage(params: {
@@ -116,41 +186,76 @@ export async function scanCredentialsFromImage(params: {
   mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
   target: ScanTargetMode;
 }): Promise<ScanCredentialsApiResponse> {
-  let response: Response;
-  try {
-    response = await fetch('/api/scan-credentials', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(params),
-    });
-  } catch {
-    throw new Error(
-      'Could not reach the credential scanner service. Please check your connection and try again.',
-    );
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error('You appear to be offline. Connect to the internet to scan an image.');
   }
 
-  const contentType = response.headers.get('content-type') ?? '';
-  const payload = (await response.json().catch(() => ({}))) as {
+  const controller = new AbortController();
+  const timeoutId = globalThis.setTimeout(() => controller.abort(), SCAN_REQUEST_TIMEOUT_MS);
+
+  let response: Response;
+  try {
+    response = await fetch(resolveScanEndpointUrl(), {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(params),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error('Scanning timed out. Please try again with a closer, well-lit photo.');
+    }
+    throw new Error(
+      'Could not reach the scanner service. Check your connection and try again.',
+    );
+  } finally {
+    globalThis.clearTimeout(timeoutId);
+  }
+
+  const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
+  const isJson = contentType.includes('application/json');
+  const payload = (isJson ? await response.json().catch(() => ({})) : {}) as {
     credentials?: ScannedCredentialFields;
     detectedCount?: number;
     error?: string;
   };
 
   if (!response.ok) {
-    if ((response.status === 404 || response.status === 405) && !contentType.includes('application/json')) {
+    if (payload.error) {
+      throw new Error(payload.error);
+    }
+    if ((response.status === 404 || response.status === 405) && !isJson) {
       throw new Error(
-        'Credential image scanning requires the live app server and is unavailable on static hosting.',
+        'Image scanning needs the live app server and is unavailable on static hosting (such as GitHub Pages). Open the live published app link to scan photos, or type the details manually.',
+      );
+    }
+    if ((response.status === 401 || response.status === 403) && !isJson) {
+      throw new Error('Your app session needs to be refreshed. Reload the page and try scanning again.');
+    }
+    if (response.status === 413) {
+      throw new Error('That photo is too large to upload. Try taking a closer shot or picking a smaller image.');
+    }
+    if (response.status === 429) {
+      throw new Error('Scanning is temporarily busy. Please wait a moment and try again.');
+    }
+    if (response.status === 502 || response.status === 503 || response.status === 504) {
+      throw new Error(
+        `The scanner service is temporarily unavailable (HTTP ${response.status}). Please tap Retry Scan in a moment.`,
       );
     }
     throw new Error(
-      payload.error || 'Unable to scan credentials from the image right now. Please try again.',
+      `Unable to scan credentials from the image right now (HTTP ${response.status}). Please try again.`,
     );
   }
 
-  if (!payload.credentials) {
-    throw new Error('Unexpected response from credential scanner.');
+  if (!isJson || !payload.credentials) {
+    throw new Error(
+      'Image scanning is unavailable from this host because the server did not return scan data. Open the live published app link or enter the details manually.',
+    );
   }
 
   return {

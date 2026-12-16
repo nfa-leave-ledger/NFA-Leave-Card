@@ -47,6 +47,9 @@ export function CredentialScannerModal({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const nativeCameraInputRef = useRef<HTMLInputElement | null>(null);
+  const lastPreparedRef = useRef<PreparedScanImage | null>(null);
+  const scanRequestIdRef = useRef(0);
   const isOpenRef = useRef(isOpen);
 
   const stopCameraStream = useCallback(() => {
@@ -67,6 +70,8 @@ export function CredentialScannerModal({
       stopCameraStream();
       return;
     }
+    scanRequestIdRef.current += 1;
+    lastPreparedRef.current = null;
     setView('choose');
     setIsStartingCamera(false);
     setIsScanning(false);
@@ -142,6 +147,8 @@ export function CredentialScannerModal({
 
   const runScan = useCallback(
     async (prepared: PreparedScanImage) => {
+      const requestId = ++scanRequestIdRef.current;
+      lastPreparedRef.current = prepared;
       stopCameraStream();
       setPreviewUrl(prepared.imageDataUrl);
       setView('preview');
@@ -155,9 +162,13 @@ export function CredentialScannerModal({
           target,
         });
 
+        if (!isOpenRef.current || scanRequestIdRef.current !== requestId) {
+          return;
+        }
+
         if (result.detectedCount === 0) {
           setError(
-            'No readable credentials were detected in this image. Please capture a clearer, well-lit photo or try another image.',
+            'No readable credentials were detected in this image. Please capture a closer, well-lit photo or try another image.',
           );
           return;
         }
@@ -165,13 +176,18 @@ export function CredentialScannerModal({
         await onDetected(result.credentials, result.detectedCount);
         onClose();
       } catch (err) {
+        if (!isOpenRef.current || scanRequestIdRef.current !== requestId) {
+          return;
+        }
         setError(
           err instanceof Error
             ? err.message
             : 'Unable to scan this image right now. Please try again.',
         );
       } finally {
-        setIsScanning(false);
+        if (scanRequestIdRef.current === requestId) {
+          setIsScanning(false);
+        }
       }
     },
     [onClose, onDetected, stopCameraStream, target],
@@ -276,11 +292,21 @@ export function CredentialScannerModal({
           <input
             ref={fileInputRef}
             type="file"
-            accept="image/png,image/jpeg,image/webp"
+            accept="image/*"
             onChange={(e) => void handleFileInputChange(e)}
             className="hidden"
             aria-label="Upload credential image"
             data-testid="credential-scan-file-input"
+          />
+          <input
+            ref={nativeCameraInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            onChange={(e) => void handleFileInputChange(e)}
+            className="hidden"
+            aria-label="Take credential photo with device camera"
+            data-testid="credential-native-camera-input"
           />
 
           {view === 'choose' && (
@@ -331,6 +357,21 @@ export function CredentialScannerModal({
                     <span>Upload Image</span>
                   </button>
                 </div>
+
+                {error && error.toLowerCase().includes('camera') && (
+                  <div className="mt-2.5">
+                    <button
+                      type="button"
+                      onClick={() => nativeCameraInputRef.current?.click()}
+                      disabled={isScanning}
+                      data-testid="credential-native-camera-button"
+                      className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
+                    >
+                      <Camera className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Use Phone Camera App</span>
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -406,10 +447,13 @@ export function CredentialScannerModal({
                     className="max-h-72 w-auto object-contain"
                   />
                   {isScanning && (
-                    <div className="absolute inset-0 bg-slate-900/55 flex flex-col items-center justify-center gap-2 text-white">
+                    <div className="absolute inset-0 bg-slate-900/60 flex flex-col items-center justify-center gap-1.5 px-4 text-center text-white">
                       <Loader2 className="w-6 h-6 animate-spin" aria-hidden="true" />
                       <span className="text-xs font-semibold tracking-wide">
-                        Scanning credentials from image...
+                        Reading credentials from photo...
+                      </span>
+                      <span className="text-[11px] text-white/80">
+                        This can take up to 20 seconds for handwritten leave cards.
                       </span>
                     </div>
                   )}
@@ -421,6 +465,7 @@ export function CredentialScannerModal({
                   <button
                     type="button"
                     onClick={() => {
+                      lastPreparedRef.current = null;
                       setPreviewUrl(null);
                       setError(null);
                       setView('choose');
@@ -430,6 +475,21 @@ export function CredentialScannerModal({
                     <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Try Another Image</span>
                   </button>
+                  {lastPreparedRef.current && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (lastPreparedRef.current) {
+                          void runScan(lastPreparedRef.current);
+                        }
+                      }}
+                      data-testid="credential-retry-scan-button"
+                      className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#1E3A5F] rounded-md hover:bg-[#294973] transition-colors cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Retry Scan</span>
+                    </button>
+                  )}
                 </div>
               )}
             </div>

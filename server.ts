@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import path from 'node:path';
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { GoogleGenAI } from '@google/genai';
 import {
   countDetectedCredentialFields,
   isValidScanTargetMode,
@@ -22,7 +22,8 @@ function resolveServerPort(): number {
 
 const PORT = resolveServerPort();
 const ROOT_DIR = import.meta.dirname;
-const GEMINI_SCAN_MODEL = 'gemini-3.5-flash-lite';
+const GEMINI_PRIMARY_SCAN_MODEL = 'gemini-4-hydrogen';
+const GEMINI_FALLBACK_SCAN_MODEL = 'gemini-3.5-flash-lite';
 
 const DEV_VITE_CLIENT_SHIM = `import "/node_modules/vite/dist/client/env.mjs";
 
@@ -127,62 +128,62 @@ self.addEventListener('activate', (event) => {
 `;
 
 const SCAN_RESPONSE_SCHEMA = {
-  type: Type.OBJECT,
+  type: 'object',
   properties: {
     name: {
-      type: Type.STRING,
+      type: 'string',
       description:
         'Full name clearly visible on the ID, leave card, or credential sheet. When both surname and given name appear, prefer "SURNAME, FIRSTNAME M." format preserving diacritics like Ñ and suffixes like JR.',
     },
     cardNumber: {
-      type: Type.STRING,
-      description: 'Leave card number or employee ID card number if present.',
+      type: 'string',
+      description: 'Leave card number (often printed or written near the top-right corner) or employee ID card number if present.',
     },
     email: {
-      type: Type.STRING,
+      type: 'string',
       description: 'Email address if clearly printed or written in the image.',
     },
     password: {
-      type: Type.STRING,
+      type: 'string',
       description:
         'Account password ONLY if explicitly written/printed on a login credential slip or screenshot in admin-auth mode; otherwise empty string.',
     },
     contactNumber: {
-      type: Type.STRING,
+      type: 'string',
       description: 'Phone or mobile number if clearly shown in the image.',
     },
     position: {
-      type: Type.STRING,
+      type: 'string',
       description: 'Job title or position (for example, CLERK III, ADMINISTRATIVE OFFICER II).',
     },
     employmentStatus: {
-      type: Type.STRING,
+      type: 'string',
       description: 'One of Permanent, Temporary, Casual, Job Order, or empty string if absent.',
     },
     civilStatus: {
-      type: Type.STRING,
+      type: 'string',
       description: 'One of Single, Married, Widowed, Separated, or empty string if absent.',
     },
     entranceToDuty: {
-      type: Type.STRING,
-      description: 'Entrance to duty / appointment date string if shown in the image.',
+      type: 'string',
+      description: 'Entrance to duty / appointment date string if shown in the image (for example, July 20, 2015).',
     },
     directorateOffice: {
-      type: Type.STRING,
+      type: 'string',
       description: 'Directorate, branch, or office code/name (for example, DDN).',
     },
     section: {
-      type: Type.STRING,
+      type: 'string',
       description:
         'Branch section code if visible or clearly stated: AGS, BSM, FIN, FM, OBM, QA, or empty string.',
     },
     initialVlBalance: {
-      type: Type.STRING,
-      description: 'Opening Vacation Leave balance number as a string, or empty string.',
+      type: 'string',
+      description: 'Opening Vacation Leave balance number (e.g. BAL. BROUGHT FORWARD) as a string, or empty string.',
     },
     initialSlBalance: {
-      type: Type.STRING,
-      description: 'Opening Sick Leave balance number as a string, or empty string.',
+      type: 'string',
+      description: 'Opening Sick Leave balance number (e.g. BAL. BROUGHT FORWARD) as a string, or empty string.',
     },
   },
 };
@@ -195,20 +196,20 @@ function buildScanPrompt(target: ScanTargetMode): string {
         ? 'Extract administrator login or registration details visible in the image (email, display name, and password only if explicitly shown on a credential note or slip).'
         : target === 'profile-contact'
           ? 'Focus on extracting the person email address and contact/mobile number visible in the image.'
-          : 'Extract all National Food Authority (NFA) employee leave card or ID credentials visible in the image (name, card number, email, position, employment status, civil status, entrance to duty, directorate/office, section AGS/BSM/FIN/FM/OBM/QA, and opening VL/SL balances).';
+          : 'Extract all National Food Authority (NFA) employee leave card or ID credentials visible in the image. On a physical NFA Employee\'s Leave Card, Card No. is near the top-right; row 1 has Name, Employment Status, and Entrance to Duty; row 2 has Position, Civil Status, and Directorate/Office; the first ledger row "BAL. BROUGHT FORWARD" holds opening VL and SL balances if filled. Also include email and section (AGS/BSM/FIN/FM/OBM/QA) if visible.';
 
   return [
-    'You are reading an uploaded or camera-captured photo of employee credentials, an ID card, a physical NFA leave card, or a login credential document.',
+    'You are reading an uploaded or camera-captured photo of employee credentials, an ID card, a physical (possibly handwritten) NFA leave card, or a login credential document.',
     focusNote,
     'Rules:',
-    '1. Extract ONLY text that is actually visible and legible in the image.',
-    '2. Return an empty string "" for any field that is not present or cannot be read reliably. Never invent or guess values.',
+    '1. Extract ONLY text that is actually visible and legible in the image. Inspect handwritten header lines carefully before deciding.',
+    '2. Return an empty string "" for any field that is not present or cannot be read reliably. Never invent values.',
     '3. Keep spelling exact, including Filipino diacritics (Ñ/ñ) and suffixes (JR., SR., II, III).',
     '4. For password, always return "" unless target mode explicitly requests login credentials AND a password is clearly written in the image.',
   ].join('\n');
 }
 
-function getGeminiClient(): GoogleGenAI {
+function getGeminiClient(timeoutMs = 24_000): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
     throw Object.assign(new Error('Gemini API key is not configured on the server.'), {
@@ -218,7 +219,7 @@ function getGeminiClient(): GoogleGenAI {
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
-      timeout: 25_000,
+      timeout: timeoutMs,
       headers: {
         'User-Agent': 'aistudio-build',
       },
@@ -228,6 +229,7 @@ function getGeminiClient(): GoogleGenAI {
 
 function extractErrorDetails(err: unknown): { status: number; message: string } {
   const rawMessage = err instanceof Error ? err.message : String(err);
+  const lower = rawMessage.toLowerCase();
   const explicitStatus =
     typeof err === 'object' &&
     err !== null &&
@@ -236,14 +238,10 @@ function extractErrorDetails(err: unknown): { status: number; message: string } 
       ? (err as { statusCode: number }).statusCode
       : 0;
 
-  if (explicitStatus === 503) {
+  if (explicitStatus === 503 && rawMessage.includes('API key is not configured')) {
     return { status: 503, message: rawMessage };
   }
-  if (
-    rawMessage.includes('API_KEY_INVALID') ||
-    rawMessage.includes('PERMISSION_DENIED') ||
-    rawMessage.includes('403')
-  ) {
+  if (rawMessage.includes('API_KEY_INVALID') || rawMessage.includes('PERMISSION_DENIED') || rawMessage.includes('403')) {
     return {
       status: 403,
       message: 'Gemini API access was denied. Check your API key in Settings > Secrets.',
@@ -255,59 +253,114 @@ function extractErrorDetails(err: unknown): { status: number; message: string } 
       message: 'Scanning is temporarily busy. Please wait a moment and try again.',
     };
   }
+  if (
+    explicitStatus === 503 ||
+    rawMessage.includes('503') ||
+    rawMessage.includes('UNAVAILABLE') ||
+    lower.includes('high demand') ||
+    lower.includes('overloaded')
+  ) {
+    return {
+      status: 503,
+      message:
+        'The scanning service is temporarily experiencing high demand. Please wait a few seconds and tap Retry Scan.',
+    };
+  }
+  if (
+    rawMessage.includes('DEADLINE_EXCEEDED') ||
+    rawMessage.includes('504') ||
+    lower.includes('timeout') ||
+    lower.includes('aborted')
+  ) {
+    return {
+      status: 504,
+      message: 'Scanning took too long on that photo. Please try again with a closer, clearer shot.',
+    };
+  }
   return {
     status: 502,
     message: 'Unable to scan the image right now. Please try again with a clearer photo.',
   };
 }
 
+function stripJsonCodeFences(raw: string): string {
+  const trimmed = raw.trim();
+  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
+  return fenced ? fenced[1].trim() : trimmed;
+}
+
+function isTransientScanError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  const lower = msg.toLowerCase();
+  return (
+    msg.includes('429') ||
+    msg.includes('500') ||
+    msg.includes('502') ||
+    msg.includes('503') ||
+    msg.includes('504') ||
+    msg.includes('UNAVAILABLE') ||
+    msg.includes('DEADLINE_EXCEEDED') ||
+    lower.includes('high demand') ||
+    lower.includes('overloaded') ||
+    lower.includes('fetch failed') ||
+    lower.includes('timeout') ||
+    lower.includes('aborted')
+  );
+}
+
 async function generateCredentialScan(
-  ai: GoogleGenAI,
   mimeType: 'image/jpeg' | 'image/png' | 'image/webp',
   base64Data: string,
   target: ScanTargetMode,
-) {
+): Promise<string> {
+  const attempts: {
+    model: string;
+    thinkingLevel: 'low' | 'minimal';
+    timeoutMs: number;
+  }[] = [
+    { model: GEMINI_PRIMARY_SCAN_MODEL, thinkingLevel: 'low', timeoutMs: 20_000 },
+    { model: GEMINI_FALLBACK_SCAN_MODEL, thinkingLevel: 'minimal', timeoutMs: 18_000 },
+    { model: GEMINI_FALLBACK_SCAN_MODEL, thinkingLevel: 'minimal', timeoutMs: 16_000 },
+  ];
+
   let lastError: unknown;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  for (let i = 0; i < attempts.length; i += 1) {
+    const plan = attempts[i];
     try {
-      return await ai.models.generateContent({
-        model: GEMINI_SCAN_MODEL,
-        contents: {
-          parts: [
-            {
-              inlineData: {
-                mimeType,
-                data: base64Data,
-              },
-            },
-            {
-              text: buildScanPrompt(target),
-            },
-          ],
-        },
-        config: {
-          systemInstruction:
-            'Extract structured employee and login credentials from images accurately without fabricating missing fields.',
-          responseMimeType: 'application/json',
-          responseSchema: SCAN_RESPONSE_SCHEMA,
-          thinkingConfig: {
-            thinkingLevel: ThinkingLevel.MINIMAL,
+      const ai = getGeminiClient(plan.timeoutMs);
+      const interaction = await ai.interactions.create({
+        model: plan.model,
+        store: false,
+        system_instruction:
+          'Extract structured employee and login credentials from images accurately without fabricating missing fields. Return JSON matching the requested schema only.',
+        input: [
+          {
+            type: 'image',
+            mime_type: mimeType,
+            data: base64Data,
           },
+          {
+            type: 'text',
+            text: buildScanPrompt(target),
+          },
+        ],
+        generation_config: {
+          thinking_level: plan.thinkingLevel,
+        },
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: SCAN_RESPONSE_SCHEMA,
         },
       });
+      return interaction.output_text ?? '{}';
     } catch (err) {
       lastError = err;
-      const msg = err instanceof Error ? err.message : String(err);
-      const isTransient =
-        msg.includes('429') ||
-        msg.includes('503') ||
-        msg.includes('504') ||
-        msg.includes('UNAVAILABLE') ||
-        msg.includes('DEADLINE_EXCEEDED');
-      if (!isTransient || attempt === 1) {
+      const isLast = i === attempts.length - 1;
+      if (!isTransientScanError(err) || isLast) {
         throw err;
       }
-      await new Promise((resolve) => setTimeout(resolve, 750));
+      await new Promise((resolve) => setTimeout(resolve, 450));
     }
   }
   throw lastError;
@@ -335,15 +388,13 @@ async function startServer() {
         return;
       }
 
-      const ai = getGeminiClient();
-      const response = await generateCredentialScan(
-        ai,
+      const rawOutput = await generateCredentialScan(
         parsedImage.mimeType,
         parsedImage.base64Data,
         target,
       );
 
-      const rawText = (response.text ?? '{}').trim();
+      const rawText = stripJsonCodeFences(rawOutput || '{}');
       let parsedJson: Record<string, unknown> = {};
       try {
         const candidate = JSON.parse(rawText);
@@ -414,6 +465,28 @@ async function startServer() {
     });
     app.get(['/dev-sw.js', '/sw.js'], (_req, res) => {
       res.set('Cache-Control', 'no-store').type('application/javascript').send(DEV_SW_CLEANUP_SHIM);
+    });
+    app.get('/manifest.webmanifest', (_req, res) => {
+      res
+        .set('Cache-Control', 'no-store')
+        .type('application/manifest+json')
+        .json({
+          id: './',
+          name: 'NFA Leave Card',
+          short_name: 'NFA Leave',
+          description:
+            'Digital employee leave card ledger system with automatic Vacation Leave and Sick Leave balance calculation.',
+          theme_color: '#1E3A5F',
+          background_color: '#F4F6F9',
+          display: 'standalone',
+          start_url: './',
+          scope: './',
+          icons: [
+            { src: 'pwa-192x192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+            { src: 'pwa-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+            { src: 'pwa-maskable-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+          ],
+        });
     });
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

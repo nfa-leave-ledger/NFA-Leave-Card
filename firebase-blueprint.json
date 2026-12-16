@@ -411,6 +411,115 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "WorkbookSheet": {
+      "title": "WorkbookSheet",
+      "description": "Admin-managed Excel-style NFA personnel report sheet (attendance & leave balance, leave credit balances, statement of leave credits & balances, perfect attendance, or tentative leave schedule).",
+      "type": "object",
+      "properties": {
+        "sheetId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Deterministic document identifier matching the Firestore path ID."
+        },
+        "sheetType": {
+          "type": "string",
+          "enum": [
+            "attendance",
+            "balances",
+            "statement",
+            "perfect_attendance",
+            "leave_schedule"
+          ],
+          "description": "Template type controlling grid layout and automatic formulas."
+        },
+        "tabLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Short label displayed on the bottom workbook sheet tab."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Report heading printed at the top of the sheet."
+        },
+        "subtitle": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Reporting period or subtitle line (for example, For the Month of APRIL 2026)."
+        },
+        "officeName": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Branch or provincial office heading line."
+        },
+        "officeAddress": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Office address heading line."
+        },
+        "rows": {
+          "type": "array",
+          "description": "Bounded list (max 200) of native map row objects structured for the sheetType."
+        },
+        "meta": {
+          "type": "object",
+          "description": "Sheet-specific scalar metadata map (for example, workingDays, daysAbsent, constantFactor, column date labels)."
+        },
+        "signatories": {
+          "type": "array",
+          "description": "Bounded list (max 6) of signatory map objects (role, name, title)."
+        },
+        "footerNotes": {
+          "type": "array",
+          "description": "Bounded list (max 20) of footer legend or memorandum note strings."
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the admin who first saved this sheet."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the admin who last updated this sheet."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the sheet document was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the sheet document was last saved."
+        }
+      },
+      "required": [
+        "sheetId",
+        "sheetType",
+        "tabLabel",
+        "title",
+        "subtitle",
+        "officeName",
+        "officeAddress",
+        "rows",
+        "meta",
+        "signatories",
+        "footerNotes",
+        "createdByUid",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -437,6 +546,10 @@
     "/employees/{employeeId}/entries/{entryId}": {
       "schema": { "$ref": "#/entities/LeaveEntryRecord" },
       "description": "Subcollection of leave ledger entries under each EmployeeCard."
+    },
+    "/workbookSheets/{sheetId}": {
+      "schema": { "$ref": "#/entities/WorkbookSheet" },
+      "description": "Confidential admin-only NFA spreadsheet report sheets (attendance, leave balances, salary-linked statement of credits, perfect attendance, and tentative leave schedule)."
     }
   }
 }

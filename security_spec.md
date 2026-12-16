@@ -21,3 +21,8 @@
 10. **Forged client timestamp or `createdByUid` spoofing**: Admin creating an `EmployeeCard` with `createdAt: "2020-01-01"` or `createdByUid: "otherAdmin"`.
 11. **ID poisoning or oversized string**: Creating `/employees/${'a'.repeat(200)}` or `../bad`, or updating `name` with 500 characters or `initialVlBalance: -5`.
 12. **Orphaned / cross-employee `LeaveEntryRecord`**: Creating `/employees/{empA}/entries/{entryId}` with `employeeId: "empB"` or when `empA` does not exist.
+13. **Confidential `/workbookSheets` exposure or tampering**: Unauthenticated user, unverified admin spoof (`email_verified: false`), or verified read-only employee attempting `get`, `list`, `create`, `update`, or `delete` on `/workbookSheets/{sheetId}` (which stores basic salary, tardiness logs, and HR reports), or an admin mutating immutable `sheetType`/`createdByUid`/`createdAt`, exceeding 200 rows, forging `updatedAt`, or injecting shadow keys.
+
+## 3. Additional Data Invariant — Admin Workbook Sheets
+7. **Admin-Only Excel Workbook Sheets (`/workbookSheets/{sheetId}`)**: All 5 NFA spreadsheet report sheets (including basic salaries on the Statement of Leave Credits and Balances) are strictly restricted to verified admins (`isAdmin()`). `list` requires `request.query.limit <= 50`. Payloads are validated by `isValidWorkbookSheet()` with exact `hasAll`/`hasOnly` keys, bounded strings, bounded native `rows` list (`<= 200` maps, no JSON strings), bounded `meta` map (`<= 30` keys), bounded `signatories` (`<= 6` maps), bounded `footerNotes` (`<= 20` strings), immutable `sheetId`/`sheetType`/`createdByUid`/`createdAt`, `updatedByUid == request.auth.uid`, and `updatedAt == request.time`.
+
