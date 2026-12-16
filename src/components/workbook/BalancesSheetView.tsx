@@ -122,7 +122,7 @@ export function BalancesSheetView({
   };
 
   return (
-    <div className="max-w-[720px] mx-auto">
+    <div className="max-w-[720px] mx-auto print:max-w-none print:w-full wb-print-balances">
       <SheetHeaderBlock
         showAgency={false}
         officeName={sheet.officeName}
@@ -132,11 +132,19 @@ export function BalancesSheetView({
         onChangeField={(field, value) => onUpdateSheet({ ...sheet, [field]: value })}
       />
 
-      <div className="overflow-x-auto">
+      <div className="overflow-x-auto print:overflow-visible">
         <table
           className="w-full border-collapse text-[12px]"
           data-testid="sheet-table-balances"
         >
+          <colgroup>
+            <col className="w-[64px] wb-bal-no" />
+            <col className="w-[230px] wb-bal-name" />
+            <col className="w-[112px] wb-bal-sl" />
+            <col className="w-[112px] wb-bal-vl" />
+            <col className="w-[150px] wb-bal-rem" />
+            <col className="no-print w-7" />
+          </colgroup>
           <thead>
             <tr className="bg-white">
               <th className="border border-slate-900 px-1.5 py-1.5 w-[64px]">

@@ -137,7 +137,7 @@ export function LeaveScheduleSheetView({
   };
 
   return (
-    <div className="min-w-[1060px]">
+    <div className="min-w-[1060px] wb-print-wide wb-print-schedule">
       <SheetHeaderBlock
         officeName={sheet.officeName}
         officeAddress={sheet.officeAddress}
@@ -150,6 +150,14 @@ export function LeaveScheduleSheetView({
         className="w-full border-collapse text-[11px]"
         data-testid="sheet-table-schedule"
       >
+        <colgroup>
+          <col className="w-[50px] wb-sched-no" />
+          <col className="w-[235px] wb-sched-name" />
+          {SCHEDULE_DATE_COLUMNS.map((col) => (
+            <col key={col.key} className="w-[96px] wb-sched-date" />
+          ))}
+          <col className="no-print w-7" />
+        </colgroup>
         <thead>
           <tr className="bg-white">
             <th className="border border-slate-900 px-1 py-1 w-[50px]">
@@ -260,31 +268,33 @@ export function LeaveScheduleSheetView({
         </tbody>
       </table>
 
-      {/* Footer Notes */}
-      {sheet.footerNotes.length > 0 && (
-        <div className="mt-2.5 space-y-0.5 text-[10.5px] italic text-slate-900">
-          {sheet.footerNotes.map((note, idx) => (
-            <input
-              key={`sched-note-${idx}`}
-              type="text"
-              value={note}
-              onChange={(e) => {
-                const next = sheet.footerNotes.map((n, i) => (i === idx ? e.target.value : n));
-                onUpdateSheet({ ...sheet, footerNotes: next });
-              }}
-              aria-label={`Footer note ${idx + 1}`}
-              className={`w-full bg-transparent border border-transparent hover:border-slate-200 focus:border-[#107C41] focus:outline-none rounded px-0.5 ${
-                idx < 2 ? 'font-medium' : ''
-              }`}
-            />
-          ))}
-        </div>
-      )}
+      <div className="print:break-inside-avoid">
+        {/* Footer Notes */}
+        {sheet.footerNotes.length > 0 && (
+          <div className="mt-2.5 space-y-0.5 text-[10.5px] italic text-slate-900 print:mt-1.5 print:text-[8.5px]">
+            {sheet.footerNotes.map((note, idx) => (
+              <input
+                key={`sched-note-${idx}`}
+                type="text"
+                value={note}
+                onChange={(e) => {
+                  const next = sheet.footerNotes.map((n, i) => (i === idx ? e.target.value : n));
+                  onUpdateSheet({ ...sheet, footerNotes: next });
+                }}
+                aria-label={`Footer note ${idx + 1}`}
+                className={`w-full bg-transparent border border-transparent hover:border-slate-200 focus:border-[#107C41] focus:outline-none rounded px-0.5 ${
+                  idx < 2 ? 'font-medium' : ''
+                }`}
+              />
+            ))}
+          </div>
+        )}
 
-      <SheetSignatories
-        signatories={sheet.signatories}
-        onChange={(signatories) => onUpdateSheet({ ...sheet, signatories })}
-      />
+        <SheetSignatories
+          signatories={sheet.signatories}
+          onChange={(signatories) => onUpdateSheet({ ...sheet, signatories })}
+        />
+      </div>
     </div>
   );
 }

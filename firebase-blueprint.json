@@ -414,7 +414,7 @@
     },
     "WorkbookSheet": {
       "title": "WorkbookSheet",
-      "description": "Admin-managed Excel-style NFA personnel report sheet (attendance & leave balance, leave credit balances, statement of leave credits & balances, perfect attendance, or tentative leave schedule).",
+      "description": "Admin-managed Excel-style NFA personnel report sheet (attendance & leave balance, leave credit balances, statement of leave credits & balances, perfect attendance, tentative leave schedule, or blank custom sheet).",
       "type": "object",
       "properties": {
         "sheetId": {
@@ -431,7 +431,8 @@
             "balances",
             "statement",
             "perfect_attendance",
-            "leave_schedule"
+            "leave_schedule",
+            "custom"
           ],
           "description": "Template type controlling grid layout and automatic formulas."
         },
@@ -468,7 +469,7 @@
         },
         "meta": {
           "type": "object",
-          "description": "Sheet-specific scalar metadata map (for example, workingDays, daysAbsent, constantFactor, column date labels)."
+          "description": "Sheet-specific scalar metadata map (for example, workingDays, daysAbsent, constantFactor, column date labels, or bounded 1-20 columns list for custom sheets)."
         },
         "signatories": {
           "type": "array",
@@ -549,7 +550,7 @@
     },
     "/workbookSheets/{sheetId}": {
       "schema": { "$ref": "#/entities/WorkbookSheet" },
-      "description": "Confidential admin-only NFA spreadsheet report sheets (attendance, leave balances, salary-linked statement of credits, perfect attendance, and tentative leave schedule)."
+      "description": "Confidential admin-only NFA spreadsheet report sheets (attendance, leave balances, salary-linked statement of credits, perfect attendance, tentative leave schedule, and admin-created custom sheets)."
     }
   }
 }

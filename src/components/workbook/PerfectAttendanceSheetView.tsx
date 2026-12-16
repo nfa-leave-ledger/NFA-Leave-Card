@@ -137,7 +137,7 @@ export function PerfectAttendanceSheetView({
   };
 
   return (
-    <div className="max-w-[920px] mx-auto">
+    <div className="max-w-[920px] mx-auto wb-print-wide wb-print-perfect">
       <SheetHeaderBlock
         officeName={sheet.officeName}
         officeAddress={sheet.officeAddress}
@@ -146,11 +146,20 @@ export function PerfectAttendanceSheetView({
         onChangeField={(field, value) => onUpdateSheet({ ...sheet, [field]: value })}
       />
 
-      <div className="overflow-x-auto">
+      <div className="overflow-x-auto print:overflow-visible">
         <table
           className="w-full border-collapse text-[11px]"
           data-testid="sheet-table-perfect"
         >
+          <colgroup>
+            <col className="w-[46px] wb-perf-no" />
+            <col className="w-[220px] wb-perf-name" />
+            <col className="w-[62px] wb-perf-total" />
+            {PERFECT_ATTENDANCE_MONTHS.map((m) => (
+              <col key={m} className="w-[44px] wb-perf-month" />
+            ))}
+            <col className="no-print w-7" />
+          </colgroup>
           <thead>
             <tr className="bg-white">
               <th className="border border-slate-900 px-1 py-1 w-[46px]">
@@ -255,11 +264,12 @@ export function PerfectAttendanceSheetView({
         </table>
       </div>
 
+      <div className="print:break-inside-avoid">
       {/* RECAP + Legend */}
-      <div className="mt-4 flex flex-wrap items-start gap-8">
+      <div className="mt-4 flex flex-wrap items-start gap-8 print:mt-3 print:gap-5">
         <div>
           <div className="flex items-center justify-between gap-4 mb-1">
-            <span className="text-[11px] font-bold italic text-slate-900">RECAP</span>
+            <span className="text-[11px] font-bold italic text-slate-900 print:text-[9px]">RECAP</span>
             <label className="no-print inline-flex items-center gap-1.5 text-[10.5px] text-slate-600 cursor-pointer">
               <input
                 type="checkbox"
@@ -271,7 +281,7 @@ export function PerfectAttendanceSheetView({
             </label>
           </div>
           <table
-            className="border-collapse border border-slate-900 text-[11px] min-w-[300px]"
+            className="wb-recap-table border-collapse border border-slate-900 text-[11px] min-w-[300px] print:text-[8.5px] print:min-w-[240px]"
             data-testid="perfect-recap-table"
           >
             <tbody>
@@ -349,6 +359,7 @@ export function PerfectAttendanceSheetView({
         signatories={sheet.signatories}
         onChange={(signatories) => onUpdateSheet({ ...sheet, signatories })}
       />
+      </div>
     </div>
   );
 }

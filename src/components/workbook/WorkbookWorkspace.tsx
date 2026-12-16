@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ChevronDown,
+  Columns3,
+  Copy,
   Download,
   FileSpreadsheet,
   FilterX,
@@ -12,20 +14,31 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Trash2,
   X,
 } from 'lucide-react';
+import {
+  DEFAULT_WORKBOOK_SHEET_IDS,
+  MAX_CUSTOM_COLUMNS,
+  MAX_WORKBOOK_SHEETS,
+  createBlankWorkbookSheet,
+  duplicateWorkbookSheet,
+} from '../../data/seedWorkbook';
 import {
   PERFECT_ATTENDANCE_MONTHS,
   type AttendanceRow,
   type BalanceRow,
   type ColumnFilterState,
   type ColumnSortState,
+  type CustomSheetColumn,
+  type CustomSheetRow,
   type LeaveScheduleRow,
   type MonthKey,
   type PerfectAttendanceRow,
   type SheetRowColor,
   type StatementRow,
   type WorkbookSheet,
+  type WorkbookSheetType,
 } from '../../types/workbook';
 import {
   DEFAULT_CONSTANT_FACTOR,
@@ -51,6 +64,12 @@ import {
   getBalanceColumnKind,
 } from './BalancesSheetView';
 import {
+  CustomSheetView,
+  getCustomCellColor,
+  getCustomCellValue,
+  makeCustomColumnKindGetter,
+} from './CustomSheetView';
+import {
   LeaveScheduleSheetView,
   getScheduleCellColor,
   getScheduleCellValue,
@@ -67,6 +86,24 @@ import {
   getStatementColumnKind,
 } from './StatementSheetView';
 
+const NFA_TEMPLATE_OPTIONS: readonly { type: Exclude<WorkbookSheetType, 'custom'>; label: string }[] = [
+  { type: 'attendance', label: 'Attendance & Leave' },
+  { type: 'balances', label: 'Leave Balances' },
+  { type: 'statement', label: 'Statement of Credits' },
+  { type: 'perfect_attendance', label: 'Perfect Attendance' },
+  { type: 'leave_schedule', label: 'Leave Schedule' },
+];
+
+function nextColumnLetter(index: number): string {
+  let n = index;
+  let out = '';
+  do {
+    out = String.fromCharCode(65 + (n % 26)) + out;
+    n = Math.floor(n / 26) - 1;
+  } while (n >= 0);
+  return out;
+}
+
 interface WorkbookWorkspaceProps {
   sheets: WorkbookSheet[];
   dirtySheetIds: string[];
@@ -75,6 +112,8 @@ interface WorkbookWorkspaceProps {
   errorMessage: string | null;
   statusMessage: string | null;
   onChangeSheet: (next: WorkbookSheet) => void;
+  onAddSheet?: (sheet: WorkbookSheet) => void;
+  onDeleteSheet?: (sheetId: string) => Promise<void> | void;
   onSaveSheet: (sheet: WorkbookSheet) => Promise<void> | void;
   onResetSheet: (sheetId: string) => void;
   onSyncBalancesFromCards?: () => void;
@@ -102,6 +141,8 @@ export function WorkbookWorkspace({
   errorMessage,
   statusMessage,
   onChangeSheet,
+  onAddSheet,
+  onDeleteSheet,
   onSaveSheet,
   onResetSheet,
   onSyncBalancesFromCards,
@@ -117,10 +158,18 @@ export function WorkbookWorkspace({
   const [selectedColKey, setSelectedColKey] = useState<string | null>(null);
   const [showColorMenu, setShowColorMenu] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
+  const [showAddSheetMenu, setShowAddSheetMenu] = useState(false);
+  const [addMenuAlignRight, setAddMenuAlignRight] = useState(false);
+  const [newSheetName, setNewSheetName] = useState('');
   const [confirmingReset, setConfirmingReset] = useState(false);
+  const [confirmingDeleteSheetId, setConfirmingDeleteSheetId] = useState<string | null>(null);
+  const [renamingSheetId, setRenamingSheetId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
 
   const colorMenuRef = useRef<HTMLDivElement | null>(null);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const addSheetWrapRef = useRef<HTMLDivElement | null>(null);
+  const tabStripRef = useRef<HTMLDivElement | null>(null);
 
   const activeSheet = useMemo(
     () => sheets.find((s) => s.sheetId === activeSheetId) ?? sheets[0] ?? null,
@@ -152,6 +201,9 @@ export function WorkbookWorkspace({
       if (exportMenuRef.current && !exportMenuRef.current.contains(target)) {
         setShowExportMenu(false);
       }
+      if (addSheetWrapRef.current && !addSheetWrapRef.current.contains(target)) {
+        setShowAddSheetMenu(false);
+      }
     };
     document.addEventListener('mousedown', handleOutside);
     return () => document.removeEventListener('mousedown', handleOutside);
@@ -159,6 +211,10 @@ export function WorkbookWorkspace({
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && showAddSheetMenu) {
+        setShowAddSheetMenu(false);
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         if (!activeSheet || isSaving) return;
         e.preventDefault();
@@ -167,7 +223,7 @@ export function WorkbookWorkspace({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [activeSheet, isSaving, onSaveSheet]);
+  }, [activeSheet, isSaving, onSaveSheet, showAddSheetMenu]);
 
   const setSheetFilter = useCallback(
     (columnKey: string, next: ColumnFilterState | undefined) => {
@@ -273,6 +329,18 @@ export function WorkbookWorkspace({
             getCellValue: getScheduleCellValue,
             getCellColor: getScheduleCellColor,
             getColumnKind: getScheduleColumnKind,
+          }),
+        };
+      case 'custom':
+        return {
+          ...activeSheet,
+          rows: applySheetFiltersAndSort({
+            rows: activeSheet.rows,
+            filters,
+            sort,
+            getCellValue: getCustomCellValue,
+            getCellColor: getCustomCellColor,
+            getColumnKind: makeCustomColumnKindGetter(activeSheet.meta.columns),
           }),
         };
     }
@@ -391,15 +459,122 @@ export function WorkbookWorkspace({
         setSelectedColKey('name');
         break;
       }
+      case 'custom': {
+        const nextNo = activeSheet.rows.reduce((max, r) => Math.max(max, r.no), 0) + 1;
+        const newRow: CustomSheetRow = {
+          id: createWorkbookRowId('cust'),
+          no: nextNo,
+          cells: {},
+        };
+        onChangeSheet({ ...activeSheet, rows: [...activeSheet.rows, newRow] });
+        setSelectedRowId(newRow.id);
+        setSelectedColKey(activeSheet.meta.columns[0]?.key ?? null);
+        break;
+      }
     }
   };
+
+  const handleAddColumn = () => {
+    if (!activeSheet || activeSheet.sheetType !== 'custom') return;
+    const cols = activeSheet.meta.columns;
+    if (cols.length >= MAX_CUSTOM_COLUMNS) return;
+    const existingKeys = new Set(cols.map((c) => c.key));
+    let idx = cols.length;
+    let letter = nextColumnLetter(idx);
+    let key = `col_${letter.toLowerCase()}`;
+    while (existingKeys.has(key)) {
+      idx += 1;
+      letter = nextColumnLetter(idx);
+      key = `col_${letter.toLowerCase()}`;
+    }
+    const newCol: CustomSheetColumn = {
+      key,
+      label: `Column ${letter}`,
+      kind: 'text',
+    };
+    onChangeSheet({
+      ...activeSheet,
+      meta: { ...activeSheet.meta, columns: [...cols, newCol] },
+    });
+  };
+
+  const handleCreateSheet = (sheetType: WorkbookSheetType) => {
+    if (!onAddSheet || sheets.length >= MAX_WORKBOOK_SHEETS) return;
+    const created = createBlankWorkbookSheet(sheetType, {
+      tabLabel: newSheetName.trim() || undefined,
+      existingSheets: sheets,
+    });
+    onAddSheet(created);
+    setActiveSheetId(created.sheetId);
+    setSelectedRowId(null);
+    setSelectedColKey(null);
+    setConfirmingReset(false);
+    setConfirmingDeleteSheetId(null);
+    setRenamingSheetId(null);
+    setNewSheetName('');
+    setShowAddSheetMenu(false);
+    requestAnimationFrame(() => {
+      if (tabStripRef.current) {
+        tabStripRef.current.scrollLeft = tabStripRef.current.scrollWidth;
+      }
+    });
+  };
+
+  const handleDuplicateCurrentSheet = () => {
+    if (!onAddSheet || !activeSheet || sheets.length >= MAX_WORKBOOK_SHEETS) return;
+    const copy = duplicateWorkbookSheet(activeSheet, sheets, newSheetName.trim() || undefined);
+    onAddSheet(copy);
+    setActiveSheetId(copy.sheetId);
+    setSelectedRowId(null);
+    setSelectedColKey(null);
+    setConfirmingReset(false);
+    setConfirmingDeleteSheetId(null);
+    setRenamingSheetId(null);
+    setNewSheetName('');
+    setShowAddSheetMenu(false);
+    requestAnimationFrame(() => {
+      if (tabStripRef.current) {
+        tabStripRef.current.scrollLeft = tabStripRef.current.scrollWidth;
+      }
+    });
+  };
+
+  const handleConfirmDeleteSheet = async () => {
+    if (!confirmingDeleteSheetId || !onDeleteSheet) return;
+    const targetId = confirmingDeleteSheetId;
+    const idx = sheets.findIndex((s) => s.sheetId === targetId);
+    const fallbackId =
+      idx > 0 ? sheets[idx - 1]?.sheetId : (sheets[1]?.sheetId ?? sheets[0]?.sheetId);
+    setConfirmingDeleteSheetId(null);
+    await onDeleteSheet(targetId);
+    if (activeSheetId === targetId && fallbackId && fallbackId !== targetId) {
+      setActiveSheetId(fallbackId);
+      setSelectedRowId(null);
+      setSelectedColKey(null);
+    }
+  };
+
+  const commitRenameSheet = (sheet: WorkbookSheet) => {
+    const trimmed = renameDraft.trim().slice(0, 60);
+    setRenamingSheetId(null);
+    if (trimmed && trimmed !== sheet.tabLabel) {
+      onChangeSheet({ ...sheet, tabLabel: trimmed });
+    }
+  };
+
+  const supportsCellFill =
+    activeSheet?.sheetType === 'leave_schedule' || activeSheet?.sheetType === 'custom';
 
   const applyFillColor = (color: SheetRowColor, scope: 'auto' | 'row' = 'auto') => {
     if (!activeSheet || !selectedRowId) {
       setShowColorMenu(false);
       return;
     }
-    if (activeSheet.sheetType === 'leave_schedule' && selectedColKey && scope === 'auto') {
+    if (
+      (activeSheet.sheetType === 'leave_schedule' || activeSheet.sheetType === 'custom') &&
+      selectedColKey &&
+      scope === 'auto'
+    ) {
       onChangeSheet({
         ...activeSheet,
         rows: activeSheet.rows.map((r) => {
@@ -411,7 +586,7 @@ export function WorkbookWorkspace({
             nextCellColors[selectedColKey] = color;
           }
           return { ...r, cellColors: nextCellColors };
-        }),
+        }) as never,
       });
     } else {
       onChangeSheet({
@@ -438,13 +613,23 @@ export function WorkbookWorkspace({
 
   const totalRowCount = activeSheet.rows.length;
   const hasFiltersOrSort = activeFilterCount > 0 || Boolean(currentView.sort?.direction);
+  const isDefaultActiveSheet = DEFAULT_WORKBOOK_SHEET_IDS.has(activeSheet.sheetId);
+  const sheetPendingDelete = confirmingDeleteSheetId
+    ? (sheets.find((s) => s.sheetId === confirmingDeleteSheetId) ?? null)
+    : null;
+  const isPortraitPrint =
+    activeSheet.sheetType === 'balances' ||
+    (activeSheet.sheetType === 'custom' && activeSheet.meta.columns.length <= 5);
 
   return (
     <section
       aria-label="NFA Excel-Style Reports Workbook"
       data-testid="workbook-workspace"
-      className="bg-white border border-slate-300 rounded-lg shadow-sm flex flex-col min-w-0 print-full-width"
+      className="bg-white border border-slate-300 rounded-lg shadow-sm flex flex-col min-w-0 print:block print-full-width"
     >
+      {/* Dynamic @page settings active only while the workbook is mounted */}
+      <style>{`@media print { @page { size: ${isPortraitPrint ? 'portrait' : 'landscape'}; margin: ${isPortraitPrint ? '8mm' : '5mm 6mm'}; } }`}</style>
+
       {/* Top Spreadsheet Ribbon / Toolbar */}
       <div className="no-print bg-[#F8FAFC] border-b border-slate-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2 rounded-t-lg">
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
@@ -484,6 +669,20 @@ export function WorkbookWorkspace({
             <span>Add Row</span>
           </button>
 
+          {activeSheet.sheetType === 'custom' && (
+            <button
+              type="button"
+              onClick={handleAddColumn}
+              disabled={activeSheet.meta.columns.length >= MAX_CUSTOM_COLUMNS}
+              data-testid="workbook-add-column-button"
+              title="Add a new column (max 20)"
+              className="wb-cell-btn inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-50"
+            >
+              <Columns3 className="w-3.5 h-3.5 text-[#1E3A5F]" aria-hidden="true" />
+              <span>Add Column</span>
+            </button>
+          )}
+
           {/* Fill Color */}
           <div className="relative" ref={colorMenuRef}>
             <button
@@ -493,7 +692,7 @@ export function WorkbookWorkspace({
               data-testid="workbook-fill-color-button"
               title={
                 selectedRowId
-                  ? activeSheet.sheetType === 'leave_schedule' && selectedColKey
+                  ? supportsCellFill && selectedColKey
                     ? 'Fill selected cell color'
                     : 'Fill selected row color'
                   : 'Select a row or cell first'
@@ -510,7 +709,7 @@ export function WorkbookWorkspace({
                 className="absolute left-0 top-full mt-1 w-48 bg-white border border-slate-200 rounded-lg shadow-lg p-2 z-40 space-y-1.5"
               >
                 <p className="text-[10.5px] font-medium text-slate-500 px-1">
-                  {activeSheet.sheetType === 'leave_schedule' && selectedColKey
+                  {supportsCellFill && selectedColKey
                     ? 'Apply to selected cell'
                     : 'Apply to selected row'}
                 </p>
@@ -526,7 +725,7 @@ export function WorkbookWorkspace({
                     <span>{opt.label}</span>
                   </button>
                 ))}
-                {activeSheet.sheetType === 'leave_schedule' && selectedColKey && (
+                {supportsCellFill && selectedColKey && (
                   <div className="pt-1 mt-1 border-t border-slate-100 flex items-center gap-1 flex-wrap px-1">
                     <span className="text-[10px] text-slate-500 w-full">Or entire row:</span>
                     {SHEET_COLOR_OPTIONS.map((opt) => (
@@ -581,9 +780,31 @@ export function WorkbookWorkspace({
           </span>
         </div>
 
-        {/* Right Controls: Export, Print, Reset */}
+        {/* Right Controls: Reset / Delete, Export, Print */}
         <div className="flex items-center gap-1.5">
-          {confirmingReset ? (
+          {sheetPendingDelete ? (
+            <div className="inline-flex items-center gap-1 bg-red-50 border border-red-300 rounded-md px-2 py-1 text-xs">
+              <span className="text-red-900 font-medium max-w-[180px] truncate">
+                Delete &ldquo;{sheetPendingDelete.tabLabel}&rdquo;?
+              </span>
+              <button
+                type="button"
+                disabled={isSaving}
+                data-testid="workbook-confirm-delete-sheet"
+                onClick={() => void handleConfirmDeleteSheet()}
+                className="wb-cell-btn px-2 py-0.5 rounded bg-red-700 text-white font-semibold hover:bg-red-800 disabled:opacity-60"
+              >
+                Confirm
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmingDeleteSheetId(null)}
+                className="wb-cell-btn px-1.5 py-0.5 rounded text-slate-700 hover:bg-red-100"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : confirmingReset ? (
             <div className="inline-flex items-center gap-1 bg-amber-50 border border-amber-300 rounded-md px-2 py-1 text-xs">
               <span className="text-amber-900 font-medium">Reset sheet?</span>
               <button
@@ -604,7 +825,7 @@ export function WorkbookWorkspace({
                 Cancel
               </button>
             </div>
-          ) : (
+          ) : isDefaultActiveSheet ? (
             <button
               type="button"
               onClick={() => setConfirmingReset(true)}
@@ -614,7 +835,18 @@ export function WorkbookWorkspace({
               <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
               <span className="hidden lg:inline">Reset</span>
             </button>
-          )}
+          ) : onDeleteSheet && sheets.length > 1 ? (
+            <button
+              type="button"
+              onClick={() => setConfirmingDeleteSheetId(activeSheet.sheetId)}
+              data-testid="workbook-delete-sheet-button"
+              title={`Delete "${activeSheet.tabLabel}"`}
+              className="wb-cell-btn inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50"
+            >
+              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+              <span className="hidden lg:inline">Delete</span>
+            </button>
+          ) : null}
 
           <div className="relative" ref={exportMenuRef}>
             <button
@@ -732,9 +964,9 @@ export function WorkbookWorkspace({
       {/* Spreadsheet Canvas */}
       <div
         key={activeSheet.sheetId}
-        className="bg-[#E5E7EB]/60 p-2.5 sm:p-4 max-h-[calc(100vh-205px)] min-h-[420px] overflow-auto print:bg-white print:p-0 print:max-h-none print:overflow-visible"
+        className="bg-[#E5E7EB]/60 p-2.5 sm:p-4 max-h-[calc(100vh-205px)] min-h-[420px] overflow-auto print:bg-white print:p-0 print:min-h-0 print:max-h-none print:overflow-visible"
       >
-        <div className="bg-white border border-slate-300 shadow-sm p-4 sm:p-6 mx-auto w-fit min-w-full workbook-print-sheet">
+        <div className="bg-white border border-slate-300 shadow-sm p-4 sm:p-6 mx-auto w-fit min-w-full print:w-full print:min-w-0 workbook-print-sheet">
           {activeSheet.sheetType === 'attendance' && (
             <AttendanceSheetView
               sheet={activeSheet}
@@ -821,47 +1053,241 @@ export function WorkbookWorkspace({
               onExportVisibleExcel={handleExportExcel}
             />
           )}
+          {activeSheet.sheetType === 'custom' && (
+            <CustomSheetView
+              sheet={activeSheet}
+              filters={currentView.filters}
+              sort={currentView.sort}
+              selectedRowId={selectedRowId}
+              selectedColKey={selectedColKey}
+              onSelectCell={(rowId, colKey) => {
+                setSelectedRowId(rowId);
+                setSelectedColKey(colKey);
+              }}
+              onUpdateSheet={onChangeSheet}
+              onSetFilter={setSheetFilter}
+              onSetSort={setSheetSort}
+              onExportVisibleCsv={handleExportCsv}
+              onExportVisibleExcel={handleExportExcel}
+            />
+          )}
         </div>
       </div>
 
       {/* Bottom Excel-Style Sheet Tab Bar */}
-      <div
-        role="tablist"
-        aria-label="Workbook Sheets"
-        className="no-print bg-[#F1F5F9] border-t border-slate-300 px-2 pt-1.5 flex items-end gap-1 overflow-x-auto rounded-b-lg"
-      >
-        {sheets.map((sheet) => {
-          const isActive = sheet.sheetId === activeSheet.sheetId;
-          const sheetDirty = dirtySheetIds.includes(sheet.sheetId);
-          return (
+      <div className="no-print bg-[#F1F5F9] border-t border-slate-300 px-2 pt-1.5 flex items-end gap-1 rounded-b-lg">
+        <div
+          ref={tabStripRef}
+          role="tablist"
+          aria-label="Workbook Sheets"
+          className="flex items-end gap-1 overflow-x-auto min-w-0"
+        >
+          {sheets.map((sheet) => {
+            const isActive = sheet.sheetId === activeSheet.sheetId;
+            const sheetDirty = dirtySheetIds.includes(sheet.sheetId);
+            const isDefault = DEFAULT_WORKBOOK_SHEET_IDS.has(sheet.sheetId);
+            const canDelete = isActive && !isDefault && Boolean(onDeleteSheet) && sheets.length > 1;
+            const isRenaming = renamingSheetId === sheet.sheetId;
+            const testId = isDefault ? `sheet-tab-${sheet.sheetType}` : `sheet-tab-${sheet.sheetId}`;
+
+            return (
+              <div
+                key={sheet.sheetId}
+                className={`relative inline-flex items-center shrink-0 rounded-t-md border border-b-0 transition-colors ${
+                  isActive
+                    ? 'bg-white text-[#107C41] border-slate-300 border-t-2 border-t-[#107C41] -mb-px z-10'
+                    : 'bg-slate-200/70 text-slate-600 border-transparent hover:bg-slate-200 hover:text-slate-900'
+                }`}
+              >
+                {isRenaming ? (
+                  <input
+                    type="text"
+                    autoFocus
+                    maxLength={60}
+                    value={renameDraft}
+                    aria-label="Rename sheet tab"
+                    data-testid="workbook-rename-tab-input"
+                    onChange={(e) => setRenameDraft(e.target.value)}
+                    onBlur={() => commitRenameSheet(sheet)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        commitRenameSheet(sheet);
+                      } else if (e.key === 'Escape') {
+                        setRenamingSheetId(null);
+                      }
+                    }}
+                    className="w-36 px-2.5 py-1.5 text-xs font-semibold text-slate-900 bg-emerald-50/40 rounded-t-md focus:outline-none focus:ring-1 focus:ring-inset focus:ring-[#107C41]"
+                  />
+                ) : (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    data-testid={testId}
+                    data-sheet-type={sheet.sheetType}
+                    title={isActive ? 'Double-click to rename sheet' : sheet.tabLabel}
+                    onClick={() => {
+                      setActiveSheetId(sheet.sheetId);
+                      setSelectedRowId(null);
+                      setSelectedColKey(null);
+                      setConfirmingReset(false);
+                      setConfirmingDeleteSheetId(null);
+                    }}
+                    onDoubleClick={() => {
+                      if (!isActive) return;
+                      setRenamingSheetId(sheet.sheetId);
+                      setRenameDraft(sheet.tabLabel);
+                    }}
+                    className={`wb-cell-btn inline-flex items-center gap-1.5 py-2 text-xs whitespace-nowrap rounded-t-md ${
+                      isActive ? 'font-semibold text-[#107C41]' : 'font-medium text-inherit'
+                    } ${canDelete ? 'pl-3 pr-1.5' : 'px-3.5'}`}
+                  >
+                    <span>{sheet.tabLabel}</span>
+                    {sheetDirty && (
+                      <span
+                        aria-label="Unsaved changes"
+                        className="w-1.5 h-1.5 rounded-full bg-amber-500"
+                      />
+                    )}
+                  </button>
+                )}
+                {canDelete && !isRenaming && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setConfirmingDeleteSheetId(sheet.sheetId);
+                    }}
+                    aria-label={`Delete sheet ${sheet.tabLabel}`}
+                    data-testid={`delete-tab-${sheet.sheetId}`}
+                    title={`Delete "${sheet.tabLabel}"`}
+                    className="wb-cell-btn mr-1.5 p-0.5 rounded text-slate-400 hover:text-red-600 hover:bg-red-50"
+                  >
+                    <X className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {onAddSheet && (
+          <div className="relative shrink-0 pb-1 pl-0.5" ref={addSheetWrapRef}>
             <button
-              key={sheet.sheetId}
               type="button"
-              role="tab"
-              aria-selected={isActive}
-              data-testid={`sheet-tab-${sheet.sheetType}`}
+              disabled={sheets.length >= MAX_WORKBOOK_SHEETS}
+              data-testid="workbook-add-sheet-button"
+              aria-label="Add new sheet"
+              aria-haspopup="dialog"
+              aria-expanded={showAddSheetMenu}
+              title={
+                sheets.length >= MAX_WORKBOOK_SHEETS
+                  ? `Maximum ${MAX_WORKBOOK_SHEETS} sheets reached`
+                  : 'Add sheet'
+              }
               onClick={() => {
-                setActiveSheetId(sheet.sheetId);
-                setSelectedRowId(null);
-                setSelectedColKey(null);
-                setConfirmingReset(false);
+                setShowAddSheetMenu((prev) => {
+                  const next = !prev;
+                  if (next && addSheetWrapRef.current) {
+                    const rect = addSheetWrapRef.current.getBoundingClientRect();
+                    setAddMenuAlignRight(rect.left + 272 > window.innerWidth - 12);
+                  }
+                  return next;
+                });
               }}
-              className={`wb-cell-btn relative inline-flex items-center gap-1.5 px-3.5 py-2 text-xs whitespace-nowrap rounded-t-md border border-b-0 transition-colors ${
-                isActive
-                  ? 'bg-white text-[#107C41] font-semibold border-slate-300 border-t-2 border-t-[#107C41] -mb-px z-10'
-                  : 'bg-slate-200/70 text-slate-600 font-medium border-transparent hover:bg-slate-200 hover:text-slate-900'
-              }`}
+              className="wb-cell-btn inline-flex items-center justify-center w-7 h-7 rounded-md text-slate-600 hover:bg-slate-200 hover:text-[#107C41] disabled:opacity-40 transition-colors"
             >
-              <span>{sheet.tabLabel}</span>
-              {sheetDirty && (
-                <span
-                  aria-label="Unsaved changes"
-                  className="w-1.5 h-1.5 rounded-full bg-amber-500"
-                />
-              )}
+              <Plus className="w-4 h-4" aria-hidden="true" />
             </button>
-          );
-        })}
+
+            {showAddSheetMenu && (
+              <div
+                role="dialog"
+                aria-label="Add new sheet"
+                data-testid="workbook-add-sheet-menu"
+                className={`absolute bottom-full mb-1.5 w-64 bg-white border border-slate-200 rounded-lg shadow-xl p-2 z-50 space-y-1.5 ${
+                  addMenuAlignRight ? 'right-0' : 'left-0'
+                }`}
+              >
+                <div className="flex items-center justify-between px-1">
+                  <span className="text-[11px] font-semibold text-slate-900">Add New Sheet</span>
+                  <span className="text-[10px] text-slate-500 tabular-nums">
+                    {sheets.length}/{MAX_WORKBOOK_SHEETS}
+                  </span>
+                </div>
+                <input
+                  type="text"
+                  maxLength={60}
+                  value={newSheetName}
+                  onChange={(e) => setNewSheetName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleCreateSheet('custom');
+                    }
+                  }}
+                  placeholder={`Sheet ${sheets.length + 1} (optional name)`}
+                  aria-label="New sheet name"
+                  data-testid="workbook-new-sheet-name-input"
+                  className="w-full px-2 py-1.5 text-xs text-slate-900 bg-slate-50 border border-slate-300 rounded-md focus:bg-white focus:border-[#107C41] focus:outline-none"
+                />
+
+                <div className="space-y-0.5 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => handleCreateSheet('custom')}
+                    data-testid="add-sheet-option-custom"
+                    className="wb-cell-btn w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-left hover:bg-emerald-50 text-slate-800"
+                  >
+                    <Plus className="w-3.5 h-3.5 text-[#107C41] shrink-0" aria-hidden="true" />
+                    <span className="min-w-0">
+                      <span className="block text-xs font-semibold text-slate-900">
+                        Blank Custom Sheet
+                      </span>
+                      <span className="block text-[10px] text-slate-500">
+                        Editable columns and rows
+                      </span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDuplicateCurrentSheet}
+                    data-testid="add-sheet-option-duplicate"
+                    className="wb-cell-btn w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-left hover:bg-slate-100 text-slate-800"
+                  >
+                    <Copy className="w-3.5 h-3.5 text-[#1E3A5F] shrink-0" aria-hidden="true" />
+                    <span className="min-w-0">
+                      <span className="block text-xs font-medium text-slate-900">
+                        Duplicate Current Sheet
+                      </span>
+                      <span className="block text-[10px] text-slate-500 truncate">
+                        Copy of &ldquo;{activeSheet.tabLabel}&rdquo;
+                      </span>
+                    </span>
+                  </button>
+                </div>
+
+                <div className="border-t border-slate-100 pt-1">
+                  <p className="px-2 pb-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                    From NFA Template
+                  </p>
+                  {NFA_TEMPLATE_OPTIONS.map((tpl) => (
+                    <button
+                      key={tpl.type}
+                      type="button"
+                      onClick={() => handleCreateSheet(tpl.type)}
+                      data-testid={`add-sheet-option-${tpl.type}`}
+                      className="wb-cell-btn w-full flex items-center gap-2 px-2 py-1 rounded-md text-left text-xs text-slate-700 hover:bg-slate-100 hover:text-slate-900"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
+                      <span className="truncate">{tpl.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </section>
   );

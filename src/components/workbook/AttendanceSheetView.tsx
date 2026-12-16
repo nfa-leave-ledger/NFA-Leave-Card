@@ -200,7 +200,7 @@ export function AttendanceSheetView({
     'w-full bg-transparent px-1 py-0.5 text-[10.5px] leading-tight text-slate-900 focus:bg-white focus:outline-none focus:ring-1 focus:ring-inset focus:ring-[#107C41]';
 
   return (
-    <div className="min-w-[1360px]">
+    <div className="min-w-[1360px] wb-print-attendance">
       <SheetHeaderBlock
         officeName={sheet.officeName}
         officeAddress={sheet.officeAddress}
@@ -214,26 +214,26 @@ export function AttendanceSheetView({
         data-testid="sheet-table-attendance"
       >
         <colgroup>
-          <col className="w-[50px]" />
-          <col className="w-[164px]" />
-          <col className="w-[126px]" />
-          <col className="w-[34px]" />
-          <col className="w-[34px]" />
-          <col className="w-[134px]" />
-          <col className="w-[48px]" />
-          <col className="w-[48px]" />
-          <col className="w-[40px]" />
-          <col className="w-[68px]" />
-          <col className="w-[48px]" />
-          <col className="w-[58px]" />
-          <col className="w-[58px]" />
-          <col className="w-[52px]" />
-          <col className="w-[56px]" />
-          <col className="w-[46px]" />
-          <col className="w-[46px]" />
-          <col className="w-[64px]" />
-          <col className="w-[64px]" />
-          <col className="w-[76px]" />
+          <col className="w-[50px] wb-att-c1" />
+          <col className="w-[164px] wb-att-c2" />
+          <col className="w-[126px] wb-att-c3" />
+          <col className="w-[34px] wb-att-c4" />
+          <col className="w-[34px] wb-att-c5" />
+          <col className="w-[134px] wb-att-c6" />
+          <col className="w-[48px] wb-att-c7" />
+          <col className="w-[48px] wb-att-c8" />
+          <col className="w-[40px] wb-att-c9" />
+          <col className="w-[68px] wb-att-c10" />
+          <col className="w-[48px] wb-att-c11" />
+          <col className="w-[58px] wb-att-c12" />
+          <col className="w-[58px] wb-att-c13" />
+          <col className="w-[52px] wb-att-c14" />
+          <col className="w-[56px] wb-att-c15" />
+          <col className="w-[46px] wb-att-c16" />
+          <col className="w-[46px] wb-att-c17" />
+          <col className="w-[64px] wb-att-c18" />
+          <col className="w-[64px] wb-att-c19" />
+          <col className="w-[76px] wb-att-c20" />
           <col className="no-print w-[40px]" />
         </colgroup>
         <thead>
@@ -301,14 +301,15 @@ export function AttendanceSheetView({
             </th>
           </tr>
         </thead>
-        <tbody>
-          {visibleRows.map((row) => {
-            const calc = computeAttendanceRow(row);
-            const lineCount = Math.max(1, row.leaves.length, row.tardies.length);
-            const bgClass = getRowColorBgClass(row.color);
-            const isSelected = selectedRowId === row.id;
+        {visibleRows.map((row) => {
+          const calc = computeAttendanceRow(row);
+          const lineCount = Math.max(1, row.leaves.length, row.tardies.length);
+          const bgClass = getRowColorBgClass(row.color);
+          const isSelected = selectedRowId === row.id;
 
-            return Array.from({ length: lineCount }, (_, idx) => {
+          return (
+            <tbody key={row.id} className="wb-emp-group">
+              {Array.from({ length: lineCount }, (_, idx) => {
               const isFirst = idx === 0;
               const isLast = idx === lineCount - 1;
               const lv = row.leaves[idx];
@@ -577,26 +578,30 @@ export function AttendanceSheetView({
                   </td>
                 </tr>
               );
-            });
-          })}
-          {visibleRows.length === 0 && (
+              })}
+            </tbody>
+          );
+        })}
+        {visibleRows.length === 0 && (
+          <tbody>
             <tr>
               <td colSpan={20} className="border border-slate-900 py-6 text-center text-slate-500">
                 No rows match the active filters.
               </td>
             </tr>
-          )}
-        </tbody>
+          </tbody>
+        )}
       </table>
 
-      <SheetSignatories
-        signatories={sheet.signatories}
-        onChange={(signatories) => onUpdateSheet({ ...sheet, signatories })}
-      />
+      <div className="print:break-inside-avoid">
+        <SheetSignatories
+          signatories={sheet.signatories}
+          onChange={(signatories) => onUpdateSheet({ ...sheet, signatories })}
+        />
 
-      {/* Rate of Absenteeism + Legend + Memo Schedule */}
-      <div className="mt-6 space-y-4 text-[10.5px] text-slate-900">
-        <div className="flex flex-wrap items-center gap-6">
+        {/* Rate of Absenteeism + Legend + Memo Schedule */}
+        <div className="mt-6 space-y-4 text-[10.5px] text-slate-900 print:mt-3 print:space-y-2 print:text-[8.5px]">
+          <div className="flex flex-wrap items-center gap-6 print:gap-4">
           <div className="flex items-center gap-3">
             <span className="font-medium">Rate of Absenteeism =</span>
             <div className="text-center leading-tight">
@@ -623,7 +628,7 @@ export function AttendanceSheetView({
                     })
                   }
                   aria-label="Total days absent"
-                  className="w-12 text-center tabular-nums bg-transparent border border-slate-200 rounded focus:border-[#107C41] focus:outline-none"
+                  className="w-12 text-center tabular-nums bg-transparent border border-slate-200 rounded focus:border-[#107C41] focus:outline-none print:border-0 print:p-0 print:w-8"
                 />
               </div>
               <div className="pt-0.5 flex items-center gap-1 justify-center">
@@ -637,7 +642,7 @@ export function AttendanceSheetView({
                     })
                   }
                   aria-label="Total manpower"
-                  className="w-10 text-center tabular-nums bg-transparent border border-slate-200 rounded focus:border-[#107C41] focus:outline-none"
+                  className="w-10 text-center tabular-nums bg-transparent border border-slate-200 rounded focus:border-[#107C41] focus:outline-none print:border-0 print:p-0 print:w-7"
                 />
                 <span>×</span>
                 <input
@@ -651,7 +656,7 @@ export function AttendanceSheetView({
                     })
                   }
                   aria-label="Total working days"
-                  className="w-12 text-center tabular-nums bg-transparent border border-slate-200 rounded focus:border-[#107C41] focus:outline-none"
+                  className="w-12 text-center tabular-nums bg-transparent border border-slate-200 rounded focus:border-[#107C41] focus:outline-none print:border-0 print:p-0 print:w-8"
                 />
               </div>
             </div>
@@ -662,20 +667,20 @@ export function AttendanceSheetView({
           </div>
         </div>
 
-        <div className="flex flex-wrap gap-10 items-start">
-          <div className="text-[10.5px] leading-snug">
+        <div className="flex flex-wrap gap-10 items-start print:gap-6">
+          <div className="text-[10.5px] leading-snug print:text-[8.5px]">
             <span className="font-medium">Legend:</span>{' '}
             <span className="ml-2">UT - undertime</span>
-            <div className="pl-[52px]">PO - pass-out (excluded from tardiness count)</div>
+            <div className="pl-[52px] print:pl-[42px]">PO - pass-out (excluded from tardiness count)</div>
           </div>
 
-          <div className="space-y-1 text-[10.5px]">
+          <div className="space-y-1 text-[10.5px] print:text-[8px]">
             {sheet.footerNotes.map((note, idx) => (
               <div key={`note-${idx}`} className="font-semibold italic text-slate-900">
                 {note}
               </div>
             ))}
-            <div className="grid grid-cols-[130px_auto_130px_auto_130px] gap-x-2 gap-y-0.5 items-center">
+            <div className="grid grid-cols-[130px_auto_130px_auto_130px] gap-x-2 gap-y-0.5 items-center print:grid-cols-[105px_auto_96px_auto_96px]">
               <span>Mondays - Thursdays</span>
               <span className="text-slate-600">In</span>
               <input
@@ -720,6 +725,7 @@ export function AttendanceSheetView({
               />
             </div>
           </div>
+        </div>
         </div>
       </div>
     </div>

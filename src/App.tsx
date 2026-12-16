@@ -109,6 +109,7 @@ import {
   type LocalEmployeeProfileDraft,
 } from './utils/storage';
 import {
+  deleteWorkbookSheetFromFirestore,
   loadWorkbookSheetsFromFirestore,
   saveWorkbookSheetToFirestore,
 } from './utils/workbookStorage';
@@ -861,6 +862,40 @@ export default function App() {
     setDirtySheetIds((prev) => (prev.includes(sheetId) ? prev : [...prev, sheetId]));
     setWorkbookStatus(`Reset "${match.tabLabel}" to default template. Click Save Sheet to keep.`);
   }, []);
+
+  const handleAddWorkbookSheet = useCallback((newSheet: WorkbookSheet) => {
+    setWorkbookSheets((prev) => (prev.length >= 50 ? prev : [...prev, newSheet]));
+    setDirtySheetIds((prev) =>
+      prev.includes(newSheet.sheetId) ? prev : [...prev, newSheet.sheetId],
+    );
+    setWorkbookError(null);
+    setWorkbookStatus(`Added "${newSheet.tabLabel}". Click Save Sheet to save to Firestore.`);
+  }, []);
+
+  const handleDeleteWorkbookSheet = useCallback(
+    async (sheetId: string) => {
+      const target = workbookSheets.find((s) => s.sheetId === sheetId);
+      if (!target || workbookSheets.length <= 1) return;
+      setWorkbookError(null);
+      setWorkbookStatus(null);
+      if (target.updatedAt && isAdmin && user) {
+        setIsSavingWorkbook(true);
+        try {
+          await deleteWorkbookSheetFromFirestore(sheetId);
+        } catch (error) {
+          setWorkbookError(parseReadableError(error, `Could not delete "${target.tabLabel}".`));
+          setIsSavingWorkbook(false);
+          return;
+        } finally {
+          setIsSavingWorkbook(false);
+        }
+      }
+      setWorkbookSheets((prev) => prev.filter((s) => s.sheetId !== sheetId));
+      setDirtySheetIds((prev) => prev.filter((id) => id !== sheetId));
+      setWorkbookStatus(`Deleted "${target.tabLabel}".`);
+    },
+    [workbookSheets, isAdmin, user],
+  );
 
   const handleSyncBalancesFromCards = useCallback(() => {
     const normalizeKey = (name: string) => name.trim().toLowerCase().replace(/\s+/g, ' ');
@@ -1654,7 +1689,7 @@ export default function App() {
   ) : null;
 
   return (
-    <div className="min-h-screen w-full max-w-full overflow-x-clip flex flex-col bg-[#F4F6F9] text-slate-900">
+    <div className="min-h-screen w-full max-w-full overflow-x-clip flex flex-col bg-[#F4F6F9] text-slate-900 print:block print:min-h-0 print:overflow-visible print:bg-white">
       {mapsQuotaBanner}
       {/* Top Bar: compact sticky header on mobile, strict 3-zone contract on desktop */}
       <header className="no-print sticky top-0 z-30 h-12 px-3 sm:px-6 bg-white/95 backdrop-blur-md border-b border-slate-200 flex items-center justify-between gap-2 md:static md:h-14 md:gap-6 md:bg-white shrink-0">
@@ -1846,7 +1881,7 @@ export default function App() {
 
       {/* Workspace Body */}
       <div
-        className={`flex-1 flex min-w-0 min-h-0 ${
+        className={`flex-1 flex min-w-0 min-h-0 print:block ${
           isExportModalOpen || isPrintModalOpen || (activeView === 'card' && selectedEmployee)
             ? 'no-print'
             : ''
@@ -1946,6 +1981,8 @@ export default function App() {
                 errorMessage={workbookError}
                 statusMessage={workbookStatus}
                 onChangeSheet={handleChangeWorkbookSheet}
+                onAddSheet={handleAddWorkbookSheet}
+                onDeleteSheet={handleDeleteWorkbookSheet}
                 onSaveSheet={handleSaveWorkbookSheet}
                 onResetSheet={handleResetWorkbookSheet}
                 onSyncBalancesFromCards={handleSyncBalancesFromCards}

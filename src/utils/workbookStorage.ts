@@ -1,5 +1,6 @@
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -9,8 +10,8 @@ import {
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
-import { createDefaultWorkbookSheets } from '../data/seedWorkbook';
-import type { WorkbookSheet, WorkbookSheetType } from '../types/workbook';
+import { createDefaultWorkbookSheets, makeDefaultCustomColumns } from '../data/seedWorkbook';
+import type { CustomSheetColumn, WorkbookSheet, WorkbookSheetType } from '../types/workbook';
 import { OperationType, db, handleFirestoreError } from './firebase';
 import { clampBoundedString, sanitizeFirestoreId, toIsoString } from './firestorePayloads';
 
@@ -21,7 +22,9 @@ const VALID_SHEET_TYPES = new Set<WorkbookSheetType>([
   'statement',
   'perfect_attendance',
   'leave_schedule',
+  'custom',
 ]);
+const VALID_CUSTOM_KINDS = new Set<CustomSheetColumn['kind']>(['text', 'number', 'date']);
 
 export const WORKBOOK_LIMITS = {
   tabLabelMax: 60,
@@ -30,9 +33,32 @@ export const WORKBOOK_LIMITS = {
   officeNameMax: 160,
   officeAddressMax: 200,
   maxRows: 200,
+  maxColumns: 20,
+  maxSheets: 50,
   maxSignatories: 6,
   maxFooterNotes: 20,
 } as const;
+
+function sanitizeCustomColumns(raw: unknown): CustomSheetColumn[] {
+  const list = Array.isArray(raw) ? raw : [];
+  const seen = new Set<string>();
+  const cleaned: CustomSheetColumn[] = [];
+  for (const item of list) {
+    if (cleaned.length >= WORKBOOK_LIMITS.maxColumns) break;
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const rawKey = clampBoundedString(String(rec.key ?? ''), 40).replace(/[^a-zA-Z0-9_]/g, '_');
+    const key = rawKey && !seen.has(rawKey) ? rawKey : `col_${cleaned.length + 1}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const label = clampBoundedString(String(rec.label ?? ''), 60) || `Column ${cleaned.length + 1}`;
+    const kind = VALID_CUSTOM_KINDS.has(rec.kind as CustomSheetColumn['kind'])
+      ? (rec.kind as CustomSheetColumn['kind'])
+      : 'text';
+    cleaned.push({ key, label, kind });
+  }
+  return cleaned.length > 0 ? cleaned : makeDefaultCustomColumns();
+}
 
 /** Recursively strips undefined keys so Firestore accepts native maps/lists cleanly. */
 function stripUndefinedDeep<T>(value: T): T {
@@ -59,7 +85,10 @@ export function buildWorkbookSheetPayloadFields(sheet: WorkbookSheet, adminUid: 
     .map((row) => stripUndefinedDeep(row));
   const safeMeta = stripUndefinedDeep(
     sheet.meta && typeof sheet.meta === 'object' ? { ...sheet.meta } : {},
-  );
+  ) as Record<string, unknown>;
+  if (sheet.sheetType === 'custom') {
+    safeMeta.columns = sanitizeCustomColumns(safeMeta.columns);
+  }
   const safeSignatories = (Array.isArray(sheet.signatories) ? sheet.signatories : [])
     .slice(0, WORKBOOK_LIMITS.maxSignatories)
     .map((sig) => ({
@@ -122,10 +151,18 @@ export async function loadWorkbookSheetsFromFirestore(): Promise<WorkbookSheet[]
         officeName: String(data.officeName ?? base?.officeName ?? ''),
         officeAddress: String(data.officeAddress ?? base?.officeAddress ?? ''),
         rows: data.rows as never,
-        meta:
-          data.meta && typeof data.meta === 'object'
-            ? ({ ...(base?.meta ?? {}), ...(data.meta as Record<string, unknown>) } as never)
-            : (base?.meta as never),
+        meta: (() => {
+          const rawMeta =
+            data.meta && typeof data.meta === 'object'
+              ? { ...(base?.meta ?? {}), ...(data.meta as Record<string, unknown>) }
+              : { ...(base?.meta ?? {}) };
+          if (sheetType === 'custom') {
+            (rawMeta as Record<string, unknown>).columns = sanitizeCustomColumns(
+              (rawMeta as Record<string, unknown>).columns,
+            );
+          }
+          return rawMeta as never;
+        })(),
         signatories: Array.isArray(data.signatories)
           ? (data.signatories as WorkbookSheet['signatories'])
           : (base?.signatories ?? []),
@@ -191,4 +228,14 @@ export async function saveWorkbookSheetToFirestore(
     sheetId: fields.sheetId,
     updatedAt: new Date().toISOString(),
   };
+}
+
+export async function deleteWorkbookSheetFromFirestore(sheetId: string): Promise<void> {
+  const safeId = sanitizeFirestoreId(sheetId, 'sheet');
+  const path = `${COLLECTION_NAME}/${safeId}`;
+  try {
+    await deleteDoc(doc(db, COLLECTION_NAME, safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
 }

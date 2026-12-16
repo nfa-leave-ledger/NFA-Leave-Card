@@ -2,14 +2,18 @@ import {
   PERFECT_ATTENDANCE_MONTHS,
   type AttendanceSheet,
   type BalanceSheet,
+  type CustomSheet,
+  type CustomSheetColumn,
+  type CustomSheetRow,
   type LeaveScheduleSheet,
   type MonthKey,
   type PerfectAttendanceSheet,
   type SheetRowColor,
   type StatementSheet,
   type WorkbookSheet,
+  type WorkbookSheetType,
 } from '../types/workbook';
-import { DEFAULT_CONSTANT_FACTOR } from '../utils/workbookEngine';
+import { DEFAULT_CONSTANT_FACTOR, createWorkbookRowId } from '../utils/workbookEngine';
 
 function makeMonths(active: MonthKey[]): Record<MonthKey, boolean> {
   const set = new Set<MonthKey>(active);
@@ -27,6 +31,10 @@ export const WORKBOOK_SHEET_IDS = {
   perfectAttendance: 'perfect-attendance-2025',
   leaveSchedule: 'tentative-leave-schedule-2023',
 } as const;
+
+export const DEFAULT_WORKBOOK_SHEET_IDS = new Set<string>(Object.values(WORKBOOK_SHEET_IDS));
+export const MAX_WORKBOOK_SHEETS = 50;
+export const MAX_CUSTOM_COLUMNS = 20;
 
 export const SEED_ATTENDANCE_SHEET: AttendanceSheet = {
   sheetId: WORKBOOK_SHEET_IDS.attendance,
@@ -811,4 +819,253 @@ export function createDefaultWorkbookSheets(): WorkbookSheet[] {
     structuredClone(SEED_PERFECT_ATTENDANCE_SHEET),
     structuredClone(SEED_LEAVE_SCHEDULE_SHEET),
   ];
+}
+
+export function makeDefaultCustomColumns(): CustomSheetColumn[] {
+  return [
+    { key: 'col_a', label: 'Column A', kind: 'text' },
+    { key: 'col_b', label: 'Column B', kind: 'text' },
+    { key: 'col_c', label: 'Column C', kind: 'text' },
+    { key: 'col_d', label: 'Column D', kind: 'text' },
+    { key: 'col_e', label: 'Column E', kind: 'text' },
+  ];
+}
+
+const DEFAULT_TEMPLATE_LABELS: Record<WorkbookSheetType, string> = {
+  attendance: 'Attendance & Leave',
+  balances: 'Leave Balances',
+  statement: 'Statement of Credits',
+  perfect_attendance: 'Perfect Attendance',
+  leave_schedule: 'Leave Schedule',
+  custom: 'Sheet',
+};
+
+function makeUniqueTabLabel(preferred: string, existingLabels: string[]): string {
+  const taken = new Set(existingLabels.map((l) => l.trim().toLowerCase()));
+  const base = preferred.trim().slice(0, 60) || 'Sheet';
+  if (!taken.has(base.toLowerCase())) {
+    return base;
+  }
+  let counter = 2;
+  while (counter < 1000) {
+    const suffix = ` (${counter})`;
+    const candidate = `${base.slice(0, 60 - suffix.length).trimEnd()}${suffix}`;
+    if (!taken.has(candidate.toLowerCase())) {
+      return candidate;
+    }
+    counter += 1;
+  }
+  return `${base.slice(0, 50)}-${Date.now().toString(36).slice(-4)}`;
+}
+
+function makeUniqueSheetId(prefix: string, existingIds: string[]): string {
+  const taken = new Set(existingIds);
+  const safePrefix = prefix.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 24) || 'sheet';
+  for (let i = 0; i < 50; i += 1) {
+    const stamp = Date.now().toString(36);
+    const rand = Math.random().toString(36).slice(2, 7);
+    const candidate = `${safePrefix}-${stamp}-${rand}`;
+    if (!taken.has(candidate)) {
+      return candidate;
+    }
+  }
+  return `${safePrefix}-${Date.now()}`;
+}
+
+export function createBlankWorkbookSheet(
+  sheetType: WorkbookSheetType,
+  options?: { tabLabel?: string; existingSheets?: WorkbookSheet[] },
+): WorkbookSheet {
+  const existingSheets = options?.existingSheets ?? [];
+  const existingLabels = existingSheets.map((s) => s.tabLabel);
+  const existingIds = existingSheets.map((s) => s.sheetId);
+  const requested = options?.tabLabel?.trim();
+  const fallbackLabel =
+    sheetType === 'custom'
+      ? `Sheet ${existingSheets.length + 1}`
+      : DEFAULT_TEMPLATE_LABELS[sheetType];
+  const tabLabel = makeUniqueTabLabel(requested || fallbackLabel, existingLabels);
+  const sheetId = makeUniqueSheetId(sheetType.replace(/_/g, '-'), existingIds);
+  const currentYear = String(new Date().getFullYear());
+
+  switch (sheetType) {
+    case 'attendance':
+      return {
+        sheetId,
+        sheetType: 'attendance',
+        tabLabel,
+        officeName: 'Davao del Norte Branch Office',
+        officeAddress: 'Brgy. Magdum, Tagum City',
+        title: 'PERSONNEL ATTENDANCE AND LEAVE BALANCE/ TARDINESS & UNDERTIME REPORT',
+        subtitle: requested ? `For the Month of ${requested.toUpperCase()}` : `For the Year ${currentYear}`,
+        meta: structuredClone(SEED_ATTENDANCE_SHEET.meta),
+        rows: [
+          {
+            id: createWorkbookRowId('att'),
+            empNo: 1,
+            name: '',
+            leaves: [],
+            woPay: '',
+            tardies: [],
+            leaveWoPay: '',
+            begSl: 0,
+            begVl: 0,
+            earnedSl: 1.25,
+            earnedVl: 1.25,
+          },
+        ],
+        signatories: structuredClone(SEED_ATTENDANCE_SHEET.signatories),
+        footerNotes: structuredClone(SEED_ATTENDANCE_SHEET.footerNotes),
+      };
+    case 'balances':
+      return {
+        sheetId,
+        sheetType: 'balances',
+        tabLabel,
+        officeName: 'Davao del Norte Branch Office',
+        officeAddress: 'Brgy. Magdum, Tagum City',
+        title: 'PERSONNEL LEAVE CREDIT BALANCES',
+        subtitle: requested ? `as of ${requested.toUpperCase()}` : `as of ${currentYear}`,
+        meta: { asOfLabel: requested || currentYear },
+        rows: [
+          {
+            id: createWorkbookRowId('bal'),
+            empNo: 1,
+            name: '',
+            sl: 0,
+            vl: 0,
+            remarks: '',
+          },
+        ],
+        signatories: [],
+        footerNotes: [],
+      };
+    case 'statement':
+      return {
+        sheetId,
+        sheetType: 'statement',
+        tabLabel,
+        officeName: 'Davao del Norte Branch Office',
+        officeAddress: 'Brgy. Magdum, Tagum City',
+        title: 'STATEMENT OF LEAVE CREDITS AND BALANCES',
+        subtitle: `For the Year ${currentYear}`,
+        meta: {
+          salaryAsOf: `DEC. ${currentYear}`,
+          currentBalanceAsOf: `DEC. 31, ${currentYear}`,
+          previousBalanceAsOf: `DEC. 31, ${Number(currentYear) - 1}`,
+          defaultConstantFactor: DEFAULT_CONSTANT_FACTOR,
+        },
+        rows: [
+          {
+            id: createWorkbookRowId('stmt'),
+            empNo: 1,
+            name: '',
+            basicSalary: 0,
+            slCurrent: null,
+            vlCurrent: null,
+            slPrevious: null,
+            vlPrevious: null,
+            constantFactor: DEFAULT_CONSTANT_FACTOR,
+          },
+        ],
+        signatories: structuredClone(SEED_STATEMENT_SHEET.signatories),
+        footerNotes: [],
+      };
+    case 'perfect_attendance':
+      return {
+        sheetId,
+        sheetType: 'perfect_attendance',
+        tabLabel,
+        officeName: 'Davao del Norte Branch Office',
+        officeAddress: 'Brgy. Magdum, Tagum City',
+        title: `PERFECT ATTENDANCE REPORT FOR ${currentYear}`,
+        subtitle: '',
+        meta: {
+          ...structuredClone(SEED_PERFECT_ATTENDANCE_SHEET.meta),
+          year: currentYear,
+        },
+        rows: [
+          {
+            id: createWorkbookRowId('perf'),
+            no: 1,
+            name: '',
+            months: makeMonths([]),
+          },
+        ],
+        signatories: structuredClone(SEED_PERFECT_ATTENDANCE_SHEET.signatories),
+        footerNotes: [],
+      };
+    case 'leave_schedule':
+      return {
+        sheetId,
+        sheetType: 'leave_schedule',
+        tabLabel,
+        officeName: 'Davao del Norte Branch Office',
+        officeAddress: 'Brgy. Magdum, Tagum City',
+        title: `TENTATIVE LEAVE SCHEDULE FOR YEAR ${currentYear}`,
+        subtitle: '',
+        meta: { year: currentYear },
+        rows: [
+          {
+            id: createWorkbookRowId('sched'),
+            no: 1,
+            name: '',
+            fl1: '',
+            fl2: '',
+            fl3: '',
+            fl4: '',
+            fl5: '',
+            spcl1: '',
+            spcl2: '',
+            spcl3: '',
+          },
+        ],
+        signatories: structuredClone(SEED_LEAVE_SCHEDULE_SHEET.signatories),
+        footerNotes: structuredClone(SEED_LEAVE_SCHEDULE_SHEET.footerNotes),
+      };
+    case 'custom': {
+      const starterRows: CustomSheetRow[] = Array.from({ length: 8 }, (_, idx) => ({
+        id: createWorkbookRowId('cust'),
+        no: idx + 1,
+        cells: {},
+      }));
+      const customSheet: CustomSheet = {
+        sheetId,
+        sheetType: 'custom',
+        tabLabel,
+        officeName: 'Davao del Norte Branch Office',
+        officeAddress: 'Brgy. Magdum, Tagum City',
+        title: tabLabel.toUpperCase(),
+        subtitle: '',
+        meta: { columns: makeDefaultCustomColumns() },
+        rows: starterRows,
+        signatories: [
+          { role: 'Prepared by:', name: 'GLADYS O. AMOYAN', title: 'Administrative Officer II' },
+          { role: 'Noted by:', name: 'ANDRE BONN M. SUMALPONG', title: 'Branch Manager' },
+        ],
+        footerNotes: [],
+      };
+      return customSheet;
+    }
+  }
+}
+
+export function duplicateWorkbookSheet(
+  source: WorkbookSheet,
+  existingSheets: WorkbookSheet[] = [],
+  customTabLabel?: string,
+): WorkbookSheet {
+  const existingLabels = existingSheets.map((s) => s.tabLabel);
+  const existingIds = existingSheets.map((s) => s.sheetId);
+  const clone = structuredClone(source);
+  delete clone.updatedAt;
+  const preferred = customTabLabel?.trim() || `${source.tabLabel} (Copy)`;
+  clone.sheetId = makeUniqueSheetId(source.sheetType.replace(/_/g, '-'), existingIds);
+  clone.tabLabel = makeUniqueTabLabel(preferred, existingLabels);
+  const rowPrefix = source.sheetType.slice(0, 4);
+  clone.rows = clone.rows.map((row) => ({
+    ...row,
+    id: createWorkbookRowId(rowPrefix),
+  })) as never;
+  return clone;
 }

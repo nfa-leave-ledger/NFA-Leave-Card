@@ -193,7 +193,7 @@ export function StatementSheetView({
   };
 
   return (
-    <div className="min-w-[1040px]">
+    <div className="min-w-[1040px] wb-print-wide wb-print-statement">
       <SheetHeaderBlock
         officeName={sheet.officeName}
         officeAddress={sheet.officeAddress}
@@ -206,6 +206,21 @@ export function StatementSheetView({
         className="w-full border-collapse text-[11px]"
         data-testid="sheet-table-statement"
       >
+        <colgroup>
+          <col className="w-[52px] wb-stmt-c1" />
+          <col className="w-[205px] wb-stmt-c2" />
+          <col className="w-[106px] wb-stmt-c3" />
+          <col className="w-[74px] wb-stmt-c4" />
+          <col className="w-[74px] wb-stmt-c5" />
+          <col className="w-[74px] wb-stmt-c6" />
+          <col className="w-[74px] wb-stmt-c7" />
+          <col className="w-[64px] wb-stmt-c8" />
+          <col className="w-[64px] wb-stmt-c9" />
+          <col className="w-[72px] wb-stmt-c10" />
+          <col className="w-[84px] wb-stmt-c11" />
+          <col className="w-[108px] wb-stmt-c12" />
+          <col className="no-print w-7" />
+        </colgroup>
         <thead>
           <tr className="bg-slate-50/70">
             <th rowSpan={2} className="border border-slate-900 px-1 py-1 w-[52px]">
@@ -387,7 +402,7 @@ export function StatementSheetView({
             </tr>
           )}
         </tbody>
-        <tfoot>
+        <tfoot className="print:table-row-group">
           <tr className="font-bold bg-slate-100/80">
             <td className="border border-slate-900 py-1" colSpan={2} />
             <td

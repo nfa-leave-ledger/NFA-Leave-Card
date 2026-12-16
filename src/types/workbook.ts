@@ -3,7 +3,8 @@ export type WorkbookSheetType =
   | 'balances'
   | 'statement'
   | 'perfect_attendance'
-  | 'leave_schedule';
+  | 'leave_schedule'
+  | 'custom';
 
 export interface WorkbookSignatory {
   role: string;
@@ -152,6 +153,26 @@ export type ScheduleDateField =
   | 'spcl2'
   | 'spcl3';
 
+export type CustomColumnKind = 'text' | 'number' | 'date';
+
+export interface CustomSheetColumn {
+  key: string;
+  label: string;
+  kind: CustomColumnKind;
+}
+
+export interface CustomSheetRow {
+  id: string;
+  no: number;
+  cells: Record<string, string>;
+  color?: SheetRowColor;
+  cellColors?: Record<string, SheetRowColor>;
+}
+
+export interface CustomSheetMeta {
+  columns: CustomSheetColumn[];
+}
+
 export interface BaseWorkbookSheet<TType extends WorkbookSheetType, TRow, TMeta> {
   sheetId: string;
   sheetType: TType;
@@ -180,13 +201,15 @@ export type LeaveScheduleSheet = BaseWorkbookSheet<
   LeaveScheduleRow,
   LeaveScheduleMeta
 >;
+export type CustomSheet = BaseWorkbookSheet<'custom', CustomSheetRow, CustomSheetMeta>;
 
 export type WorkbookSheet =
   | AttendanceSheet
   | BalanceSheet
   | StatementSheet
   | PerfectAttendanceSheet
-  | LeaveScheduleSheet;
+  | LeaveScheduleSheet
+  | CustomSheet;
 
 export type SortDirection = 'asc' | 'desc' | 'color' | null;
 

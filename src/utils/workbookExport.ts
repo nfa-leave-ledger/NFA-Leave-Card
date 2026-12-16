@@ -4,6 +4,7 @@ import {
   PERFECT_ATTENDANCE_MONTHS,
   type AttendanceSheet,
   type BalanceSheet,
+  type CustomSheet,
   type LeaveScheduleSheet,
   type PerfectAttendanceSheet,
   type StatementSheet,
@@ -87,6 +88,8 @@ export function buildFlatExportForSheet(sheet: WorkbookSheet): FlatSheetExport {
       return buildPerfectExport(sheet, baseLines);
     case 'leave_schedule':
       return buildScheduleExport(sheet, baseLines);
+    case 'custom':
+      return buildCustomExport(sheet, baseLines);
   }
 }
 
@@ -269,6 +272,17 @@ function buildScheduleExport(sheet: LeaveScheduleSheet, titleLines: string[]): F
       r.spcl3,
     ]),
     landscape: true,
+  };
+}
+
+function buildCustomExport(sheet: CustomSheet, titleLines: string[]): FlatSheetExport {
+  const columns = sheet.meta.columns;
+  return {
+    filenameBase: `NFA-${slugifyFilename(sheet.tabLabel)}`,
+    titleLines,
+    headers: ['NO', ...columns.map((c) => c.label)],
+    rows: sheet.rows.map((r) => [String(r.no), ...columns.map((c) => r.cells[c.key] ?? '')]),
+    landscape: columns.length > 5,
   };
 }
 

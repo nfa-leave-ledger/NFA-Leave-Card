@@ -324,7 +324,7 @@ service cloud.firestore {
         ]) &&
         data.sheetId == sheetId &&
         data.sheetType is string &&
-        data.sheetType in ['attendance', 'balances', 'statement', 'perfect_attendance', 'leave_schedule'] &&
+        data.sheetType in ['attendance', 'balances', 'statement', 'perfect_attendance', 'leave_schedule', 'custom'] &&
         isBoundedString(data.tabLabel, 1, 60) &&
         isBoundedString(data.title, 1, 200) &&
         isBoundedString(data.subtitle, 0, 200) &&
@@ -335,6 +335,13 @@ service cloud.firestore {
         (data.rows.size() == 0 || data.rows[0] is map) &&
         data.meta is map &&
         data.meta.keys().size() <= 30 &&
+        (data.sheetType != 'custom' || (
+          'columns' in data.meta &&
+          data.meta.columns is list &&
+          data.meta.columns.size() >= 1 &&
+          data.meta.columns.size() <= 20 &&
+          data.meta.columns[0] is map
+        )) &&
         data.signatories is list &&
         data.signatories.size() <= 6 &&
         (data.signatories.size() == 0 || data.signatories[0] is map) &&

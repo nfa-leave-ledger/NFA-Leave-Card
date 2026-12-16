@@ -82,21 +82,32 @@ button:not(:disabled):focus-visible,
 }
 
 @media print {
+  html,
   body {
-    background-color: #ffffff;
+    background-color: #ffffff !important;
+    overflow: visible !important;
+    height: auto !important;
+    max-width: none !important;
   }
 
   .no-print {
     display: none !important;
   }
 
+  col.no-print {
+    display: none !important;
+    width: 0 !important;
+  }
+
   .print-full-width {
     width: 100% !important;
     max-width: 100% !important;
+    min-width: 0 !important;
     margin: 0 !important;
     padding: 0 !important;
     border: none !important;
     box-shadow: none !important;
+    overflow: visible !important;
   }
 
   .workbook-print-sheet {
@@ -104,7 +115,241 @@ button:not(:disabled):focus-visible,
     box-shadow: none !important;
     padding: 0 !important;
     width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
     print-color-adjust: exact;
     -webkit-print-color-adjust: exact;
   }
+
+  .workbook-print-sheet table:not(.wb-recap-table) {
+    width: 100% !important;
+    min-width: 0 !important;
+    border-collapse: collapse;
+    table-layout: fixed !important;
+  }
+
+  .workbook-print-sheet table.wb-recap-table {
+    width: auto !important;
+  }
+
+  .workbook-print-sheet thead {
+    display: table-header-group;
+  }
+
+  .workbook-print-sheet tr,
+  .workbook-print-sheet tbody.wb-emp-group {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .workbook-print-sheet input {
+    border-color: transparent !important;
+    box-shadow: none !important;
+    background-color: transparent !important;
+  }
+
+  .workbook-print-sheet input::placeholder {
+    color: transparent !important;
+  }
+
+  .workbook-print-sheet input[type="number"]::-webkit-inner-spin-button,
+  .workbook-print-sheet input[type="number"]::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+
+  .workbook-print-sheet input[type="number"] {
+    appearance: textfield;
+  }
+
+  .workbook-print-sheet .wb-header-block {
+    margin-bottom: 5px !important;
+  }
+
+  .workbook-print-sheet .wb-header-block > * + * {
+    margin-top: 0 !important;
+  }
+
+  .workbook-print-sheet .wb-header-block p {
+    font-size: 9.5px !important;
+    line-height: 1.2 !important;
+  }
+
+  .workbook-print-sheet .wb-header-block input {
+    font-size: 9px !important;
+    line-height: 1.2 !important;
+    padding-top: 0 !important;
+    padding-bottom: 0 !important;
+    height: auto !important;
+  }
+
+  .workbook-print-sheet .wb-header-block input[aria-label="Report title"] {
+    font-size: 10.5px !important;
+    margin-top: 3px !important;
+  }
+
+  .workbook-print-sheet .wb-header-block input[aria-label="Report subtitle"] {
+    font-size: 9.5px !important;
+  }
+
+  .workbook-print-sheet table.wb-recap-table {
+    font-size: 7.5px !important;
+    line-height: 1.15 !important;
+  }
+
+  .workbook-print-sheet table.wb-recap-table td,
+  .workbook-print-sheet table.wb-recap-table th {
+    padding: 0.5px 4px !important;
+  }
+
+  /* Attendance & Leave (20 columns) fit to printable landscape width */
+  .wb-print-attendance {
+    min-width: 0 !important;
+    width: 100% !important;
+  }
+
+  .wb-print-attendance table {
+    font-size: 7.5px !important;
+    line-height: 1.15 !important;
+  }
+
+  .wb-print-attendance th,
+  .wb-print-attendance th span {
+    font-size: 7px !important;
+    line-height: 1.1 !important;
+    padding: 1px 1px !important;
+    width: auto !important;
+    min-width: 0 !important;
+    word-break: break-word;
+  }
+
+  .wb-print-attendance td {
+    padding: 1px 1.5px !important;
+  }
+
+  .wb-print-attendance td input {
+    font-size: 7.5px !important;
+    line-height: 1.15 !important;
+    padding: 0.5px 1px !important;
+    height: auto !important;
+  }
+
+  .wb-print-attendance col.wb-att-c1 { width: 3.0% !important; }
+  .wb-print-attendance col.wb-att-c2 { width: 13.2% !important; }
+  .wb-print-attendance col.wb-att-c3 { width: 9.8% !important; }
+  .wb-print-attendance col.wb-att-c4 { width: 2.2% !important; }
+  .wb-print-attendance col.wb-att-c5 { width: 2.2% !important; }
+  .wb-print-attendance col.wb-att-c6 { width: 11.0% !important; }
+  .wb-print-attendance col.wb-att-c7 { width: 3.0% !important; }
+  .wb-print-attendance col.wb-att-c8 { width: 3.8% !important; }
+  .wb-print-attendance col.wb-att-c9 { width: 2.8% !important; }
+  .wb-print-attendance col.wb-att-c10 { width: 3.8% !important; }
+  .wb-print-attendance col.wb-att-c11 { width: 3.2% !important; }
+  .wb-print-attendance col.wb-att-c12 { width: 4.7% !important; }
+  .wb-print-attendance col.wb-att-c13 { width: 4.7% !important; }
+  .wb-print-attendance col.wb-att-c14 { width: 4.1% !important; }
+  .wb-print-attendance col.wb-att-c15 { width: 4.4% !important; }
+  .wb-print-attendance col.wb-att-c16 { width: 3.7% !important; }
+  .wb-print-attendance col.wb-att-c17 { width: 3.7% !important; }
+  .wb-print-attendance col.wb-att-c18 { width: 4.9% !important; }
+  .wb-print-attendance col.wb-att-c19 { width: 4.9% !important; }
+  .wb-print-attendance col.wb-att-c20 { width: 6.9% !important; }
+
+  /* Wide landscape sheets (Statement, Leave Schedule, Perfect Attendance, Custom) */
+  .wb-print-wide {
+    min-width: 0 !important;
+    max-width: 100% !important;
+    width: 100% !important;
+  }
+
+  .wb-print-wide table:not(.wb-recap-table) {
+    font-size: 8px !important;
+    line-height: 1.15 !important;
+  }
+
+  .wb-print-wide table:not(.wb-recap-table) th,
+  .wb-print-wide table:not(.wb-recap-table) th span,
+  .wb-print-wide table:not(.wb-recap-table) th input {
+    font-size: 7.25px !important;
+    line-height: 1.1 !important;
+    width: auto !important;
+    min-width: 0 !important;
+    padding: 1px 2px !important;
+    word-break: break-word;
+  }
+
+  .wb-print-wide table:not(.wb-recap-table) th input {
+    width: 100% !important;
+  }
+
+  .wb-print-wide table:not(.wb-recap-table) td {
+    padding-top: 0.5px !important;
+    padding-bottom: 0.5px !important;
+  }
+
+  .wb-print-wide table:not(.wb-recap-table) td input,
+  .wb-print-wide table:not(.wb-recap-table) td button {
+    font-size: 8px !important;
+    line-height: 1.15 !important;
+    padding: 0 2px !important;
+    height: auto !important;
+    min-height: 0 !important;
+  }
+
+  .wb-print-perfect table:not(.wb-recap-table),
+  .wb-print-perfect table:not(.wb-recap-table) td input,
+  .wb-print-perfect table:not(.wb-recap-table) td button {
+    font-size: 7.5px !important;
+    line-height: 1.12 !important;
+  }
+
+  .wb-print-wide.wb-print-dense table:not(.wb-recap-table),
+  .wb-print-wide.wb-print-dense table:not(.wb-recap-table) td input {
+    font-size: 7px !important;
+  }
+
+  .wb-print-wide.wb-print-dense table:not(.wb-recap-table) th,
+  .wb-print-wide.wb-print-dense table:not(.wb-recap-table) th input {
+    font-size: 6.5px !important;
+  }
+
+  /* Statement of Credits (12 columns) */
+  .wb-print-statement col.wb-stmt-c1 { width: 4.0% !important; }
+  .wb-print-statement col.wb-stmt-c2 { width: 19.5% !important; }
+  .wb-print-statement col.wb-stmt-c3 { width: 10.2% !important; }
+  .wb-print-statement col.wb-stmt-c4 { width: 6.8% !important; }
+  .wb-print-statement col.wb-stmt-c5 { width: 6.8% !important; }
+  .wb-print-statement col.wb-stmt-c6 { width: 6.8% !important; }
+  .wb-print-statement col.wb-stmt-c7 { width: 6.8% !important; }
+  .wb-print-statement col.wb-stmt-c8 { width: 5.8% !important; }
+  .wb-print-statement col.wb-stmt-c9 { width: 5.8% !important; }
+  .wb-print-statement col.wb-stmt-c10 { width: 6.8% !important; }
+  .wb-print-statement col.wb-stmt-c11 { width: 8.7% !important; }
+  .wb-print-statement col.wb-stmt-c12 { width: 12.0% !important; }
+
+  /* Leave Schedule (10 columns) */
+  .wb-print-schedule col.wb-sched-no { width: 4.2% !important; }
+  .wb-print-schedule col.wb-sched-name { width: 23.0% !important; }
+  .wb-print-schedule col.wb-sched-date { width: 9.1% !important; }
+
+  /* Perfect Attendance (15 columns) */
+  .wb-print-perfect col.wb-perf-no { width: 4.5% !important; }
+  .wb-print-perfect col.wb-perf-name { width: 29.5% !important; }
+  .wb-print-perfect col.wb-perf-total { width: 6.0% !important; }
+  .wb-print-perfect col.wb-perf-month { width: 5.0% !important; }
+
+  /* Leave Balances (5 columns, portrait) */
+  .wb-print-balances th {
+    width: auto !important;
+    min-width: 0 !important;
+  }
+  .wb-print-balances col.wb-bal-no { width: 8% !important; }
+  .wb-print-balances col.wb-bal-name { width: 36% !important; }
+  .wb-print-balances col.wb-bal-sl { width: 17% !important; }
+  .wb-print-balances col.wb-bal-vl { width: 17% !important; }
+  .wb-print-balances col.wb-bal-rem { width: 22% !important; }
+
+  /* Custom sheets (NO + 1..20 evenly distributed columns) */
+  .wb-print-custom col.wb-cust-no { width: 4.5% !important; }
+  .wb-print-custom col.wb-cust-data { width: auto !important; min-width: 0 !important; }
 }

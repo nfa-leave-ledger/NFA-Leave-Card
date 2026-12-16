@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowDownAZ,
@@ -54,6 +54,8 @@ export interface ExcelColumnFilterProps {
   compact?: boolean;
   /** Optional prominent Excel-style green triangle framed box (used on Sheet 5). */
   prominentTrigger?: boolean;
+  /** Optional custom node rendered in place of the static columnLabel text (e.g. editable input). */
+  labelNode?: ReactNode;
 }
 
 interface TriCheckboxProps {
@@ -101,6 +103,7 @@ export function ExcelFilterHeaderCell({
   align = 'center',
   compact = false,
   prominentTrigger = false,
+  labelNode,
 }: ExcelColumnFilterProps) {
   const [isOpen, setIsOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -113,13 +116,15 @@ export function ExcelFilterHeaderCell({
         align === 'left' ? 'justify-between' : 'justify-between'
       }`}
     >
-      <span
-        className={`flex-1 min-w-0 leading-tight font-bold text-slate-900 ${
-          align === 'center' ? 'text-center' : 'text-left'
-        } ${compact ? 'text-[10px]' : 'text-[11px]'}`}
-      >
-        {columnLabel}
-      </span>
+      {labelNode ?? (
+        <span
+          className={`flex-1 min-w-0 leading-tight font-bold text-slate-900 ${
+            align === 'center' ? 'text-center' : 'text-left'
+          } ${compact ? 'text-[10px]' : 'text-[11px]'}`}
+        >
+          {columnLabel}
+        </span>
+      )}
       <button
         ref={triggerRef}
         type="button"

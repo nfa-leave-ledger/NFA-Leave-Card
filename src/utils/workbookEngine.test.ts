@@ -1,12 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  DEFAULT_WORKBOOK_SHEET_IDS,
   SEED_ATTENDANCE_SHEET,
   SEED_BALANCES_SHEET,
   SEED_LEAVE_SCHEDULE_SHEET,
   SEED_PERFECT_ATTENDANCE_SHEET,
   SEED_STATEMENT_SHEET,
+  createBlankWorkbookSheet,
+  createDefaultWorkbookSheets,
+  duplicateWorkbookSheet,
 } from '../data/seedWorkbook';
+import type { WorkbookSheetType } from '../types/workbook';
+import { buildFlatExportForSheet } from './workbookExport';
 import {
   applySheetFiltersAndSort,
   buildDateFilterTree,
@@ -142,4 +148,61 @@ test('Tentative Leave Schedule FL #1 date tree matches screenshot month counts a
 
   const parsed = parseSheetDate('2023-03-08');
   assert.equal(parsed?.display, '08/03/2023');
+});
+
+test('createBlankWorkbookSheet and duplicateWorkbookSheet generate valid unique IDs, labels, and deep clones', () => {
+  const existing = createDefaultWorkbookSheets();
+  assert.equal(DEFAULT_WORKBOOK_SHEET_IDS.size, 5);
+  const idPattern = /^[a-zA-Z0-9_-]{1,128}$/;
+
+  const allTypes: WorkbookSheetType[] = [
+    'custom',
+    'attendance',
+    'balances',
+    'statement',
+    'perfect_attendance',
+    'leave_schedule',
+  ];
+  const createdIds = new Set(existing.map((s) => s.sheetId));
+  for (const sheetType of allTypes) {
+    const sheet = createBlankWorkbookSheet(sheetType, { existingSheets: existing });
+    assert.equal(sheet.sheetType, sheetType);
+    assert.match(sheet.sheetId, idPattern);
+    assert.equal(createdIds.has(sheet.sheetId), false);
+    assert.equal(sheet.updatedAt, undefined);
+    createdIds.add(sheet.sheetId);
+    if (sheet.sheetType === 'custom') {
+      assert.equal(sheet.tabLabel, 'Sheet 6');
+      assert.equal(sheet.meta.columns.length, 5);
+      assert.equal(sheet.rows.length, 8);
+    } else {
+      assert.equal(sheet.rows.length, 1);
+    }
+  }
+
+  // Duplicate label deduplication + deep clone independence
+  const source = existing[0];
+  assert.equal(source.sheetType, 'attendance');
+  const copy1 = duplicateWorkbookSheet(source, existing);
+  assert.equal(copy1.sheetType, 'attendance');
+  assert.equal(copy1.tabLabel, `${source.tabLabel} (Copy)`);
+  assert.notEqual(copy1.sheetId, source.sheetId);
+  assert.match(copy1.sheetId, idPattern);
+  assert.notEqual(copy1.rows[0].id, source.rows[0].id);
+  copy1.rows[0].name = 'MODIFIED';
+  assert.notEqual(source.rows[0].name, 'MODIFIED');
+
+  const copy2 = duplicateWorkbookSheet(source, [...existing, copy1]);
+  assert.equal(copy2.tabLabel, `${source.tabLabel} (Copy) (2)`);
+
+  // Custom sheet export flattens columns properly
+  const custom = createBlankWorkbookSheet('custom', {
+    tabLabel: 'Branch Notes',
+    existingSheets: existing,
+  });
+  assert.equal(custom.sheetType, 'custom');
+  custom.rows[0].cells.col_a = 'Memo 1';
+  const flat = buildFlatExportForSheet(custom);
+  assert.deepEqual(flat.headers, ['NO', 'Column A', 'Column B', 'Column C', 'Column D', 'Column E']);
+  assert.equal(flat.rows[0][1], 'Memo 1');
 });

@@ -70,7 +70,7 @@ export function SheetHeaderBlock({
   onChangeField,
 }: SheetHeaderBlockProps) {
   return (
-    <div className="text-center mb-3 space-y-0.5">
+    <div className="text-center mb-3 space-y-0.5 wb-header-block">
       {showAgency && (
         <p className="text-[11px] font-bold tracking-wide text-slate-950 uppercase">
           NATIONAL FOOD AUTHORITY
@@ -134,14 +134,14 @@ export function SheetSignatories({ signatories, onChange }: SheetSignatoriesProp
 
   return (
     <div
-      className={`mt-6 grid gap-6 text-[10.5px] text-slate-900 ${
+      className={`mt-6 grid gap-6 text-[10.5px] text-slate-900 print:mt-2.5 print:gap-4 print:text-[8px] print:leading-tight print:break-inside-avoid ${
         signatories.length === 2
-          ? 'grid-cols-1 sm:grid-cols-2 max-w-3xl'
-          : 'grid-cols-1 sm:grid-cols-3'
+          ? 'grid-cols-1 sm:grid-cols-2 print:grid-cols-2 max-w-3xl print:max-w-none'
+          : 'grid-cols-1 sm:grid-cols-3 print:grid-cols-3'
       }`}
     >
       {signatories.map((sig, index) => (
-        <div key={`${sig.role}-${index}`} className="space-y-4">
+        <div key={`${sig.role}-${index}`} className="space-y-4 print:space-y-3">
           <input
             type="text"
             value={sig.role}

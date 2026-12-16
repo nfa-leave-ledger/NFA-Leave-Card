@@ -1149,6 +1149,7 @@ const WORKBOOK_TYPES = new Set([
   'statement',
   'perfect_attendance',
   'leave_schedule',
+  'custom',
 ]);
 
 function isValidWorkbookSheetPayload(
@@ -1170,6 +1171,19 @@ function isValidWorkbookSheetPayload(
   if (data.rows.length > 0 && (typeof data.rows[0] !== 'object' || data.rows[0] === null || Array.isArray(data.rows[0]))) return false;
   if (typeof data.meta !== 'object' || data.meta === null || Array.isArray(data.meta)) return false;
   if (Object.keys(data.meta as Record<string, unknown>).length > 30) return false;
+  if (data.sheetType === 'custom') {
+    const cols = (data.meta as Record<string, unknown>).columns;
+    if (
+      !Array.isArray(cols) ||
+      cols.length < 1 ||
+      cols.length > 20 ||
+      typeof cols[0] !== 'object' ||
+      cols[0] === null ||
+      Array.isArray(cols[0])
+    ) {
+      return false;
+    }
+  }
   if (!Array.isArray(data.signatories) || data.signatories.length > 6) return false;
   if (!Array.isArray(data.footerNotes) || data.footerNotes.length > 20) return false;
   if (!isValidId(data.createdByUid)) return false;
@@ -1269,6 +1283,33 @@ test('/workbookSheets enforces strict admin-only confidentiality and blueprint v
     evaluateWorkbookOp(primaryAuth, 'update', validSheet.sheetId, adminsDb, { ...validSheet, subtitle: 'Updated', updatedAt: REQUEST_TIME }, validSheet),
     'ALLOW',
   );
+
+  // Custom sheet type: requires 1..20 column maps and strictly admin-only access
+  const validCustomSheet = {
+    ...validSheet,
+    sheetId: 'custom-sheet-1',
+    sheetType: 'custom',
+    tabLabel: 'Sheet 6',
+    meta: { columns: [{ key: 'col_a', label: 'Column A', kind: 'text' }] },
+    rows: [{ id: 'cust-1', no: 1, cells: { col_a: 'Hello' } }],
+  };
+  assert.equal(evaluateWorkbookOp(primaryAuth, 'create', validCustomSheet.sheetId, adminsDb, validCustomSheet), 'ALLOW');
+  assert.equal(evaluateWorkbookOp(empAuth, 'create', validCustomSheet.sheetId, adminsDb, { ...validCustomSheet, createdByUid: empAuth.uid, updatedByUid: empAuth.uid }), 'PERMISSION_DENIED');
+  assert.equal(evaluateWorkbookOp(primaryAuth, 'create', validCustomSheet.sheetId, adminsDb, { ...validCustomSheet, meta: {} }), 'PERMISSION_DENIED');
+  assert.equal(evaluateWorkbookOp(primaryAuth, 'create', validCustomSheet.sheetId, adminsDb, { ...validCustomSheet, meta: { columns: [] } }), 'PERMISSION_DENIED');
+  assert.equal(
+    evaluateWorkbookOp(primaryAuth, 'create', validCustomSheet.sheetId, adminsDb, {
+      ...validCustomSheet,
+      meta: { columns: new Array(21).fill({ key: 'c', label: 'C', kind: 'text' }) },
+    }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateWorkbookOp(primaryAuth, 'create', 'bad-type', adminsDb, { ...validCustomSheet, sheetId: 'bad-type', sheetType: 'unknown' }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(evaluateWorkbookOp(empAuth, 'delete', validCustomSheet.sheetId, adminsDb), 'PERMISSION_DENIED');
+  assert.equal(evaluateWorkbookOp(primaryAuth, 'delete', validCustomSheet.sheetId, adminsDb), 'ALLOW');
 });
 
 
