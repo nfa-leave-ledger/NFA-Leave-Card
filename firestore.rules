@@ -354,6 +354,105 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidScanSessionId(sessionId) {
+      return isValidId(sessionId) &&
+        sessionId.size() == 44 &&
+        sessionId.matches('^scn_[a-f0-9]{40}$');
+    }
+
+    function isValidScanTokenHash(val) {
+      return val is string &&
+        val.size() == 64 &&
+        val.matches('^[a-f0-9]{64}$');
+    }
+
+    function isValidScanCredentialsMap(creds) {
+      return creds is map &&
+        creds.keys().hasAll([
+          'name',
+          'cardNumber',
+          'email',
+          'contactNumber',
+          'position',
+          'employmentStatus',
+          'civilStatus',
+          'entranceToDuty',
+          'directorateOffice',
+          'section',
+          'initialVlBalance',
+          'initialSlBalance'
+        ]) &&
+        creds.keys().hasOnly([
+          'name',
+          'cardNumber',
+          'email',
+          'contactNumber',
+          'position',
+          'employmentStatus',
+          'civilStatus',
+          'entranceToDuty',
+          'directorateOffice',
+          'section',
+          'initialVlBalance',
+          'initialSlBalance'
+        ]) &&
+        isBoundedString(creds.name, 0, 140) &&
+        isBoundedString(creds.cardNumber, 0, 40) &&
+        isBoundedString(creds.email, 0, 160) &&
+        isBoundedString(creds.contactNumber, 0, 40) &&
+        isBoundedString(creds.position, 0, 140) &&
+        isBoundedString(creds.employmentStatus, 0, 40) &&
+        isBoundedString(creds.civilStatus, 0, 40) &&
+        isBoundedString(creds.entranceToDuty, 0, 60) &&
+        isBoundedString(creds.directorateOffice, 0, 120) &&
+        isValidEmployeeSection(creds.section) &&
+        isBoundedString(creds.initialVlBalance, 0, 20) &&
+        isBoundedString(creds.initialSlBalance, 0, 20);
+    }
+
+    function isValidScanSession(data, sessionId) {
+      return data.keys().hasAll(['sessionId', 'tokenHash', 'target', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'sessionId',
+          'tokenHash',
+          'target',
+          'status',
+          'submittedToken',
+          'credentials',
+          'detectedCount',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidScanSessionId(data.sessionId) &&
+        data.sessionId == sessionId &&
+        isValidScanTokenHash(data.tokenHash) &&
+        data.target is string &&
+        data.target.size() >= 1 &&
+        data.target.size() <= 32 &&
+        data.target in ['employee-lookup', 'admin-auth', 'employee-card', 'profile-contact'] &&
+        data.status is string &&
+        data.status.size() >= 1 &&
+        data.status.size() <= 16 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp && (
+          (data.status == 'pending' &&
+            !('submittedToken' in data) &&
+            !('credentials' in data) &&
+            !('detectedCount' in data)) ||
+          (data.status == 'completed' &&
+            'submittedToken' in data &&
+            data.submittedToken is string &&
+            data.submittedToken.size() == 48 &&
+            data.submittedToken.matches('^[a-f0-9]{48}$') &&
+            'credentials' in data &&
+            isValidScanCredentialsMap(data.credentials) &&
+            'detectedCount' in data &&
+            data.detectedCount is int &&
+            data.detectedCount >= 1 &&
+            data.detectedCount <= 12)
+        );
+    }
+
     match /users/{userId} {
       allow get: if isVerifiedOwner(userId);
       allow list: if false;
@@ -625,6 +724,47 @@ service cloud.firestore {
         ]) &&
         isAdmin();
       allow delete: if isValidId(sheetId) && isAdmin();
+    }
+
+    match /scanSessions/{sessionId} {
+      // Ephemeral 5-minute single-use QR relay between PC and smartphone (no phone login required).
+      // Protected by 160-bit CSPRNG sessionId + 192-bit URL-fragment token verified via SHA-256 hash.
+      allow get: if isValidScanSessionId(sessionId) && (
+        resource == null ||
+        request.time <= existing().createdAt + duration.value(10, 'm') ||
+        isAdmin()
+      );
+      allow list: if false;
+      allow create: if isValidScanSessionId(sessionId) &&
+        isValidScanSession(incoming(), sessionId) &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidScanSessionId(sessionId) &&
+        isValidScanSession(incoming(), sessionId) &&
+        incoming().sessionId == existing().sessionId &&
+        incoming().tokenHash == existing().tokenHash &&
+        incoming().target == existing().target &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Action: Phone submits scanned text fields once within 5 minutes (terminal-state locked)
+          (existing().status == 'pending' &&
+            incoming().status == 'completed' &&
+            request.time <= existing().createdAt + duration.value(5, 'm') &&
+            hashing.sha256(incoming().submittedToken.toUtf8()).toHexString().lower() == existing().tokenHash &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'submittedToken',
+              'credentials',
+              'detectedCount',
+              'updatedAt'
+            ]))
+        );
+      allow delete: if isValidScanSessionId(sessionId) && (
+        resource == null ||
+        existing().status in ['pending', 'completed'] ||
+        isAdmin()
+      );
     }
   }
 }

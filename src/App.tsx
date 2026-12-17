@@ -47,6 +47,7 @@ import {
   type EmailVerificationDraft,
   type EmailVerificationResult,
 } from './components/ProfileModal';
+import { RemotePhoneScannerView } from './components/RemotePhoneScannerView';
 import { RosterSummaryView } from './components/RosterSummaryView';
 import { SignOutConfirmModal } from './components/SignOutConfirmModal';
 import { UnauthorizedAccessView } from './components/UnauthorizedAccessView';
@@ -93,6 +94,11 @@ import type { EmployeeNameSession } from './utils/employeeNameAuth';
 import { maskEmailAddress, normalizeEmail } from './utils/firestorePayloads';
 import { getSafeAvatarSrc } from './utils/profileHelpers';
 import {
+  hasMalformedRemoteScanParam,
+  parseRemoteScanLink,
+  type ParsedRemoteScanLink,
+} from './utils/remoteScanSession';
+import {
   computeLeaveLedger,
   sortEmployeesAlphabetically,
   summarizeLeaveBalances,
@@ -129,6 +135,30 @@ function parseReadableError(error: unknown, fallback: string): string {
 }
 
 export default function App() {
+  const [remoteScanLink, setRemoteScanLink] = useState<ParsedRemoteScanLink | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const parsed = parseRemoteScanLink(window.location.search, window.location.hash);
+    if (parsed) return parsed;
+    if (hasMalformedRemoteScanParam(window.location.search, window.location.hash)) {
+      return { sessionId: '', token: '' };
+    }
+    return null;
+  });
+
+  if (remoteScanLink) {
+    return (
+      <RemotePhoneScannerView
+        sessionId={remoteScanLink.sessionId}
+        token={remoteScanLink.token}
+        onExit={() => setRemoteScanLink(null)}
+      />
+    );
+  }
+
+  return <NfaLeaveCardApp />;
+}
+
+function NfaLeaveCardApp() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [employeeNameSession, setEmployeeNameSession] = useState<EmployeeNameSession | null>(() =>
@@ -1664,6 +1694,7 @@ export default function App() {
   }
 
   const canViewEmployees = isAdmin || (isReadOnlyEmployee && employees.length > 1);
+  const showMobileBottomNav = isAdmin || (isReadOnlyEmployee && canViewEmployees);
   const headerAvatarSrc = getSafeAvatarSrc(resolvedProfile.customPhotoURL, user?.photoURL);
   const activeAccountLabel = user?.email ?? employeeDisplayLabel;
 
@@ -1887,7 +1918,11 @@ export default function App() {
             : ''
         }`}
       >
-        <main className="flex-1 w-full min-w-0 p-3 pb-24 sm:p-6 sm:pb-24 md:pb-6 overflow-y-auto print-full-width">
+        <main
+          className={`flex-1 w-full min-w-0 p-3 sm:p-6 md:pb-6 overflow-y-auto print-full-width ${
+            showMobileBottomNav ? 'pb-24 sm:pb-24' : 'pb-6'
+          }`}
+        >
           <div
             className={`${
               activeView === 'sheets' ? 'max-w-[1460px]' : 'max-w-[1240px]'
@@ -2162,12 +2197,9 @@ export default function App() {
         isAdmin={isAdmin}
         isReadOnlyEmployee={isReadOnlyEmployee}
         canViewEmployees={canViewEmployees}
-        hasSelectedEmployee={Boolean(selectedEmployee)}
         isBusy={isSaving || isDbLoading}
         onSelectView={setActiveView}
         onOpenAdmins={() => setIsAdminModalOpen(true)}
-        onExportCard={() => setIsExportModalOpen(true)}
-        onPrintCard={() => setIsPrintModalOpen(true)}
       />
 
       <OfflineIndicator isSyncing={isSyncingOffline} />

@@ -1312,4 +1312,337 @@ test('/workbookSheets enforces strict admin-only confidentiality and blueprint v
   assert.equal(evaluateWorkbookOp(primaryAuth, 'delete', validCustomSheet.sheetId, adminsDb), 'ALLOW');
 });
 
+const SCAN_SESSION_ID_REGEX = /^scn_[a-f0-9]{40}$/;
+const SCAN_TOKEN_REGEX = /^[a-f0-9]{48}$/;
+const SCAN_TOKEN_HASH_REGEX = /^[a-f0-9]{64}$/;
+const SCAN_TARGETS = new Set(['employee-lookup', 'admin-auth', 'employee-card', 'profile-contact']);
+const SCAN_SECTIONS = new Set(['', 'AGS', 'BSM', 'FIN', 'FM', 'OBM', 'QA']);
+const SCAN_CREDENTIAL_LIMITS: Record<string, number> = {
+  name: 140,
+  cardNumber: 40,
+  email: 160,
+  contactNumber: 40,
+  position: 140,
+  employmentStatus: 40,
+  civilStatus: 40,
+  entranceToDuty: 60,
+  directorateOffice: 120,
+  section: 10,
+  initialVlBalance: 20,
+  initialSlBalance: 20,
+};
+
+function isValidScanSessionIdRule(id: unknown): id is string {
+  return isValidId(id) && id.length === 44 && SCAN_SESSION_ID_REGEX.test(id);
+}
+
+function isValidScanCredentialsRule(creds: unknown): boolean {
+  if (typeof creds !== 'object' || creds === null || Array.isArray(creds)) return false;
+  const map = creds as Record<string, unknown>;
+  const expected = Object.keys(SCAN_CREDENTIAL_LIMITS);
+  const actual = Object.keys(map);
+  if (!expected.every((k) => k in map) || !actual.every((k) => k in SCAN_CREDENTIAL_LIMITS)) {
+    return false;
+  }
+  for (const key of expected) {
+    const val = map[key];
+    if (key === 'section') {
+      if (typeof val !== 'string' || !SCAN_SECTIONS.has(val)) return false;
+    } else if (!isBoundedString(val, 0, SCAN_CREDENTIAL_LIMITS[key])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isValidScanSessionRule(data: Record<string, unknown>, sessionId: string): boolean {
+  const required = ['sessionId', 'tokenHash', 'target', 'status', 'createdAt', 'updatedAt'];
+  const allowed = [...required, 'submittedToken', 'credentials', 'detectedCount'];
+  const keys = Object.keys(data);
+  if (!required.every((k) => k in data) || !keys.every((k) => allowed.includes(k))) return false;
+  if (!isValidScanSessionIdRule(data.sessionId) || data.sessionId !== sessionId) return false;
+  if (typeof data.tokenHash !== 'string' || !SCAN_TOKEN_HASH_REGEX.test(data.tokenHash)) return false;
+  if (typeof data.target !== 'string' || !SCAN_TARGETS.has(data.target)) return false;
+  if (!data.createdAt || !data.updatedAt) return false;
+  if (data.status === 'pending') {
+    return !('submittedToken' in data) && !('credentials' in data) && !('detectedCount' in data);
+  }
+  if (data.status === 'completed') {
+    return (
+      typeof data.submittedToken === 'string' &&
+      SCAN_TOKEN_REGEX.test(data.submittedToken) &&
+      isValidScanCredentialsRule(data.credentials) &&
+      typeof data.detectedCount === 'number' &&
+      Number.isInteger(data.detectedCount) &&
+      data.detectedCount >= 1 &&
+      data.detectedCount <= 12
+    );
+  }
+  return false;
+}
+
+async function sha256LowerHex(input: string): Promise<string> {
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function evaluateScanSessionOp(params: {
+  auth: AuthContext | null;
+  op: 'get' | 'list' | 'create' | 'update' | 'delete';
+  sessionId: string;
+  nowMs?: number;
+  incomingData?: Record<string, unknown>;
+  existingData?: Record<string, unknown> | null;
+}): Promise<'ALLOW' | 'PERMISSION_DENIED'> {
+  const { auth, op, sessionId, nowMs = 1_000_000, incomingData, existingData } = params;
+  const adminsDb: Record<string, { email: string }> = {};
+  if (op === 'list') return 'PERMISSION_DENIED';
+  if (!isValidScanSessionIdRule(sessionId)) return 'PERMISSION_DENIED';
+  if (op === 'get') {
+    if (!existingData) return 'ALLOW';
+    const createdMs = Number(existingData.createdAt ?? 0);
+    return nowMs <= createdMs + 10 * 60 * 1000 || isAdmin(auth, adminsDb)
+      ? 'ALLOW'
+      : 'PERMISSION_DENIED';
+  }
+  if (op === 'delete') {
+    if (!existingData) return 'ALLOW';
+    return existingData.status === 'pending' ||
+      existingData.status === 'completed' ||
+      isAdmin(auth, adminsDb)
+      ? 'ALLOW'
+      : 'PERMISSION_DENIED';
+  }
+  if (!incomingData || !isValidScanSessionRule(incomingData, sessionId)) return 'PERMISSION_DENIED';
+  if (op === 'create') {
+    return incomingData.status === 'pending' &&
+      incomingData.createdAt === nowMs &&
+      incomingData.updatedAt === nowMs
+      ? 'ALLOW'
+      : 'PERMISSION_DENIED';
+  }
+  if (!existingData) return 'PERMISSION_DENIED';
+  if (
+    incomingData.sessionId !== existingData.sessionId ||
+    incomingData.tokenHash !== existingData.tokenHash ||
+    incomingData.target !== existingData.target ||
+    incomingData.createdAt !== existingData.createdAt ||
+    incomingData.updatedAt !== nowMs
+  ) {
+    return 'PERMISSION_DENIED';
+  }
+  if (existingData.status !== 'pending' || incomingData.status !== 'completed') {
+    return 'PERMISSION_DENIED';
+  }
+  const createdMs = Number(existingData.createdAt ?? 0);
+  if (nowMs > createdMs + 5 * 60 * 1000) return 'PERMISSION_DENIED';
+  const expectedHash = await sha256LowerHex(String(incomingData.submittedToken));
+  if (expectedHash !== existingData.tokenHash) return 'PERMISSION_DENIED';
+  return 'ALLOW';
+}
+
+test('/scanSessions enforces capability ID, SHA-256 token proof, TTL, terminal locking, and blocks passwords', async () => {
+  assert.match(RULES_TEXT, /match \/scanSessions\/\{sessionId\}/);
+  assert.match(RULES_TEXT, /function isValidScanSessionId\(sessionId\)/);
+  assert.match(RULES_TEXT, /function isValidScanCredentialsMap\(creds\)/);
+  assert.match(RULES_TEXT, /function isValidScanSession\(data, sessionId\)/);
+  assert.match(RULES_TEXT, /hashing\.sha256\(incoming\(\)\.submittedToken\.toUtf8\(\)\)\.toHexString\(\)\.lower\(\) == existing\(\)\.tokenHash/);
+
+  const primaryAuth: AuthContext = { uid: 'uid-prim', email: PRIMARY_ADMIN, emailVerified: true };
+  const sessionId = 'scn_' + '1'.repeat(40);
+  const token = 'a'.repeat(48);
+  const wrongToken = 'b'.repeat(48);
+  const tokenHash = await sha256LowerHex(token);
+  const createdAt = 1_700_000_000_000;
+
+  const validPending = {
+    sessionId,
+    tokenHash,
+    target: 'employee-lookup',
+    status: 'pending',
+    createdAt,
+    updatedAt: createdAt,
+  };
+  const validCredentials = {
+    name: 'AMOYAN, MARK RAY E.',
+    cardNumber: '',
+    email: '',
+    contactNumber: '',
+    position: '',
+    employmentStatus: '',
+    civilStatus: '',
+    entranceToDuty: '',
+    directorateOffice: '',
+    section: '',
+    initialVlBalance: '',
+    initialSlBalance: '',
+  };
+  const validCompleted = {
+    ...validPending,
+    status: 'completed',
+    submittedToken: token,
+    credentials: validCredentials,
+    detectedCount: 1,
+    updatedAt: createdAt + 30_000,
+  };
+
+  // List strictly denied (even for primary admin)
+  assert.equal(await evaluateScanSessionOp({ auth: primaryAuth, op: 'list', sessionId }), 'PERMISSION_DENIED');
+  assert.equal(await evaluateScanSessionOp({ auth: null, op: 'list', sessionId }), 'PERMISSION_DENIED');
+
+  // Create checks
+  assert.equal(
+    await evaluateScanSessionOp({ auth: null, op: 'create', sessionId, nowMs: createdAt, incomingData: validPending }),
+    'ALLOW',
+  );
+  assert.equal(
+    await evaluateScanSessionOp({ auth: null, op: 'create', sessionId: 'scn_short', nowMs: createdAt, incomingData: { ...validPending, sessionId: 'scn_short' } }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    await evaluateScanSessionOp({ auth: null, op: 'create', sessionId, nowMs: createdAt, incomingData: { ...validPending, createdAt: createdAt - 1000 } }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    await evaluateScanSessionOp({ auth: null, op: 'create', sessionId, nowMs: createdAt + 30_000, incomingData: validCompleted }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    await evaluateScanSessionOp({ auth: null, op: 'create', sessionId, nowMs: createdAt, incomingData: { ...validPending, isAdmin: true } }),
+    'PERMISSION_DENIED',
+  );
+
+  // Get within 10m vs expired
+  assert.equal(
+    await evaluateScanSessionOp({ auth: null, op: 'get', sessionId, nowMs: createdAt + 60_000, existingData: validPending }),
+    'ALLOW',
+  );
+  assert.equal(
+    await evaluateScanSessionOp({ auth: null, op: 'get', sessionId, nowMs: createdAt + 11 * 60_000, existingData: validPending }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    await evaluateScanSessionOp({ auth: null, op: 'get', sessionId, nowMs: createdAt + 11 * 60_000, existingData: null }),
+    'ALLOW',
+  );
+
+  // Update: valid one-time transition
+  assert.equal(
+    await evaluateScanSessionOp({
+      auth: null,
+      op: 'update',
+      sessionId,
+      nowMs: createdAt + 30_000,
+      existingData: validPending,
+      incomingData: validCompleted,
+    }),
+    'ALLOW',
+  );
+  // Wrong token denied
+  assert.equal(
+    await evaluateScanSessionOp({
+      auth: null,
+      op: 'update',
+      sessionId,
+      nowMs: createdAt + 30_000,
+      existingData: validPending,
+      incomingData: { ...validCompleted, submittedToken: wrongToken },
+    }),
+    'PERMISSION_DENIED',
+  );
+  // Expired (> 5m) denied
+  assert.equal(
+    await evaluateScanSessionOp({
+      auth: null,
+      op: 'update',
+      sessionId,
+      nowMs: createdAt + 5 * 60_000 + 1,
+      existingData: validPending,
+      incomingData: { ...validCompleted, updatedAt: createdAt + 5 * 60_000 + 1 },
+    }),
+    'PERMISSION_DENIED',
+  );
+  // Replay / re-update after terminal completed denied
+  assert.equal(
+    await evaluateScanSessionOp({
+      auth: null,
+      op: 'update',
+      sessionId,
+      nowMs: createdAt + 40_000,
+      existingData: validCompleted,
+      incomingData: { ...validCompleted, updatedAt: createdAt + 40_000 },
+    }),
+    'PERMISSION_DENIED',
+  );
+  // Password key injection denied
+  assert.equal(
+    await evaluateScanSessionOp({
+      auth: null,
+      op: 'update',
+      sessionId,
+      nowMs: createdAt + 30_000,
+      existingData: validPending,
+      incomingData: {
+        ...validCompleted,
+        credentials: { ...validCredentials, password: 'secret' },
+      },
+    }),
+    'PERMISSION_DENIED',
+  );
+  // Immutable target / tokenHash mutation denied
+  assert.equal(
+    await evaluateScanSessionOp({
+      auth: null,
+      op: 'update',
+      sessionId,
+      nowMs: createdAt + 30_000,
+      existingData: validPending,
+      incomingData: { ...validCompleted, target: 'admin-auth' },
+    }),
+    'PERMISSION_DENIED',
+  );
+  // Oversized name or invalid section denied
+  assert.equal(
+    await evaluateScanSessionOp({
+      auth: null,
+      op: 'update',
+      sessionId,
+      nowMs: createdAt + 30_000,
+      existingData: validPending,
+      incomingData: {
+        ...validCompleted,
+        credentials: { ...validCredentials, name: 'X'.repeat(141) },
+      },
+    }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    await evaluateScanSessionOp({
+      auth: null,
+      op: 'update',
+      sessionId,
+      nowMs: createdAt + 30_000,
+      existingData: validPending,
+      incomingData: {
+        ...validCompleted,
+        credentials: { ...validCredentials, section: 'HACK' },
+      },
+    }),
+    'PERMISSION_DENIED',
+  );
+
+  // Delete cleanup allowed for valid session ID
+  assert.equal(
+    await evaluateScanSessionOp({ auth: null, op: 'delete', sessionId, existingData: validCompleted }),
+    'ALLOW',
+  );
+  assert.equal(
+    await evaluateScanSessionOp({ auth: null, op: 'delete', sessionId: '../bad', existingData: validCompleted }),
+    'PERMISSION_DENIED',
+  );
+});
+
+
 

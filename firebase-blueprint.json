@@ -521,6 +521,146 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "ScanSessionCredentials": {
+      "title": "ScanSessionCredentials",
+      "description": "Bounded extracted text fields relayed from a smartphone scan back to the paired PC. Excludes passwords and photos.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 140,
+          "description": "Extracted employee or account holder name."
+        },
+        "cardNumber": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Extracted leave card reference number."
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Extracted email address."
+        },
+        "contactNumber": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Extracted contact phone number."
+        },
+        "position": {
+          "type": "string",
+          "maxLength": 140,
+          "description": "Extracted job position or title."
+        },
+        "employmentStatus": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Extracted employment status."
+        },
+        "civilStatus": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Extracted civil status."
+        },
+        "entranceToDuty": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Extracted entrance to duty date text."
+        },
+        "directorateOffice": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Extracted directorate or branch office text."
+        },
+        "section": {
+          "type": "string",
+          "enum": ["", "AGS", "BSM", "FIN", "FM", "OBM", "QA"],
+          "maxLength": 10,
+          "description": "Extracted optional branch section code."
+        },
+        "initialVlBalance": {
+          "type": "string",
+          "maxLength": 20,
+          "description": "Extracted opening Vacation Leave balance string."
+        },
+        "initialSlBalance": {
+          "type": "string",
+          "maxLength": 20,
+          "description": "Extracted opening Sick Leave balance string."
+        }
+      },
+      "required": [
+        "name",
+        "cardNumber",
+        "email",
+        "contactNumber",
+        "position",
+        "employmentStatus",
+        "civilStatus",
+        "entranceToDuty",
+        "directorateOffice",
+        "section",
+        "initialVlBalance",
+        "initialSlBalance"
+      ]
+    },
+    "ScanSession": {
+      "title": "ScanSession",
+      "description": "Short-lived, single-use capability-token session pairing a PC scanner modal with a smartphone camera.",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 44,
+          "maxLength": 44,
+          "pattern": "^scn_[a-f0-9]{40}$",
+          "description": "160-bit CSPRNG session document ID matching the Firestore path."
+        },
+        "tokenHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$",
+          "description": "Lowercase SHA-256 hex digest of the 192-bit URL-fragment pairing token."
+        },
+        "target": {
+          "type": "string",
+          "enum": ["employee-lookup", "admin-auth", "employee-card", "profile-contact"],
+          "description": "Scanner target mode controlling which extracted fields are collected."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "completed"],
+          "description": "Lifecycle state; transitions once from pending to terminal completed."
+        },
+        "submittedToken": {
+          "type": "string",
+          "minLength": 48,
+          "maxLength": 48,
+          "pattern": "^[a-f0-9]{48}$",
+          "description": "One-time pairing token supplied by the phone when transitioning to completed; verified against tokenHash."
+        },
+        "credentials": {
+          "type": "object",
+          "$ref": "#/entities/ScanSessionCredentials",
+          "description": "Native map of 12 bounded non-password extracted text fields submitted on completion."
+        },
+        "detectedCount": {
+          "type": "integer",
+          "description": "Count (1-12) of non-empty extracted credential fields submitted."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the QR pairing session was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation or completion."
+        }
+      },
+      "required": ["sessionId", "tokenHash", "target", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -551,6 +691,10 @@
     "/workbookSheets/{sheetId}": {
       "schema": { "$ref": "#/entities/WorkbookSheet" },
       "description": "Confidential admin-only NFA spreadsheet report sheets (attendance, leave balances, salary-linked statement of credits, perfect attendance, tentative leave schedule, and admin-created custom sheets)."
+    },
+    "/scanSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/ScanSession" },
+      "description": "Ephemeral 5-minute single-use QR relay sessions pairing a PC scanner modal with a smartphone. Listing is disabled; passwords and images are never stored."
     }
   }
 }
