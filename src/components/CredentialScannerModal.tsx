@@ -2,19 +2,15 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent, type DragEv
 import {
   AlertCircle,
   Camera,
-  Check,
-  Copy,
   CreditCard,
   Loader2,
   QrCode,
   RefreshCw,
   RotateCcw,
   ScanLine,
-  Smartphone,
   Upload,
   X,
 } from 'lucide-react';
-import type { Unsubscribe } from 'firebase/firestore';
 import type { ScanTargetMode, ScannedCredentialFields } from '../utils/credentialScanner';
 import { computeViewfinderCropRect, type VideoCropRect } from '../utils/cameraCrop';
 import {
@@ -24,28 +20,13 @@ import {
   scanCredentialsFromImage,
   type PreparedScanImage,
 } from '../utils/clientCredentialScanner';
-import { generateBrandedQrDataUrl } from '../utils/qrCodeGenerator';
 import { decodeQrFromCanvasSource, decodeQrFromImageDataUrl } from '../utils/qrCodeScanner';
 import {
   dispatchOpenEmployeeQr,
   looksLikeEmployeeQrText,
   parseEmployeeQrPayload,
 } from '../utils/employeeQrCode';
-import {
-  SCAN_SESSION_TTL_MS,
-  dispatchOpenRemoteScan,
-  formatCountdown,
-  isPrivatePreviewHost,
-  looksLikePairingQrText,
-  parsePairingQrPayload,
-  type ParsedRemoteScanLink,
-} from '../utils/remoteScanSession';
-import {
-  createRemoteScanSession,
-  deleteRemoteScanSession,
-  subscribeToRemoteScanSession,
-  type CreatedRemoteScanSession,
-} from '../utils/remoteScanStorage';
+import { looksLikePairingQrText } from '../utils/remoteScanSession';
 
 interface CredentialScannerModalProps {
   isOpen: boolean;
@@ -58,12 +39,12 @@ interface CredentialScannerModalProps {
   onDetected: (credentials: ScannedCredentialFields, detectedCount: number) => void | Promise<void>;
 }
 
-type CaptureView = 'choose' | 'camera' | 'preview' | 'phone';
+type CaptureView = 'choose' | 'camera' | 'preview';
 type CameraMode = 'card' | 'qr';
 type ScanSourceMode = CameraMode | 'upload';
 
 const UNRECOGNIZED_QR_MESSAGE =
-  "That QR code isn't linked to this app. Scan an Employee QR code to open a leave card, or scan the QR code under 'Scan with Phone' to pair with a computer.";
+  "That QR code isn't a valid Employee QR code for this app. Please scan an employee's leave card QR code.";
 
 export function CredentialScannerModal({
   isOpen,
@@ -84,16 +65,7 @@ export function CredentialScannerModal({
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [scanStatus, setScanStatus] = useState<string>('Reading credentials from photo...');
   const [error, setError] = useState<string | null>(null);
-  const [isCreatingSession, setIsCreatingSession] = useState(false);
-  const [remoteSession, setRemoteSession] = useState<CreatedRemoteScanSession | null>(null);
-  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
-  const [remainingMs, setRemainingMs] = useState(SCAN_SESSION_TTL_MS);
-  const [isSessionExpired, setIsSessionExpired] = useState(false);
-  const [isReceivingRemote, setIsReceivingRemote] = useState(false);
-  const [hasCopiedLink, setHasCopiedLink] = useState(false);
   const usingStaticOnDeviceMode = isStaticHostWithoutApi();
-  const isPrivateHost =
-    typeof window !== 'undefined' && isPrivatePreviewHost(window.location.hostname);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const videoContainerRef = useRef<HTMLDivElement | null>(null);
@@ -105,14 +77,10 @@ export function CredentialScannerModal({
   const lastSourceModeRef = useRef<ScanSourceMode>('upload');
   const scanRequestIdRef = useRef(0);
   const isOpenRef = useRef(isOpen);
-  const activeSessionIdRef = useRef<string | null>(null);
-  const unsubscribeSessionRef = useRef<Unsubscribe | null>(null);
-  const hasDeliveredRemoteRef = useRef(false);
   const hasDispatchedQrRef = useRef(false);
   const hasAutoStartedRef = useRef(false);
   const facingModeRef = useRef(facingMode);
   facingModeRef.current = facingMode;
-  const copyTimerRef = useRef<number | null>(null);
 
   const stopCameraStream = useCallback(() => {
     if (streamRef.current) {
@@ -126,36 +94,21 @@ export function CredentialScannerModal({
     }
   }, []);
 
-  const cleanupRemoteSession = useCallback((deleteRemoteDoc = true) => {
-    if (unsubscribeSessionRef.current) {
-      unsubscribeSessionRef.current();
-      unsubscribeSessionRef.current = null;
-    }
-    const pendingSessionId = activeSessionIdRef.current;
-    activeSessionIdRef.current = null;
-    if (deleteRemoteDoc && pendingSessionId) {
-      void deleteRemoteScanSession(pendingSessionId);
-    }
-  }, []);
-
   const handleCloseModal = useCallback(() => {
     scanRequestIdRef.current += 1;
     stopCameraStream();
-    cleanupRemoteSession(true);
     onClose();
-  }, [cleanupRemoteSession, onClose, stopCameraStream]);
+  }, [onClose, stopCameraStream]);
 
   useEffect(() => {
     isOpenRef.current = isOpen;
     if (!isOpen) {
       stopCameraStream();
-      cleanupRemoteSession(true);
       return;
     }
     scanRequestIdRef.current += 1;
     lastPreparedRef.current = null;
     lastSourceModeRef.current = 'upload';
-    hasDeliveredRemoteRef.current = false;
     hasDispatchedQrRef.current = false;
     hasAutoStartedRef.current = false;
     setView('choose');
@@ -166,166 +119,23 @@ export function CredentialScannerModal({
     setPreviewUrl(null);
     setScanStatus('Reading credentials from photo...');
     setError(null);
-    setIsCreatingSession(false);
-    setRemoteSession(null);
-    setQrDataUrl(null);
-    setRemainingMs(SCAN_SESSION_TTL_MS);
-    setIsSessionExpired(false);
-    setIsReceivingRemote(false);
-    setHasCopiedLink(false);
 
     return () => {
       isOpenRef.current = false;
       stopCameraStream();
-      cleanupRemoteSession(true);
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
     };
-  }, [cleanupRemoteSession, initialCameraMode, isOpen, stopCameraStream]);
+  }, [initialCameraMode, isOpen, stopCameraStream]);
 
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !isScanning && !isReceivingRemote) {
+      if (e.key === 'Escape' && !isScanning) {
         handleCloseModal();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleCloseModal, isOpen, isReceivingRemote, isScanning]);
-
-  useEffect(() => {
-    if (!isOpen || view !== 'phone' || !remoteSession || isSessionExpired || isReceivingRemote) {
-      return;
-    }
-    const tick = () => {
-      const next = Math.max(0, remoteSession.expiresAtMs - Date.now());
-      setRemainingMs(next);
-      if (next <= 0) {
-        setIsSessionExpired(true);
-        cleanupRemoteSession(true);
-      }
-    };
-    tick();
-    const timer = window.setInterval(tick, 1000);
-    return () => window.clearInterval(timer);
-  }, [cleanupRemoteSession, isOpen, isReceivingRemote, isSessionExpired, remoteSession, view]);
-
-  const startPhoneSession = useCallback(async () => {
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      setError('You appear to be offline. Connect to the internet to scan with your phone.');
-      return;
-    }
-    const requestId = ++scanRequestIdRef.current;
-    stopCameraStream();
-    cleanupRemoteSession(true);
-    hasDeliveredRemoteRef.current = false;
-    setError(null);
-    setView('phone');
-    setIsCreatingSession(true);
-    setIsSessionExpired(false);
-    setIsReceivingRemote(false);
-    setHasCopiedLink(false);
-    setRemoteSession(null);
-    setQrDataUrl(null);
-    setRemainingMs(SCAN_SESSION_TTL_MS);
-
-    try {
-      const session = await createRemoteScanSession(target);
-      if (!isOpenRef.current || scanRequestIdRef.current !== requestId) {
-        void deleteRemoteScanSession(session.sessionId);
-        return;
-      }
-
-      const dataUrl = await generateBrandedQrDataUrl(session.url);
-      if (!isOpenRef.current || scanRequestIdRef.current !== requestId) {
-        void deleteRemoteScanSession(session.sessionId);
-        return;
-      }
-
-      activeSessionIdRef.current = session.sessionId;
-      setRemoteSession(session);
-      setQrDataUrl(dataUrl);
-      setRemainingMs(SCAN_SESSION_TTL_MS);
-      setIsCreatingSession(false);
-
-      unsubscribeSessionRef.current = subscribeToRemoteScanSession({
-        sessionId: session.sessionId,
-        target,
-        onCompleted: (payload) => {
-          if (
-            !isOpenRef.current ||
-            scanRequestIdRef.current !== requestId ||
-            hasDeliveredRemoteRef.current
-          ) {
-            return;
-          }
-          hasDeliveredRemoteRef.current = true;
-          setIsReceivingRemote(true);
-          cleanupRemoteSession(true);
-          void Promise.resolve(onDetected(payload.credentials, payload.detectedCount))
-            .then(() => {
-              if (isOpenRef.current) {
-                onClose();
-              }
-            })
-            .catch((err) => {
-              if (!isOpenRef.current) return;
-              hasDeliveredRemoteRef.current = false;
-              setIsReceivingRemote(false);
-              setError(
-                err instanceof Error
-                  ? err.message
-                  : 'Received details from your phone, but could not apply them.',
-              );
-            });
-        },
-        onError: (message) => {
-          if (!isOpenRef.current || scanRequestIdRef.current !== requestId) return;
-          setIsSessionExpired(true);
-          setError(message);
-          cleanupRemoteSession(false);
-        },
-      });
-    } catch (err) {
-      if (!isOpenRef.current || scanRequestIdRef.current !== requestId) return;
-      setIsCreatingSession(false);
-      setError(
-        err instanceof Error && !err.message.startsWith('{')
-          ? err.message
-          : 'Could not create a phone pairing QR code right now. Please try again.',
-      );
-    }
-  }, [cleanupRemoteSession, onClose, onDetected, stopCameraStream, target]);
-
-  const handleCopyRemoteLink = async () => {
-    if (!remoteSession?.url) return;
-    try {
-      await navigator.clipboard.writeText(remoteSession.url);
-      setHasCopiedLink(true);
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-      copyTimerRef.current = window.setTimeout(() => {
-        setHasCopiedLink(false);
-        copyTimerRef.current = null;
-      }, 2000);
-    } catch {
-      setError('Could not copy automatically. Select the link above and copy it manually.');
-    }
-  };
-
-  const openDetectedPairingLink = useCallback(
-    (link: ParsedRemoteScanLink) => {
-      if (hasDispatchedQrRef.current) return;
-      hasDispatchedQrRef.current = true;
-      handleCloseModal();
-      dispatchOpenRemoteScan(link);
-    },
-    [handleCloseModal],
-  );
+  }, [handleCloseModal, isOpen, isScanning]);
 
   const openDetectedEmployeeQr = useCallback(
     (employeeId: string) => {
@@ -462,11 +272,6 @@ export function CredentialScannerModal({
               openDetectedEmployeeQr(employeeId);
               return;
             }
-            const pairingLink = parsePairingQrPayload(detected.data, window.location.origin);
-            if (pairingLink) {
-              openDetectedPairingLink(pairingLink);
-              return;
-            }
           }
         } catch {
           // Ignore transient frame decoding errors while focusing
@@ -491,7 +296,6 @@ export function CredentialScannerModal({
     isScanning,
     isStartingCamera,
     openDetectedEmployeeQr,
-    openDetectedPairingLink,
     view,
   ]);
 
@@ -527,12 +331,6 @@ export function CredentialScannerModal({
           if (employeeId) {
             setIsScanning(false);
             openDetectedEmployeeQr(employeeId);
-            return;
-          }
-          const pairingLink = parsePairingQrPayload(detectedQr.data, currentOrigin);
-          if (pairingLink) {
-            setIsScanning(false);
-            openDetectedPairingLink(pairingLink);
             return;
           }
           if (
@@ -600,7 +398,6 @@ export function CredentialScannerModal({
       onClose,
       onDetected,
       openDetectedEmployeeQr,
-      openDetectedPairingLink,
       stopCameraStream,
       target,
       usingStaticOnDeviceMode,
@@ -660,7 +457,7 @@ export function CredentialScannerModal({
       aria-modal="true"
       aria-labelledby="credential-scanner-title"
       onClick={(e) => {
-        if (e.target === e.currentTarget && !isScanning && !isReceivingRemote) {
+        if (e.target === e.currentTarget && !isScanning) {
           handleCloseModal();
         }
       }}
@@ -680,7 +477,7 @@ export function CredentialScannerModal({
           <button
             type="button"
             onClick={handleCloseModal}
-            disabled={isScanning || isReceivingRemote}
+            disabled={isScanning}
             aria-label="Close credential scanner"
             className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 rounded-md transition-colors cursor-pointer disabled:opacity-50"
           >
@@ -775,31 +572,20 @@ export function CredentialScannerModal({
                 </div>
 
                 <div className="mt-4 pt-3.5 border-t border-slate-200/90">
-                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => void startPhoneSession()}
-                      disabled={isScanning}
-                      data-testid="credential-phone-scan-button"
-                      className="min-h-[40px] inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-[#1E3A5F] bg-[#1E3A5F]/[0.07] border border-[#1E3A5F]/20 rounded-lg hover:bg-[#1E3A5F]/[0.13] hover:border-[#1E3A5F]/35 disabled:opacity-60 transition-colors cursor-pointer"
-                    >
-                      <Smartphone className="w-4 h-4" aria-hidden="true" />
-                      <span>Scan with Phone</span>
-                    </button>
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center">
                     <button
                       type="button"
                       onClick={() => void startCamera(facingMode, 'qr')}
                       disabled={isScanning}
                       data-testid="credential-scan-qr-button"
-                      className="min-h-[40px] inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 hover:border-slate-400 disabled:opacity-60 transition-colors cursor-pointer"
+                      className="min-h-[40px] inline-flex items-center justify-center gap-2 px-5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 hover:border-slate-400 disabled:opacity-60 transition-colors cursor-pointer"
                     >
                       <QrCode className="w-4 h-4 text-[#1E3A5F]" aria-hidden="true" />
                       <span>Scan QR Code</span>
                     </button>
                   </div>
                   <p className="text-[11px] text-slate-500 mt-1.5 max-w-sm mx-auto leading-relaxed">
-                    Use <span className="font-medium text-slate-700">Scan QR Code</span> to open an
-                    Employee QR directly, or <span className="font-medium text-slate-700">Scan with Phone</span> to use your phone as a camera for this computer.
+                    Use <span className="font-medium text-slate-700">Scan QR Code</span> to open an Employee QR code directly.
                   </p>
                 </div>
 
@@ -821,172 +607,7 @@ export function CredentialScannerModal({
             </div>
           )}
 
-          {view === 'phone' && (
-            <div data-testid="credential-phone-scan-view" className="space-y-4">
-              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-5 text-center space-y-3.5">
-                {isCreatingSession ? (
-                  <div className="py-12 flex flex-col items-center justify-center gap-2">
-                    <Loader2 className="w-6 h-6 animate-spin text-[#1E3A5F]" aria-hidden="true" />
-                    <p className="text-xs font-semibold text-slate-700">Generating QR code...</p>
-                  </div>
-                ) : isReceivingRemote ? (
-                  <div className="py-12 flex flex-col items-center justify-center gap-2">
-                    <Loader2 className="w-6 h-6 animate-spin text-emerald-700" aria-hidden="true" />
-                    <p className="text-xs font-semibold text-emerald-800">
-                      Received from your phone. Filling in details...
-                    </p>
-                  </div>
-                ) : qrDataUrl && remoteSession ? (
-                  <>
-                    <div className="space-y-0.5">
-                      <p className="text-xs font-bold uppercase tracking-wider text-[#1E3A5F]">
-                        Phone Camera Pairing
-                      </p>
-                      <p className="text-[11px] text-slate-600 max-w-sm mx-auto">
-                        Pairs your phone as a camera for this computer (not a personal employee leave card QR).
-                      </p>
-                    </div>
-                    <div className="relative inline-flex items-center justify-center p-2.5 bg-white border border-slate-200 rounded-xl shadow-xs">
-                      <img
-                        src={qrDataUrl}
-                        alt="NFA QR code to pair your phone camera with this computer"
-                        width={224}
-                        height={224}
-                        data-testid="remote-scan-qr-image"
-                        className={`block w-[224px] h-[224px] ${
-                          isSessionExpired ? 'opacity-20 blur-[2px]' : ''
-                        }`}
-                      />
-                      {isSessionExpired && (
-                        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-3">
-                          <span className="text-xs font-semibold text-slate-900 bg-white/95 px-2.5 py-1 rounded border border-slate-200">
-                            QR Code Expired
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => void startPhoneSession()}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#1E3A5F] rounded-md hover:bg-[#294973] cursor-pointer"
-                          >
-                            <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>New QR Code</span>
-                          </button>
-                        </div>
-                      )}
-                    </div>
 
-                    <div className="space-y-1">
-                      <p
-                        data-testid="remote-scan-countdown"
-                        className={`text-xs font-semibold ${
-                          isSessionExpired ? 'text-amber-700' : 'text-[#1E3A5F]'
-                        }`}
-                      >
-                        {isSessionExpired
-                          ? 'This QR code has expired. Generate a new one below.'
-                          : `Waiting for your phone · Expires in ${formatCountdown(remainingMs)}`}
-                      </p>
-                      <p className="text-xs text-slate-600 max-w-sm mx-auto leading-relaxed">
-                        1. Scan with your phone&apos;s camera (or tap{' '}
-                        <span className="font-semibold text-slate-800">Scan QR Code</span> in the
-                        app) · 2. Take or upload a photo of the ID or leave card · 3. Tap{' '}
-                        <span className="font-semibold text-slate-800">Send to Computer</span>.
-                      </p>
-                    </div>
-
-                    {!isSessionExpired && (
-                      <div className="flex items-center gap-2 max-w-sm mx-auto pt-1">
-                        <input
-                          type="text"
-                          readOnly
-                          value={remoteSession.url}
-                          onFocus={(e) => e.currentTarget.select()}
-                          aria-label="Phone scan link"
-                          data-testid="remote-scan-url-input"
-                          className="flex-1 min-w-0 h-9 px-2.5 text-[11px] font-mono text-slate-600 bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#1E3A5F]"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => void handleCopyRemoteLink()}
-                          data-testid="remote-scan-copy-link"
-                          className="h-9 inline-flex items-center gap-1.5 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 shrink-0 cursor-pointer"
-                        >
-                          {hasCopiedLink ? (
-                            <>
-                              <Check className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
-                              <span className="text-emerald-700">Copied</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                              <span>Copy Link</span>
-                            </>
-                          )}
-                        </button>
-                      </div>
-                    )}
-
-                    <div className="space-y-1 text-[11px] text-slate-500 pt-1">
-                      {target === 'admin-auth' && (
-                        <p className="text-slate-600 font-medium">
-                          For security, passwords are not sent from your phone—email and name only.
-                        </p>
-                      )}
-                      {isPrivateHost && (
-                        <p className="text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1.5">
-                          A separate phone needs your public published or GitHub Pages link (or copy
-                          the link above into another tab on this device to test).
-                        </p>
-                      )}
-                      <p>Single-use · No phone sign-in needed · Photos are not saved.</p>
-                    </div>
-                  </>
-                ) : (
-                  <div className="py-8 space-y-2">
-                    <p className="text-xs text-slate-600">
-                      Unable to display a QR code right now.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => void startPhoneSession()}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#1E3A5F] rounded-md hover:bg-[#294973] cursor-pointer"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Try Again</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              <div className="flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  disabled={isReceivingRemote}
-                  onClick={() => {
-                    scanRequestIdRef.current += 1;
-                    cleanupRemoteSession(true);
-                    setRemoteSession(null);
-                    setQrDataUrl(null);
-                    setError(null);
-                    setView('choose');
-                  }}
-                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 disabled:opacity-50 transition-colors cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Back</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={isCreatingSession || isReceivingRemote}
-                  onClick={() => void startPhoneSession()}
-                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 disabled:opacity-50 transition-colors cursor-pointer"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>New QR Code</span>
-                </button>
-              </div>
-            </div>
-          )}
 
           {view === 'camera' && (
             <div className="space-y-3">
