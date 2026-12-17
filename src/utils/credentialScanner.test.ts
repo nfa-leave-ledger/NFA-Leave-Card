@@ -134,8 +134,23 @@ test('resolveScanEndpointUrl validates schemes and isStaticHostWithoutApi detect
   );
   assert.equal(resolveScanEndpointUrl('http://insecure.example.com'), '/api/scan-credentials');
   assert.equal(resolveScanEndpointUrl('javascript:alert(1)'), '/api/scan-credentials');
+  assert.equal(
+    resolveScanEndpointUrl('https://nfa-leave-ledger.github.io/NFA-Leave-Card/'),
+    '/api/scan-credentials',
+  );
+  assert.equal(
+    resolveScanEndpointUrl('https://nfa-app.run.app/api/scan-credentials/'),
+    'https://nfa-app.run.app/api/scan-credentials',
+  );
 
   assert.equal(isStaticHostWithoutApi('nfa-leave-ledger.github.io', ''), true);
+  assert.equal(
+    isStaticHostWithoutApi(
+      'nfa-leave-ledger.github.io',
+      'https://nfa-leave-ledger.github.io/NFA-Leave-Card/',
+    ),
+    true,
+  );
   assert.equal(
     isStaticHostWithoutApi('nfa-leave-ledger.github.io', 'https://nfa-app.run.app'),
     false,

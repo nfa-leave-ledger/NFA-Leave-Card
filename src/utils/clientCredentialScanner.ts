@@ -184,7 +184,10 @@ function sanitizeApiBaseUrl(raw: string): string {
       parsed.protocol === 'http:' &&
       (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
     if (!isHttps && !isLocalHttp) return '';
-    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    if (/\.github\.io$/i.test(parsed.hostname)) return '';
+    const cleanPath = parsed.pathname
+      .replace(/\/api\/scan-credentials\/?$/i, '')
+      .replace(/\/+$/, '');
     return `${parsed.origin}${cleanPath === '/' ? '' : cleanPath}`;
   } catch {
     return '';
@@ -286,8 +289,11 @@ export async function scanCredentialsFromImage(params: {
       throw new Error('Scanning timed out. Please try again with a closer, well-lit photo.');
     }
     if (hasExplicitApiBase) {
+      const isPreviewHost = /^https?:\/\/ais-(?:dev|pre)-/i.test(endpoint);
       throw new Error(
-        'Could not reach the configured live scan server. Make sure VITE_API_BASE_URL points to your public published app link and try again.',
+        isPreviewHost
+          ? 'VITE_API_BASE_URL points to a temporary preview link (ais-dev/ais-pre), which cannot be called from GitHub Pages. Replace it with your public published .run.app link, or remove it to use the built-in browser scanner.'
+          : 'Could not reach the configured live scan server. Make sure VITE_API_BASE_URL points to your public published app link (not GitHub Pages) and try again.',
       );
     }
     throw new Error(
@@ -315,7 +321,7 @@ export async function scanCredentialsFromImage(params: {
     }
     if ((response.status === 404 || response.status === 405) && !isJson) {
       throw new Error(
-        'The configured scan server returned no scan endpoint. Check VITE_API_BASE_URL or open the live published app link.',
+        'The configured scan server returned no scan endpoint. Make sure VITE_API_BASE_URL is your public published server link (not your GitHub Pages link), or remove it to use the built-in browser scanner.',
       );
     }
     if ((response.status === 401 || response.status === 403) && !isJson) {
