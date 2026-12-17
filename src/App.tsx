@@ -22,6 +22,7 @@ import {
   Eye,
   FileSpreadsheet,
   LogOut,
+  ScanLine,
   Settings,
   ShieldCheck,
   UserPlus,
@@ -34,6 +35,10 @@ import { AdminSettingsModal } from './components/AdminSettingsModal';
 import { EmailVerificationGate } from './components/EmailVerificationGate';
 import { EmployeeQrModal } from './components/EmployeeQrModal';
 import { ExportLeaveCardModal } from './components/ExportLeaveCardModal';
+import {
+  FullLeaveCardScannerModal,
+  type FullLeaveCardImportPayload,
+} from './components/FullLeaveCardScannerModal';
 import { GoogleSignInGate } from './components/GoogleSignInGate';
 import { LeaveCardHeader } from './components/LeaveCardHeader';
 import { LeaveEntryForm } from './components/LeaveEntryForm';
@@ -81,6 +86,7 @@ import {
   deleteEntryInFirestore,
   fetchLinkedUserProfileByEmail,
   fetchProfilesForEmails,
+  importScannedLeaveCardInFirestore,
   linkVerifiedEmployeeEmailInFirestore,
   loadSessionAccessAndEmployees,
   removeAdminInFirestore,
@@ -293,6 +299,10 @@ function NfaLeaveCardApp({
     employee: Employee | null;
     singleOnly: boolean;
   }>({ open: false, employee: null, singleOnly: false });
+  const [fullCardScannerState, setFullCardScannerState] = useState<{
+    open: boolean;
+    targetEmployee: Employee | null;
+  }>({ open: false, targetEmployee: null });
   const [isOpeningEmployeeQr, setIsOpeningEmployeeQr] = useState(false);
   const [isSignOutModalOpen, setIsSignOutModalOpen] = useState(false);
   const [isSigningOut, setIsSigningOut] = useState(false);
@@ -436,6 +446,7 @@ function NfaLeaveCardApp({
         setIsSignOutModalOpen(false);
         setIsSigningOut(false);
         setIsAdminSettingsModalOpen(false);
+        setFullCardScannerState({ open: false, targetEmployee: null });
         hasAutoRoutedDashboardRef.current = false;
         setActiveView('card');
       }
@@ -888,6 +899,7 @@ function NfaLeaveCardApp({
       setIsAdminModalOpen(false);
       setIsProfileModalOpen(false);
       setIsAdminSettingsModalOpen(false);
+      setFullCardScannerState({ open: false, targetEmployee: null });
       setVerificationError(null);
       setVerificationStatus(null);
       setProfileNotice(null);
@@ -1267,6 +1279,67 @@ function NfaLeaveCardApp({
     if (!isAdmin || !selectedEmployee) return;
     setEditingEmployee(selectedEmployee);
     setIsEmployeeModalOpen(true);
+  };
+
+  const handleOpenFullCardScanner = (targetEmployee: Employee | null = null) => {
+    if (!isAdmin || !user) return;
+    setFullCardScannerState({ open: true, targetEmployee });
+  };
+
+  const handleImportScannedLeaveCard = async (payload: FullLeaveCardImportPayload) => {
+    if (!user || !isAdmin) {
+      throw new Error('Administrator access is required to import a scanned leave card.');
+    }
+    const existingEmployee =
+      payload.mode === 'create'
+        ? null
+        : (employees.find((emp) => emp.id === payload.targetEmployeeId) ?? null);
+
+    setIsSaving(true);
+    setDbError(null);
+    try {
+      const result = await importScannedLeaveCardInFirestore({
+        adminUid: user.uid,
+        mode: payload.mode,
+        existingEmployee,
+        headerData: payload.headerData,
+        updateExistingHeader: payload.updateExistingHeader,
+        openingVlBalance: payload.openingVlBalance,
+        openingSlBalance: payload.openingSlBalance,
+        entries: payload.entries,
+      });
+
+      setEmployees((prev) => {
+        const filtered = prev.filter((emp) => emp.id !== result.employee.id);
+        return sortEmployeesAlphabetically([...filtered, result.employee]);
+      });
+      setSelectedEmployeeId(result.employee.id);
+      setActiveView('card');
+
+      const rowWord = result.importedCount === 1 ? 'row' : 'rows';
+      if (payload.mode === 'create') {
+        setProfileNotice(
+          `Created ${result.employee.name}'s leave card and imported ${result.importedCount} ${rowWord}.`,
+        );
+      } else if (payload.mode === 'append') {
+        setProfileNotice(
+          `Appended ${result.importedCount} ${rowWord} to ${result.employee.name}'s leave card.`,
+        );
+      } else {
+        setProfileNotice(
+          `Replaced ${result.employee.name}'s leave card with ${result.importedCount} ${rowWord}${
+            result.deletedCount > 0 ? ` (${result.deletedCount} previous removed)` : ''
+          }.`,
+        );
+      }
+      setFullCardScannerState({ open: false, targetEmployee: null });
+    } catch (error) {
+      throw new Error(
+        parseReadableError(error, 'Could not save the scanned leave card. Please try again.'),
+      );
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const handleSaveEmployee = async (data: {
@@ -2204,6 +2277,7 @@ function NfaLeaveCardApp({
                   setQrModalState({ open: true, employee: emp ?? null, singleOnly: false })
                 }
                 onAddEmployee={handleOpenCreateEmployee}
+                onScanFullLeaveCard={() => handleOpenFullCardScanner(null)}
                 onOpenAdminAccess={() => setIsAdminModalOpen(true)}
                 onOpenAdminSettings={() => setIsAdminSettingsModalOpen(true)}
               />
@@ -2241,6 +2315,9 @@ function NfaLeaveCardApp({
                   linkedProfile={selectedEmployeeLinkedProfile}
                   readOnly={!isAdmin}
                   onEditEmployee={handleOpenEditEmployee}
+                  onScanFullLeaveCard={
+                    isAdmin ? () => handleOpenFullCardScanner(selectedEmployee) : undefined
+                  }
                   onEditProfile={!isAdmin ? () => setIsProfileModalOpen(true) : undefined}
                   onExportCard={() => setIsExportModalOpen(true)}
                   onPrintCard={() => setIsPrintModalOpen(true)}
@@ -2295,6 +2372,15 @@ function NfaLeaveCardApp({
                     </button>
                     <button
                       type="button"
+                      onClick={() => handleOpenFullCardScanner(null)}
+                      disabled={isSaving}
+                      className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-[#1E3A5F] bg-white border border-slate-300 rounded-md hover:bg-slate-100 hover:border-slate-400 disabled:opacity-60 transition-colors cursor-pointer"
+                    >
+                      <ScanLine className="w-4 h-4" aria-hidden="true" />
+                      <span>Scan Leave Card</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => void handleRestoreSampleCards()}
                       disabled={isSaving}
                       className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 hover:text-slate-900 hover:border-slate-400 disabled:opacity-60 transition-colors cursor-pointer"
@@ -2327,6 +2413,7 @@ function NfaLeaveCardApp({
             editingEmployee={editingEmployee}
             nextCardNumber={nextCardNumber}
             onClose={() => setIsEmployeeModalOpen(false)}
+            onOpenFullCardScanner={() => handleOpenFullCardScanner(editingEmployee)}
             onSave={(data) => void handleSaveEmployee(data)}
           />
 
@@ -2350,6 +2437,16 @@ function NfaLeaveCardApp({
             onClose={() => setIsAdminSettingsModalOpen(false)}
             onSaveProfile={handleSaveAdminSettings}
             onOpenManageAdmins={() => setIsAdminModalOpen(true)}
+          />
+
+          <FullLeaveCardScannerModal
+            isOpen={fullCardScannerState.open}
+            employees={employees}
+            initialTargetEmployee={fullCardScannerState.targetEmployee}
+            nextCardNumber={nextCardNumber}
+            getIdToken={() => user.getIdToken()}
+            onClose={() => setFullCardScannerState({ open: false, targetEmployee: null })}
+            onImport={handleImportScannedLeaveCard}
           />
         </>
       )}

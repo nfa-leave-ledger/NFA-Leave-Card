@@ -346,6 +346,83 @@ test('sortLeaveEntriesChronologically preserves MM/DD order for batch-seeded ent
   );
 });
 
+test('sortLeaveEntriesChronologically preserves exact card order for same scan batch and handles date ranges', () => {
+  const sameTime = '2026-12-16T12:00:00.000Z';
+  const scanSorted = sortLeaveEntriesChronologically([
+    {
+      id: 'entry-scan-abc123-0002',
+      year: '2017',
+      period: '01/1-31',
+      particulars: 'LC/Tardi 0-0-362 4x',
+      vl: { earned: 1.25, deduction: 0.75 },
+      sl: { earned: 1.25, deduction: 0 },
+      createdAt: sameTime,
+    },
+    {
+      id: 'entry-scan-abc123-0000',
+      year: '2016',
+      period: '9/30',
+      particulars: 'Leave Monetization',
+      vl: { earned: 0, deduction: 10 },
+      sl: { earned: 0, deduction: 0 },
+      createdAt: sameTime,
+    },
+    {
+      id: 'entry-scan-abc123-0001',
+      year: '2016',
+      period: '9/30',
+      particulars: 'LC/Tardi 7x',
+      vl: { earned: 1.25, deduction: 0.14 },
+      sl: { earned: 1.25, deduction: 0 },
+      createdAt: sameTime,
+    },
+    {
+      id: 'entry-scan-abc123-0003',
+      year: '2017',
+      period: '01/15',
+      particulars: 'Late-posted row',
+      vl: { earned: 0, deduction: 1 },
+      sl: { earned: 0, deduction: 0 },
+      createdAt: '2026-12-16T12:00:03.000Z',
+    },
+  ]);
+
+  assert.deepEqual(
+    scanSorted.map((e) => e.id),
+    [
+      'entry-scan-abc123-0000',
+      'entry-scan-abc123-0001',
+      'entry-scan-abc123-0002',
+      'entry-scan-abc123-0003',
+    ],
+  );
+
+  const rangeSorted = sortLeaveEntriesChronologically([
+    {
+      id: 'r2',
+      year: '2017',
+      period: '01/1-31',
+      particulars: 'LC/Tardi',
+      vl: { earned: 1.25, deduction: 0.75 },
+      sl: { earned: 1.25, deduction: 0 },
+      createdAt: sameTime,
+    },
+    {
+      id: 'r1',
+      year: '2017',
+      period: '01/26',
+      particulars: 'SPCL',
+      vl: { earned: 0, deduction: 0 },
+      sl: { earned: 0, deduction: 0 },
+      createdAt: sameTime,
+    },
+  ]);
+  assert.deepEqual(
+    rangeSorted.map((e) => e.id),
+    ['r1', 'r2'],
+  );
+});
+
 test('mapStoredDocsToEmployees sorts employees alphabetically and converts timestamps', () => {
   const employees = mapStoredDocsToEmployees(
     [

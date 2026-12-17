@@ -1,10 +1,14 @@
 import type { ScanTargetMode, ScannedCredentialFields } from './credentialScanner';
+import type { ScannedLeaveCardPageResult } from './leaveCardScanner';
 import type { VideoCropRect } from './cameraCrop';
 
 const MAX_SCAN_DIMENSION_PX = 1600;
+const MAX_FULL_CARD_DIMENSION_PX = 2200;
 const MAX_RAW_UPLOAD_BYTES = 25 * 1024 * 1024;
 const TARGET_MAX_DATA_URL_CHARS = 1_450_000;
+const TARGET_MAX_FULL_CARD_DATA_URL_CHARS = 3_200_000;
 const SCAN_REQUEST_TIMEOUT_MS = 72_000;
+const FULL_CARD_SCAN_TIMEOUT_MS = 145_000;
 
 const COMPRESSION_STEPS: readonly (readonly [number, number])[] = [
   [1600, 0.86],
@@ -12,6 +16,14 @@ const COMPRESSION_STEPS: readonly (readonly [number, number])[] = [
   [1200, 0.7],
   [1000, 0.62],
   [840, 0.56],
+];
+
+const FULL_CARD_COMPRESSION_STEPS: readonly (readonly [number, number])[] = [
+  [2200, 0.9],
+  [1920, 0.86],
+  [1650, 0.8],
+  [1400, 0.72],
+  [1180, 0.64],
 ];
 
 export interface PreparedScanImage {
@@ -103,6 +115,10 @@ function encodeCanvasAdaptively(
   width: number,
   height: number,
   crop?: VideoCropRect,
+  options?: {
+    steps?: readonly (readonly [number, number])[];
+    maxChars?: number;
+  },
 ): PreparedScanImage {
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d');
@@ -114,9 +130,11 @@ function encodeCanvasAdaptively(
   const sy = crop ? crop.sy : 0;
   const sw = crop && crop.sw > 0 ? crop.sw : width;
   const sh = crop && crop.sh > 0 ? crop.sh : height;
+  const steps = options?.steps ?? COMPRESSION_STEPS;
+  const maxChars = options?.maxChars ?? TARGET_MAX_DATA_URL_CHARS;
 
   let bestDataUrl = '';
-  for (const [maxDim, quality] of COMPRESSION_STEPS) {
+  for (const [maxDim, quality] of steps) {
     const scale = Math.min(1, maxDim / Math.max(sw, sh));
     const targetWidth = Math.max(1, Math.round(sw * scale));
     const targetHeight = Math.max(1, Math.round(sh * scale));
@@ -126,7 +144,7 @@ function encodeCanvasAdaptively(
     ctx.fillRect(0, 0, targetWidth, targetHeight);
     ctx.drawImage(source, sx, sy, sw, sh, 0, 0, targetWidth, targetHeight);
     bestDataUrl = canvas.toDataURL('image/jpeg', quality);
-    if (bestDataUrl.length <= TARGET_MAX_DATA_URL_CHARS) {
+    if (bestDataUrl.length <= maxChars) {
       break;
     }
   }
@@ -137,7 +155,15 @@ function encodeCanvasAdaptively(
   };
 }
 
-export async function prepareCredentialScanImage(file: Blob): Promise<PreparedScanImage> {
+async function prepareImageWithPreset(
+  file: Blob,
+  preset: {
+    maxDim: number;
+    maxRawLosslessBytes: number;
+    maxChars: number;
+    steps: readonly (readonly [number, number])[];
+  },
+): Promise<PreparedScanImage> {
   const rawType = file.type.trim().toLowerCase();
   if (rawType && !rawType.startsWith('image/')) {
     throw new Error('Please choose an image file (JPEG, PNG, or WebP).');
@@ -151,14 +177,14 @@ export async function prepareCredentialScanImage(file: Blob): Promise<PreparedSc
 
   const decoded = await decodeImageSource(file);
   try {
-    const fitsWithoutResize = Math.max(decoded.width, decoded.height) <= MAX_SCAN_DIMENSION_PX;
+    const fitsWithoutResize = Math.max(decoded.width, decoded.height) <= preset.maxDim;
     if (
       fitsWithoutResize &&
-      file.size <= 900_000 &&
+      file.size <= preset.maxRawLosslessBytes &&
       (rawType === 'image/png' || rawType === 'image/webp')
     ) {
       const rawDataUrl = await readBlobAsDataUrl(file);
-      if (rawDataUrl.length <= TARGET_MAX_DATA_URL_CHARS) {
+      if (rawDataUrl.length <= preset.maxChars) {
         return {
           imageDataUrl: rawDataUrl,
           mimeType: rawType as 'image/png' | 'image/webp',
@@ -166,10 +192,75 @@ export async function prepareCredentialScanImage(file: Blob): Promise<PreparedSc
       }
     }
 
-    return encodeCanvasAdaptively(decoded.source, decoded.width, decoded.height);
+    return encodeCanvasAdaptively(decoded.source, decoded.width, decoded.height, undefined, {
+      steps: preset.steps,
+      maxChars: preset.maxChars,
+    });
   } finally {
     decoded.cleanup();
   }
+}
+
+export async function prepareCredentialScanImage(file: Blob): Promise<PreparedScanImage> {
+  return prepareImageWithPreset(file, {
+    maxDim: MAX_SCAN_DIMENSION_PX,
+    maxRawLosslessBytes: 900_000,
+    maxChars: TARGET_MAX_DATA_URL_CHARS,
+    steps: COMPRESSION_STEPS,
+  });
+}
+
+export async function prepareLeaveCardScanImage(file: Blob): Promise<PreparedScanImage> {
+  return prepareImageWithPreset(file, {
+    maxDim: MAX_FULL_CARD_DIMENSION_PX,
+    maxRawLosslessBytes: 2_200_000,
+    maxChars: TARGET_MAX_FULL_CARD_DATA_URL_CHARS,
+    steps: FULL_CARD_COMPRESSION_STEPS,
+  });
+}
+
+export async function rotateImageDataUrl90(dataUrl: string): Promise<PreparedScanImage> {
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Could not rotate this image.'));
+    el.src = dataUrl;
+  });
+  const width = img.naturalWidth || img.width;
+  const height = img.naturalHeight || img.height;
+  if (!width || !height) {
+    throw new Error('Unable to read image dimensions for rotation.');
+  }
+
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Browser canvas is unavailable to rotate this image.');
+  }
+
+  let bestDataUrl = '';
+  for (const [maxDim, quality] of FULL_CARD_COMPRESSION_STEPS) {
+    const scale = Math.min(1, maxDim / Math.max(width, height));
+    const drawW = Math.max(1, Math.round(width * scale));
+    const drawH = Math.max(1, Math.round(height * scale));
+    canvas.width = drawH;
+    canvas.height = drawW;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.translate(canvas.width / 2, canvas.height / 2);
+    ctx.rotate(Math.PI / 2);
+    ctx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
+    bestDataUrl = canvas.toDataURL('image/jpeg', quality);
+    if (bestDataUrl.length <= TARGET_MAX_FULL_CARD_DATA_URL_CHARS) {
+      break;
+    }
+  }
+
+  return {
+    imageDataUrl: bestDataUrl,
+    mimeType: 'image/jpeg',
+  };
 }
 
 export function captureVideoFrameToDataUrl(
@@ -184,6 +275,21 @@ export function captureVideoFrameToDataUrl(
   return encodeCanvasAdaptively(video, width, height, crop);
 }
 
+export function captureFullLeaveCardVideoFrame(
+  video: HTMLVideoElement,
+  crop?: VideoCropRect,
+): PreparedScanImage {
+  const width = video.videoWidth;
+  const height = video.videoHeight;
+  if (!width || !height) {
+    throw new Error('Camera feed is still starting. Please wait a moment and try again.');
+  }
+  return encodeCanvasAdaptively(video, width, height, crop, {
+    steps: FULL_CARD_COMPRESSION_STEPS,
+    maxChars: TARGET_MAX_FULL_CARD_DATA_URL_CHARS,
+  });
+}
+
 function sanitizeApiBaseUrl(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
@@ -196,7 +302,7 @@ function sanitizeApiBaseUrl(raw: string): string {
     if (!isHttps && !isLocalHttp) return '';
     if (/\.github\.io$/i.test(parsed.hostname)) return '';
     const cleanPath = parsed.pathname
-      .replace(/\/api\/scan-credentials\/?$/i, '')
+      .replace(/\/api\/scan-(?:credentials|leave-card)\/?$/i, '')
       .replace(/\/+$/, '');
     return `${parsed.origin}${cleanPath === '/' ? '' : cleanPath}`;
   } catch {
@@ -217,6 +323,15 @@ export function resolveScanEndpointUrl(overrideBaseUrl?: string): string {
     return `${configuredBase}/api/scan-credentials`;
   }
   return '/api/scan-credentials';
+}
+
+export function resolveLeaveCardScanEndpointUrl(overrideBaseUrl?: string): string {
+  const configuredBase =
+    overrideBaseUrl !== undefined ? sanitizeApiBaseUrl(overrideBaseUrl) : getConfiguredApiBaseUrl();
+  if (configuredBase) {
+    return `${configuredBase}/api/scan-leave-card`;
+  }
+  return '/api/scan-leave-card';
 }
 
 export function isStaticHostWithoutApi(hostnameOverride?: string, overrideBaseUrl?: string): boolean {
@@ -367,5 +482,127 @@ export async function scanCredentialsFromImage(params: {
     credentials: payload.credentials,
     detectedCount: Number(payload.detectedCount ?? 0),
     source: 'server',
+  };
+}
+
+export interface ScanLeaveCardPageApiResponse {
+  page: ScannedLeaveCardPageResult;
+  rawRowCount: number;
+}
+
+export async function scanLeaveCardPageFromImage(params: {
+  imageDataUrl: string;
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+  idToken: string;
+  pageNumber: number;
+  previousYear?: string;
+  previousVlBalance?: number | null;
+  previousSlBalance?: number | null;
+  signal?: AbortSignal;
+}): Promise<ScanLeaveCardPageApiResponse> {
+  if (isStaticHostWithoutApi()) {
+    throw new Error(
+      'Full leave card scanning reads dense handwritten tables and requires the live published app server. Open the live published app link (or configure VITE_API_BASE_URL to point to it).',
+    );
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error('You appear to be offline. Connect to the internet to scan leave cards.');
+  }
+  if (!params.idToken.trim()) {
+    throw new Error('Please sign in as an administrator to scan a full leave card.');
+  }
+
+  const endpoint = resolveLeaveCardScanEndpointUrl();
+  const hasExplicitApiBase = Boolean(getConfiguredApiBaseUrl());
+  const crossOrigin = isCrossOriginEndpoint(endpoint);
+  const controller = new AbortController();
+  const timeoutId = globalThis.setTimeout(() => controller.abort(), FULL_CARD_SCAN_TIMEOUT_MS);
+
+  const onExternalAbort = () => controller.abort();
+  params.signal?.addEventListener('abort', onExternalAbort, { once: true });
+
+  let response: Response;
+  try {
+    response = await fetch(endpoint, {
+      method: 'POST',
+      credentials: crossOrigin ? 'omit' : 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Authorization: `Bearer ${params.idToken}`,
+      },
+      body: JSON.stringify({
+        imageDataUrl: params.imageDataUrl,
+        mimeType: params.mimeType,
+        pageNumber: params.pageNumber,
+        previousYear: params.previousYear ?? '',
+        previousVlBalance: params.previousVlBalance ?? null,
+        previousSlBalance: params.previousSlBalance ?? null,
+      }),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (params.signal?.aborted) {
+      throw new Error('Scan cancelled.');
+    }
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error(
+        `Scanning page ${params.pageNumber} timed out. Try a clearer photo or scan fewer pages at a time.`,
+      );
+    }
+    if (hasExplicitApiBase) {
+      throw new Error(
+        'Could not reach the configured live scan server. Make sure VITE_API_BASE_URL points to your public published app server.',
+      );
+    }
+    throw new Error('Could not reach the scanner server. Check your connection and try again.');
+  } finally {
+    globalThis.clearTimeout(timeoutId);
+    params.signal?.removeEventListener('abort', onExternalAbort);
+  }
+
+  const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
+  const isJson = contentType.includes('application/json');
+  const payload = (isJson ? await response.json().catch(() => ({})) : {}) as {
+    page?: ScannedLeaveCardPageResult;
+    rawRowCount?: number;
+    error?: string;
+  };
+
+  if (!response.ok) {
+    if (payload.error) {
+      throw new Error(payload.error);
+    }
+    if ((response.status === 404 || response.status === 405) && !isJson) {
+      throw new Error(
+        'This host does not expose the full leave card scan endpoint. Open the live published app server to scan handwritten leave cards.',
+      );
+    }
+    if (response.status === 401) {
+      throw new Error('Your administrator session expired. Refresh the page and sign in again.');
+    }
+    if (response.status === 403) {
+      throw new Error('Administrator access is required to scan full leave cards.');
+    }
+    if (response.status === 413) {
+      throw new Error(`Page ${params.pageNumber} image is too large. Please pick a smaller photo.`);
+    }
+    if (response.status === 429) {
+      throw new Error('Scanning is temporarily busy. Please wait a moment and try again.');
+    }
+    throw new Error(
+      `Unable to scan page ${params.pageNumber} right now (HTTP ${response.status}). Please try again.`,
+    );
+  }
+
+  if (!isJson || !payload.page) {
+    throw new Error(
+      'The scan server returned an unexpected response. Make sure you are using the live published app link.',
+    );
+  }
+
+  return {
+    page: payload.page,
+    rawRowCount: Number(payload.rawRowCount ?? payload.page.rows.length),
   };
 }

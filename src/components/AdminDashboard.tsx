@@ -20,6 +20,7 @@ import {
   Phone,
   QrCode,
   RefreshCw,
+  ScanLine,
   Search,
   Settings,
   ShieldCheck,
@@ -126,6 +127,7 @@ interface AdminDashboardProps {
   onDeleteEmployee: (employee: Employee) => void | Promise<void>;
   onOpenEmployeeQr: (employee?: Employee) => void;
   onAddEmployee: () => void;
+  onScanFullLeaveCard?: () => void;
   onOpenAdminAccess: () => void;
   onOpenAdminSettings: () => void;
 }
@@ -143,6 +145,7 @@ export function AdminDashboard({
   onDeleteEmployee,
   onOpenEmployeeQr,
   onAddEmployee,
+  onScanFullLeaveCard,
   onOpenAdminAccess,
   onOpenAdminSettings,
 }: AdminDashboardProps) {
@@ -406,6 +409,19 @@ export function AdminDashboard({
             <span>Add Employee</span>
           </button>
 
+          {onScanFullLeaveCard && (
+            <button
+              type="button"
+              onClick={onScanFullLeaveCard}
+              disabled={isBusy}
+              data-testid="dashboard-scan-leave-card-button"
+              className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 text-xs font-medium text-[#1E3A5F] bg-white border border-slate-300 rounded-lg hover:bg-slate-100 hover:text-slate-900 disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <ScanLine className="w-4 h-4 text-[#1E3A5F]" aria-hidden="true" />
+              <span>Scan Leave Card</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => onOpenEmployeeQr()}
@@ -560,14 +576,26 @@ export function AdminDashboard({
                 <p className="text-xs text-slate-500 max-w-sm mx-auto">
                   Create your first employee leave card and assign it to AGS, BSM, FIN, FM, OBM, or QA.
                 </p>
-                <button
-                  type="button"
-                  onClick={onAddEmployee}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#1E3A5F] rounded-lg hover:bg-[#294973] cursor-pointer"
-                >
-                  <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Add First Employee</span>
-                </button>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={onAddEmployee}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#1E3A5F] rounded-lg hover:bg-[#294973] cursor-pointer"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Add First Employee</span>
+                  </button>
+                  {onScanFullLeaveCard && (
+                    <button
+                      type="button"
+                      onClick={onScanFullLeaveCard}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-[#1E3A5F] bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer"
+                    >
+                      <ScanLine className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Scan Leave Card</span>
+                    </button>
+                  )}
+                </div>
               </div>
             ) : visibleGroups.length === 0 ? (
               <div className="py-10 text-center space-y-2.5">

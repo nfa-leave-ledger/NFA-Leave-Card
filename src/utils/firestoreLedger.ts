@@ -47,7 +47,13 @@ import {
   normalizeEmail,
   resolveUserAccessRole,
   sanitizeFirestoreId,
+  sortLeaveEntriesChronologically,
 } from './firestorePayloads';
+import {
+  type FullCardImportMode,
+  createScanBatchStamp,
+  formatScanBatchEntryId,
+} from './leaveCardScanner';
 import {
   ROSTER_SYNC_VERSION,
   mergeEmployeesWithRosterFallback,
@@ -1428,4 +1434,241 @@ export async function restoreSampleEmployeesInFirestore(adminUid: string): Promi
 
   await executeFirestoreWrite(batch.commit(), OperationType.WRITE, 'employees');
   return restoredEmployees;
+}
+
+export interface ImportScannedLeaveCardParams {
+  adminUid: string;
+  mode: FullCardImportMode;
+  existingEmployee?: Employee | null;
+  headerData?: EmployeeInputPayload;
+  updateExistingHeader?: boolean;
+  openingVlBalance?: number;
+  openingSlBalance?: number;
+  entries: EntryInputPayload[];
+}
+
+export async function importScannedLeaveCardInFirestore(
+  params: ImportScannedLeaveCardParams,
+): Promise<{
+  employee: Employee;
+  importedCount: number;
+  deletedCount: number;
+  batchStamp: string;
+}> {
+  const { adminUid, mode, existingEmployee, entries } = params;
+  if (entries.length === 0) {
+    throw new Error('Include at least one ledger row before saving.');
+  }
+
+  const MAX_ENTRIES_PER_CARD = 500;
+  if (mode === 'create' && entries.length > MAX_ENTRIES_PER_CARD) {
+    throw new Error(`A single leave card supports up to ${MAX_ENTRIES_PER_CARD} entries.`);
+  }
+  if (mode === 'replace' && entries.length > MAX_ENTRIES_PER_CARD) {
+    throw new Error(`A single leave card supports up to ${MAX_ENTRIES_PER_CARD} entries.`);
+  }
+  if (mode === 'append') {
+    if (!existingEmployee) {
+      throw new Error('Select an existing employee card to append rows to.');
+    }
+    if (existingEmployee.entries.length + entries.length > MAX_ENTRIES_PER_CARD) {
+      throw new Error(
+        `Appending ${entries.length} rows would exceed the ${MAX_ENTRIES_PER_CARD}-entry limit per leave card.`,
+      );
+    }
+  }
+  if (mode === 'replace') {
+    if (!existingEmployee) {
+      throw new Error('Select an existing employee card to replace.');
+    }
+    if (isBrowserOffline()) {
+      throw new Error('Replacing an existing leave card requires an internet connection.');
+    }
+  }
+
+  const batchStamp = createScanBatchStamp();
+  const nowIso = new Date().toISOString();
+  const CHUNK_LIMIT = 400;
+
+  type BatchOp = (batch: ReturnType<typeof writeBatch>) => void;
+  const ops: BatchOp[] = [];
+  let deletedCount = 0;
+  let targetEmployeeId = '';
+  let resultEmployeeBase: Omit<Employee, 'entries'>;
+
+  if (mode === 'create') {
+    const header = params.headerData;
+    if (!header || !header.name.trim()) {
+      throw new Error('Employee name is required to create a new leave card.');
+    }
+    targetEmployeeId = createDocId('emp');
+    const empPayload = buildEmployeeCreateFields(adminUid, {
+      ...header,
+      initialVlBalance: params.openingVlBalance ?? header.initialVlBalance,
+      initialSlBalance: params.openingSlBalance ?? header.initialSlBalance,
+    });
+    const empRef = doc(db, 'employees', targetEmployeeId);
+    ops.push((batch) => {
+      batch.set(empRef, {
+        ...empPayload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+    resultEmployeeBase = {
+      id: targetEmployeeId,
+      cardNumber: empPayload.cardNumber,
+      name: empPayload.name,
+      employeeEmail: empPayload.employeeEmail,
+      hasLinkedEmail: Boolean(empPayload.employeeEmail),
+      maskedLinkedEmail: maskEmailAddress(empPayload.employeeEmail),
+      position: empPayload.position,
+      employmentStatus: empPayload.employmentStatus,
+      civilStatus: empPayload.civilStatus,
+      entranceToDuty: empPayload.entranceToDuty,
+      directorateOffice: empPayload.directorateOffice,
+      section: empPayload.section,
+      initialVlBalance: empPayload.initialVlBalance,
+      initialSlBalance: empPayload.initialSlBalance,
+      createdAt: nowIso,
+    };
+  } else {
+    const target = existingEmployee!;
+    targetEmployeeId = sanitizeFirestoreId(target.id, 'emp');
+    const header = params.headerData;
+    const shouldUpdateHeader = Boolean(params.updateExistingHeader && header);
+
+    const nextInitialVl =
+      mode === 'replace' && params.openingVlBalance !== undefined
+        ? params.openingVlBalance
+        : target.initialVlBalance;
+    const nextInitialSl =
+      mode === 'replace' && params.openingSlBalance !== undefined
+        ? params.openingSlBalance
+        : target.initialSlBalance;
+
+    const mergedPayloadInput: EmployeeInputPayload = {
+      cardNumber:
+        shouldUpdateHeader && header?.cardNumber.trim() ? header.cardNumber : target.cardNumber,
+      name: shouldUpdateHeader && header?.name.trim() ? header.name : target.name,
+      employeeEmail: target.employeeEmail ?? '',
+      position: shouldUpdateHeader && header?.position.trim() ? header.position : target.position,
+      employmentStatus:
+        shouldUpdateHeader && header?.employmentStatus.trim()
+          ? header.employmentStatus
+          : target.employmentStatus,
+      civilStatus:
+        shouldUpdateHeader && header?.civilStatus.trim()
+          ? header.civilStatus
+          : target.civilStatus,
+      entranceToDuty:
+        shouldUpdateHeader && header?.entranceToDuty.trim()
+          ? header.entranceToDuty
+          : target.entranceToDuty,
+      directorateOffice:
+        shouldUpdateHeader && header?.directorateOffice.trim()
+          ? header.directorateOffice
+          : target.directorateOffice,
+      section:
+        shouldUpdateHeader && header?.section ? header.section : (target.section ?? ''),
+      initialVlBalance: nextInitialVl,
+      initialSlBalance: nextInitialSl,
+    };
+
+    const empUpdatePayload = buildEmployeeUpdateFields(adminUid, mergedPayloadInput);
+    const openingChanged =
+      mode === 'replace' &&
+      (empUpdatePayload.initialVlBalance !== target.initialVlBalance ||
+        empUpdatePayload.initialSlBalance !== target.initialSlBalance);
+
+    if (shouldUpdateHeader || openingChanged) {
+      const empRef = doc(db, 'employees', targetEmployeeId);
+      ops.push((batch) => {
+        batch.update(empRef, {
+          ...empUpdatePayload,
+          updatedAt: serverTimestamp(),
+        });
+      });
+    }
+
+    if (mode === 'replace') {
+      const entriesPath = `employees/${targetEmployeeId}/entries`;
+      let existingSnap;
+      try {
+        existingSnap = await getDocs(
+          query(collection(db, 'employees', targetEmployeeId, 'entries'), limit(500)),
+        );
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, entriesPath);
+      }
+      deletedCount = existingSnap.docs.length;
+      for (const existingDoc of existingSnap.docs) {
+        ops.push((batch) => {
+          batch.delete(existingDoc.ref);
+        });
+      }
+    }
+
+    resultEmployeeBase = {
+      ...target,
+      cardNumber: empUpdatePayload.cardNumber,
+      name: empUpdatePayload.name,
+      position: empUpdatePayload.position,
+      employmentStatus: empUpdatePayload.employmentStatus,
+      civilStatus: empUpdatePayload.civilStatus,
+      entranceToDuty: empUpdatePayload.entranceToDuty,
+      directorateOffice: empUpdatePayload.directorateOffice,
+      section: empUpdatePayload.section,
+      initialVlBalance: empUpdatePayload.initialVlBalance,
+      initialSlBalance: empUpdatePayload.initialSlBalance,
+    };
+  }
+
+  const createdEntries: LeaveEntry[] = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    const entryId = formatScanBatchEntryId(batchStamp, i);
+    const entryPayload = buildLeaveEntryCreateFields(adminUid, targetEmployeeId, entries[i]);
+    const entryRef = doc(db, 'employees', targetEmployeeId, 'entries', entryId);
+    ops.push((batch) => {
+      batch.set(entryRef, {
+        ...entryPayload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+    createdEntries.push({
+      id: entryId,
+      year: entryPayload.year,
+      period: entryPayload.period,
+      particulars: entryPayload.particulars,
+      vl: { earned: entryPayload.vlEarned, deduction: entryPayload.vlDeduction },
+      sl: { earned: entryPayload.slEarned, deduction: entryPayload.slDeduction },
+      createdAt: nowIso,
+    });
+  }
+
+  const targetPath = `employees/${targetEmployeeId}`;
+  for (let i = 0; i < ops.length; i += CHUNK_LIMIT) {
+    const batch = writeBatch(db);
+    const slice = ops.slice(i, i + CHUNK_LIMIT);
+    for (const apply of slice) {
+      apply(batch);
+    }
+    await executeFirestoreWrite(batch.commit(), OperationType.WRITE, targetPath);
+  }
+
+  const combinedEntries =
+    mode === 'append' && existingEmployee
+      ? [...existingEmployee.entries, ...createdEntries]
+      : createdEntries;
+
+  return {
+    employee: {
+      ...resultEmployeeBase,
+      entries: sortLeaveEntriesChronologically(combinedEntries),
+    },
+    importedCount: createdEntries.length,
+    deletedCount,
+    batchStamp,
+  };
 }

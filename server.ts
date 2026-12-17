@@ -1,4 +1,6 @@
 import 'dotenv/config';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import path from 'node:path';
 import { GoogleGenAI } from '@google/genai';
@@ -9,6 +11,16 @@ import {
   parseImageDataUrl,
   type ScanTargetMode,
 } from './src/utils/credentialScanner.ts';
+import {
+  LEAVE_CARD_SCAN_SCHEMA,
+  LEAVE_CARD_SCAN_SYSTEM_INSTRUCTION,
+  MAX_SCANNED_PAGES,
+  MAX_SCAN_NUMERIC_VALUE,
+  buildLeaveCardScanPrompt,
+  extractValidYear,
+  normalizeScannedLeaveCardPage,
+  type LeaveCardScanPromptContext,
+} from './src/utils/leaveCardScanner.ts';
 
 function resolveServerPort(): number {
   const portFlagIndex = process.argv.indexOf('--port');
@@ -24,10 +36,42 @@ const PORT = resolveServerPort();
 const ROOT_DIR = import.meta.dirname;
 const GEMINI_PRIMARY_SCAN_MODEL = 'gemini-3.5-flash-lite';
 const GEMINI_FALLBACK_SCAN_MODEL = 'gemini-4-hydrogen';
+const GEMINI_FULL_CARD_PRIMARY_MODEL = 'gemini-4-hydrogen';
+const GEMINI_FULL_CARD_FALLBACK_MODEL = 'gemini-3.5-flash-lite';
 const DEFAULT_ALLOWED_SCAN_ORIGINS = ['https://nfa-leave-ledger.github.io'];
+const DEFAULT_PRIMARY_ADMIN_EMAIL = 'christiansuico678@gmail.com';
+const GOOGLE_SECURETOKEN_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
 const SCAN_RATE_WINDOW_MS = 5 * 60 * 1000;
 const SCAN_RATE_MAX_REQUESTS = 20;
+const FULL_CARD_RATE_WINDOW_MS = 10 * 60 * 1000;
+const FULL_CARD_RATE_MAX_REQUESTS = 30;
 const SCAN_RATE_MAX_TRACKED_IPS = 5_000;
+const ADMIN_CACHE_TTL_MS = 60 * 1000;
+const ADMIN_CACHE_MAX_ENTRIES = 500;
+
+interface FirebaseRuntimeConfig {
+  projectId: string;
+  firestoreDatabaseId: string;
+}
+
+function loadFirebaseRuntimeConfig(): FirebaseRuntimeConfig {
+  try {
+    const raw = fs.readFileSync(path.resolve(ROOT_DIR, 'firebase-applet-config.json'), 'utf8');
+    const parsed = JSON.parse(raw) as Partial<FirebaseRuntimeConfig>;
+    return {
+      projectId: typeof parsed.projectId === 'string' ? parsed.projectId.trim() : '',
+      firestoreDatabaseId:
+        typeof parsed.firestoreDatabaseId === 'string' && parsed.firestoreDatabaseId.trim()
+          ? parsed.firestoreDatabaseId.trim()
+          : '(default)',
+    };
+  } catch {
+    return { projectId: '', firestoreDatabaseId: '(default)' };
+  }
+}
+
+const FIREBASE_CONFIG = loadFirebaseRuntimeConfig();
 
 const DEV_VITE_CLIENT_SHIM = `import "/node_modules/vite/dist/client/env.mjs";
 
@@ -381,7 +425,10 @@ function isSameHostOrigin(origin: string, req: Request): boolean {
   }
 }
 
-function createScanRateLimiter() {
+function createScanRateLimiter(
+  maxRequests = SCAN_RATE_MAX_REQUESTS,
+  windowMs = SCAN_RATE_WINDOW_MS,
+) {
   const buckets = new Map<string, { count: number; resetAt: number }>();
   return function checkRateLimit(ip: string): { allowed: boolean; retryAfterSec: number } {
     const now = Date.now();
@@ -396,10 +443,10 @@ function createScanRateLimiter() {
     }
     const existing = buckets.get(ip);
     if (!existing || existing.resetAt <= now) {
-      buckets.set(ip, { count: 1, resetAt: now + SCAN_RATE_WINDOW_MS });
+      buckets.set(ip, { count: 1, resetAt: now + windowMs });
       return { allowed: true, retryAfterSec: 0 };
     }
-    if (existing.count >= SCAN_RATE_MAX_REQUESTS) {
+    if (existing.count >= maxRequests) {
       return {
         allowed: false,
         retryAfterSec: Math.max(1, Math.ceil((existing.resetAt - now) / 1000)),
@@ -408,6 +455,307 @@ function createScanRateLimiter() {
     existing.count += 1;
     return { allowed: true, retryAfterSec: 0 };
   };
+}
+
+let cachedSecureTokenCerts: { certs: Record<string, string>; expiresAt: number; fetchedAt: number } | null = null;
+const verifiedAdminCache = new Map<string, { isAdmin: boolean; expiresAt: number }>();
+
+function decodeBase64UrlJson(segment: string): Record<string, unknown> | null {
+  try {
+    const json = Buffer.from(segment, 'base64url').toString('utf8');
+    const parsed = JSON.parse(json);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchGoogleSecureTokenCerts(forceRefresh = false): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (
+    !forceRefresh &&
+    cachedSecureTokenCerts &&
+    cachedSecureTokenCerts.expiresAt > now
+  ) {
+    return cachedSecureTokenCerts.certs;
+  }
+  if (
+    forceRefresh &&
+    cachedSecureTokenCerts &&
+    now - cachedSecureTokenCerts.fetchedAt < 10_000
+  ) {
+    return cachedSecureTokenCerts.certs;
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8_000);
+  try {
+    const response = await fetch(GOOGLE_SECURETOKEN_CERTS_URL, {
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      throw new Error(`Cert fetch failed with HTTP ${response.status}`);
+    }
+    const certs = (await response.json()) as Record<string, unknown>;
+    const validCerts: Record<string, string> = {};
+    for (const [kid, pem] of Object.entries(certs)) {
+      if (typeof pem === 'string' && pem.includes('BEGIN CERTIFICATE')) {
+        validCerts[kid] = pem;
+      }
+    }
+    const cacheControl = response.headers.get('cache-control') ?? '';
+    const maxAgeMatch = /max-age=(\d+)/i.exec(cacheControl);
+    const maxAgeSec = maxAgeMatch ? Math.min(86_400, Math.max(60, Number.parseInt(maxAgeMatch[1], 10))) : 3_600;
+    cachedSecureTokenCerts = {
+      certs: validCerts,
+      expiresAt: now + maxAgeSec * 1000,
+      fetchedAt: now,
+    };
+    return validCerts;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function emailToAdminDocKey(email: string): string {
+  return email
+    .trim()
+    .toLowerCase()
+    .replace(/_/g, '_u_')
+    .replace(/-/g, '_h_')
+    .replace(/@/g, '_a_')
+    .replace(/\./g, '_d_')
+    .replace(/\+/g, '_p_')
+    .replace(/[^a-zA-Z0-9_\-]/g, '_');
+}
+
+async function fetchFirestoreDocWithCallerToken(
+  documentPath: string,
+  idToken: string,
+): Promise<{ status: number; fields?: Record<string, { stringValue?: string }> }> {
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(FIREBASE_CONFIG.projectId)}/databases/${encodeURIComponent(FIREBASE_CONFIG.firestoreDatabaseId)}/documents/${documentPath}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8_000);
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        Accept: 'application/json',
+      },
+      signal: controller.signal,
+    });
+    if (response.status === 200) {
+      const body = (await response.json().catch(() => ({}))) as {
+        fields?: Record<string, { stringValue?: string }>;
+      };
+      return { status: 200, fields: body.fields };
+    }
+    return { status: response.status };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function checkCallerIsFirestoreAdmin(
+  uid: string,
+  email: string,
+  idToken: string,
+): Promise<boolean> {
+  const cacheKey = `${uid}:${email}`;
+  const now = Date.now();
+  const cached = verifiedAdminCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    return cached.isAdmin;
+  }
+  if (verifiedAdminCache.size >= ADMIN_CACHE_MAX_ENTRIES) {
+    for (const [k, v] of verifiedAdminCache) {
+      if (v.expiresAt <= now) verifiedAdminCache.delete(k);
+    }
+    if (verifiedAdminCache.size >= ADMIN_CACHE_MAX_ENTRIES) {
+      const oldestKey = verifiedAdminCache.keys().next().value;
+      if (oldestKey !== undefined) verifiedAdminCache.delete(oldestKey);
+    }
+  }
+
+  const adminDocId = emailToAdminDocKey(email);
+  if (/^[a-zA-Z0-9_\-]{1,128}$/.test(adminDocId)) {
+    const adminRes = await fetchFirestoreDocWithCallerToken(
+      `admins/${encodeURIComponent(adminDocId)}`,
+      idToken,
+    );
+    if (adminRes.status === 200) {
+      const storedEmail = adminRes.fields?.email?.stringValue?.trim().toLowerCase() ?? '';
+      if (storedEmail === email) {
+        verifiedAdminCache.set(cacheKey, { isAdmin: true, expiresAt: now + ADMIN_CACHE_TTL_MS });
+        return true;
+      }
+    } else if (adminRes.status >= 500) {
+      throw Object.assign(new Error('Could not verify administrator access right now.'), {
+        statusCode: 503,
+      });
+    }
+  }
+
+  const primaryRes = await fetchFirestoreDocWithCallerToken('appConfig/primaryAdmin', idToken);
+  if (primaryRes.status === 200) {
+    const configuredPrimary = primaryRes.fields?.email?.stringValue?.trim().toLowerCase() ?? '';
+    const isAdmin = configuredPrimary === email;
+    verifiedAdminCache.set(cacheKey, { isAdmin, expiresAt: now + ADMIN_CACHE_TTL_MS });
+    return isAdmin;
+  }
+  if (primaryRes.status === 404) {
+    // Only the bootstrapped primary admin can read appConfig/primaryAdmin before it is created
+    const isAdmin = email === DEFAULT_PRIMARY_ADMIN_EMAIL;
+    verifiedAdminCache.set(cacheKey, { isAdmin, expiresAt: now + ADMIN_CACHE_TTL_MS });
+    return isAdmin;
+  }
+  if (primaryRes.status === 401 || primaryRes.status === 403) {
+    verifiedAdminCache.set(cacheKey, { isAdmin: false, expiresAt: now + ADMIN_CACHE_TTL_MS });
+    return false;
+  }
+  throw Object.assign(new Error('Could not verify administrator access right now.'), {
+    statusCode: 503,
+  });
+}
+
+async function verifyFirebaseAdminRequest(
+  authHeader: string | undefined,
+): Promise<{ ok: true; uid: string; email: string } | { ok: false; status: number; error: string }> {
+  if (!FIREBASE_CONFIG.projectId) {
+    return {
+      ok: false,
+      status: 503,
+      error: 'Authentication configuration is missing on the server.',
+    };
+  }
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Please sign in as an administrator to scan full leave cards.',
+    };
+  }
+  const token = authHeader.slice('Bearer '.length).trim();
+  const parts = token.split('.');
+  if (parts.length !== 3 || parts.some((p) => p.length === 0)) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Your administrator session token is invalid. Please sign in again.',
+    };
+  }
+
+  const [headerB64, payloadB64, signatureB64] = parts;
+  const header = decodeBase64UrlJson(headerB64);
+  const payload = decodeBase64UrlJson(payloadB64);
+  if (!header || !payload) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Your administrator session token could not be verified. Please sign in again.',
+    };
+  }
+
+  const alg = header.alg;
+  const kid = typeof header.kid === 'string' ? header.kid.trim() : '';
+  if (alg !== 'RS256' || !kid) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Your administrator session token is invalid. Please sign in again.',
+    };
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expectedIss = `https://securetoken.google.com/${FIREBASE_CONFIG.projectId}`;
+  const exp = typeof payload.exp === 'number' ? payload.exp : 0;
+  const iat = typeof payload.iat === 'number' ? payload.iat : Number.MAX_SAFE_INTEGER;
+  const sub = typeof payload.sub === 'string' ? payload.sub.trim() : '';
+  const email = typeof payload.email === 'string' ? payload.email.trim().toLowerCase() : '';
+  const emailVerified = payload.email_verified === true;
+
+  if (
+    payload.aud !== FIREBASE_CONFIG.projectId ||
+    payload.iss !== expectedIss ||
+    !sub ||
+    sub.length > 128 ||
+    exp <= nowSec ||
+    iat > nowSec + 300 ||
+    !email ||
+    !emailVerified
+  ) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Your verified administrator session has expired. Please refresh and sign in again.',
+    };
+  }
+
+  let certPem: string | undefined;
+  try {
+    let certs = await fetchGoogleSecureTokenCerts(false);
+    certPem = certs[kid];
+    if (!certPem) {
+      certs = await fetchGoogleSecureTokenCerts(true);
+      certPem = certs[kid];
+    }
+  } catch {
+    return {
+      ok: false,
+      status: 503,
+      error: 'Unable to verify your sign-in session right now. Please try again in a moment.',
+    };
+  }
+
+  if (!certPem) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Your administrator session token is no longer valid. Please sign in again.',
+    };
+  }
+
+  try {
+    const verifier = crypto.createVerify('RSA-SHA256');
+    verifier.update(`${headerB64}.${payloadB64}`);
+    verifier.end();
+    const signature = Buffer.from(signatureB64, 'base64url');
+    if (!verifier.verify(certPem, signature)) {
+      return {
+        ok: false,
+        status: 401,
+        error: 'Your administrator session token signature is invalid. Please sign in again.',
+      };
+    }
+  } catch {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Could not verify your administrator session. Please sign in again.',
+    };
+  }
+
+  try {
+    const isAdmin = await checkCallerIsFirestoreAdmin(sub, email, token);
+    if (!isAdmin) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Administrator access is required to scan full employee leave cards.',
+      };
+    }
+    return { ok: true, uid: sub, email };
+  } catch {
+    return {
+      ok: false,
+      status: 503,
+      error: 'Could not confirm your administrator role right now. Please try again.',
+    };
+  }
 }
 
 async function generateCredentialScan(
@@ -471,14 +819,86 @@ async function generateCredentialScan(
   throw lastError;
 }
 
+async function generateLeaveCardScan(
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp',
+  base64Data: string,
+  context: LeaveCardScanPromptContext,
+): Promise<string> {
+  const attempts: {
+    model: string;
+    thinkingLevel: 'high' | 'medium' | 'low' | 'minimal';
+    timeoutMs: number;
+  }[] = [
+    { model: GEMINI_FULL_CARD_PRIMARY_MODEL, thinkingLevel: 'medium', timeoutMs: 42_000 },
+    { model: GEMINI_FULL_CARD_FALLBACK_MODEL, thinkingLevel: 'low', timeoutMs: 55_000 },
+    { model: GEMINI_FULL_CARD_FALLBACK_MODEL, thinkingLevel: 'minimal', timeoutMs: 30_000 },
+  ];
+
+  let lastError: unknown;
+  const prompt = buildLeaveCardScanPrompt(context);
+  for (let i = 0; i < attempts.length; i += 1) {
+    const plan = attempts[i];
+    try {
+      const ai = getGeminiClient(plan.timeoutMs);
+      const interaction = await withHardTimeout(
+        ai.interactions.create({
+          model: plan.model,
+          store: false,
+          system_instruction: LEAVE_CARD_SCAN_SYSTEM_INSTRUCTION,
+          input: [
+            {
+              type: 'image',
+              mime_type: mimeType,
+              data: base64Data,
+            },
+            {
+              type: 'text',
+              text: prompt,
+            },
+          ],
+          generation_config: {
+            thinking_level: plan.thinkingLevel,
+          },
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: LEAVE_CARD_SCAN_SCHEMA,
+          },
+        }),
+        plan.timeoutMs,
+      );
+      return interaction.output_text ?? '{}';
+    } catch (err) {
+      lastError = err;
+      const isLast = i === attempts.length - 1;
+      if (!isTransientScanError(err) || isLast) {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    }
+  }
+  throw lastError;
+}
+
+function parseOptionalBalanceInput(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const num = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw) : Number.NaN;
+  if (!Number.isFinite(num) || num < 0 || num > MAX_SCAN_NUMERIC_VALUE) return null;
+  return Math.round(num * 1000) / 1000;
+}
+
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
 
   const allowedScanOrigins = buildAllowedScanOrigins();
-  const checkScanRateLimit = createScanRateLimiter();
+  const checkScanRateLimit = createScanRateLimiter(SCAN_RATE_MAX_REQUESTS, SCAN_RATE_WINDOW_MS);
+  const checkFullCardScanRateLimit = createScanRateLimiter(
+    FULL_CARD_RATE_MAX_REQUESTS,
+    FULL_CARD_RATE_WINDOW_MS,
+  );
 
-  app.use('/api/scan-credentials', (req: Request, res: Response, next: NextFunction) => {
+  app.use(['/api/scan-credentials', '/api/scan-leave-card'], (req: Request, res: Response, next: NextFunction) => {
     const origin = req.header('origin');
     if (origin) {
       res.set('Vary', 'Origin');
@@ -489,7 +909,7 @@ async function startServer() {
       }
       res.set('Access-Control-Allow-Origin', origin);
       res.set('Access-Control-Allow-Methods', 'POST, OPTIONS');
-      res.set('Access-Control-Allow-Headers', 'Content-Type, Accept');
+      res.set('Access-Control-Allow-Headers', 'Content-Type, Accept, Authorization');
       res.set('Access-Control-Max-Age', '600');
     }
     if (req.method === 'OPTIONS') {
@@ -558,6 +978,86 @@ async function startServer() {
     } catch (err) {
       const { status, message } = extractErrorDetails(err);
       console.error('[api/scan-credentials] error:', err instanceof Error ? err.message : String(err));
+      res.status(status).json({ error: message });
+    }
+  });
+
+  app.post('/api/scan-leave-card', async (req: Request, res: Response) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    const rateCheck = checkFullCardScanRateLimit(clientIp);
+    if (!rateCheck.allowed) {
+      res.set('Retry-After', String(rateCheck.retryAfterSec));
+      res.status(429).json({
+        error: 'Too many leave card scans from this connection. Please wait a few minutes and try again.',
+      });
+      return;
+    }
+
+    const authCheck = await verifyFirebaseAdminRequest(req.header('authorization'));
+    if (!authCheck.ok) {
+      res.status(authCheck.status).json({ error: authCheck.error });
+      return;
+    }
+
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const parsedImage = parseImageDataUrl(
+        body.imageDataUrl ?? body.imageBase64,
+        body.mimeType,
+      );
+      if (!parsedImage) {
+        res.status(400).json({
+          error: 'Please capture or upload a valid JPEG, PNG, or WebP photo (max 6 MB).',
+        });
+        return;
+      }
+
+      const rawPageNum = typeof body.pageNumber === 'number' ? body.pageNumber : Number(body.pageNumber ?? 1);
+      const pageNumber = Number.isFinite(rawPageNum)
+        ? Math.max(1, Math.min(MAX_SCANNED_PAGES, Math.floor(rawPageNum)))
+        : 1;
+      const previousYear = extractValidYear(body.previousYear) || undefined;
+      const previousVlBalance = parseOptionalBalanceInput(body.previousVlBalance);
+      const previousSlBalance = parseOptionalBalanceInput(body.previousSlBalance);
+
+      const rawOutput = await generateLeaveCardScan(parsedImage.mimeType, parsedImage.base64Data, {
+        pageNumber,
+        previousYear,
+        previousVlBalance,
+        previousSlBalance,
+      });
+
+      const rawText = stripJsonCodeFences(rawOutput || '{}');
+      let parsedJson: Record<string, unknown> | null = null;
+      try {
+        const candidate = JSON.parse(rawText);
+        if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+          parsedJson = candidate as Record<string, unknown>;
+        }
+      } catch {
+        parsedJson = null;
+      }
+
+      if (!parsedJson) {
+        res.status(502).json({
+          error: 'Could not read structured ledger rows from that page. Please try a sharper, flatter photo.',
+        });
+        return;
+      }
+
+      const rawRowCount = Array.isArray(parsedJson.rows) ? parsedJson.rows.length : 0;
+      const page = normalizeScannedLeaveCardPage(parsedJson, {
+        pageNumber,
+        previousYear,
+      });
+
+      res.json({
+        page,
+        rawRowCount,
+      });
+    } catch (err) {
+      const { status, message } = extractErrorDetails(err);
+      console.error('[api/scan-leave-card] error:', err instanceof Error ? err.message : String(err));
       res.status(status).json({ error: message });
     }
   });

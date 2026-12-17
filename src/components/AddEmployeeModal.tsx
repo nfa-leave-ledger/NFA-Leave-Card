@@ -11,6 +11,7 @@ interface AddEmployeeModalProps {
   editingEmployee: Employee | null;
   nextCardNumber: string;
   onClose: () => void;
+  onOpenFullCardScanner?: () => void;
   onSave: (data: {
     cardNumber: string;
     name: string;
@@ -65,6 +66,7 @@ export function AddEmployeeModal({
   editingEmployee,
   nextCardNumber,
   onClose,
+  onOpenFullCardScanner,
   onSave,
 }: AddEmployeeModalProps) {
   const [form, setForm] = useState<EmployeeFormInput>(() =>
@@ -199,15 +201,30 @@ export function AddEmployeeModal({
                   'Capture or upload a physical leave card, appointment sheet, or ID to auto-fill fields below.'}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setIsScannerOpen(true)}
-              data-testid="employee-form-scan-button"
-              className="shrink-0 min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#1E3A5F] rounded-md hover:bg-[#294973] transition-colors cursor-pointer"
-            >
-              <ScanLine className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Scan Image</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsScannerOpen(true)}
+                data-testid="employee-form-scan-button"
+                className="min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#1E3A5F] rounded-md hover:bg-[#294973] transition-colors cursor-pointer"
+              >
+                <ScanLine className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Scan Image</span>
+              </button>
+              {onOpenFullCardScanner && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenFullCardScanner();
+                  }}
+                  data-testid="employee-form-full-scan-button"
+                  className="min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#1E3A5F] bg-white border border-slate-300 rounded-md hover:bg-slate-100 transition-colors cursor-pointer"
+                >
+                  <span>Full Card + Rows</span>
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">

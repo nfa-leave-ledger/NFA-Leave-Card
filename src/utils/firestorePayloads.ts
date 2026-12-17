@@ -7,6 +7,7 @@ import type {
   UserProfile,
 } from '../types/leave';
 import { roundLeave, sortEmployeesAlphabetically } from './leaveCalculator';
+import { parseScanBatchEntryId } from './leaveCardScanner';
 import {
   CONTACT_NUMBER_MAX_LENGTH,
   PROFILE_PHOTO_MAX_CHARS,
@@ -383,16 +384,27 @@ export function toIsoString(rawTimestamp: unknown): string {
 }
 
 function parsePeriodSortScore(period: string): number {
-  const match = period.trim().match(/^(\d{1,2})\s*\/\s*(\d{1,2})/);
+  const match = period.trim().match(/^(\d{1,2})\s*\/\s*([\d,\s-]+)/);
   if (!match) return Number.MAX_SAFE_INTEGER;
   const month = Number.parseInt(match[1], 10);
-  const day = Number.parseInt(match[2], 10);
-  if (!Number.isFinite(month) || !Number.isFinite(day)) return Number.MAX_SAFE_INTEGER;
-  return month * 100 + day;
+  if (!Number.isFinite(month)) return Number.MAX_SAFE_INTEGER;
+  const dayMatches = match[2].match(/\d{1,2}/g) ?? [];
+  const days = dayMatches
+    .map((d) => Number.parseInt(d, 10))
+    .filter((d) => Number.isFinite(d) && d >= 1 && d <= 31);
+  if (days.length === 0) return Number.MAX_SAFE_INTEGER;
+  const sortDay = Math.max(...days);
+  return month * 100 + sortDay;
 }
 
 export function sortLeaveEntriesChronologically(entries: LeaveEntry[]): LeaveEntry[] {
   return [...entries].sort((a, b) => {
+    const scanA = parseScanBatchEntryId(a.id);
+    const scanB = parseScanBatchEntryId(b.id);
+    if (scanA && scanB && scanA.batchStamp === scanB.batchStamp) {
+      return scanA.index - scanB.index;
+    }
+
     const timeA = Date.parse(a.createdAt);
     const timeB = Date.parse(b.createdAt);
     const validA = Number.isFinite(timeA) ? timeA : 0;
