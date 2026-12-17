@@ -36,8 +36,8 @@ const PORT = resolveServerPort();
 const ROOT_DIR = import.meta.dirname;
 const GEMINI_PRIMARY_SCAN_MODEL = 'gemini-3.5-flash-lite';
 const GEMINI_FALLBACK_SCAN_MODEL = 'gemini-4-hydrogen';
-const GEMINI_FULL_CARD_PRIMARY_MODEL = 'gemini-4-hydrogen';
-const GEMINI_FULL_CARD_FALLBACK_MODEL = 'gemini-3.5-flash-lite';
+const GEMINI_FULL_CARD_PRIMARY_MODEL = 'gemini-3.5-flash-lite';
+const GEMINI_FULL_CARD_FALLBACK_MODEL = 'gemini-4-hydrogen';
 const DEFAULT_ALLOWED_SCAN_ORIGINS = ['https://nfa-leave-ledger.github.io'];
 const DEFAULT_PRIMARY_ADMIN_EMAIL = 'christiansuico678@gmail.com';
 const GOOGLE_SECURETOKEN_CERTS_URL =
@@ -829,9 +829,9 @@ async function generateLeaveCardScan(
     thinkingLevel: 'high' | 'medium' | 'low' | 'minimal';
     timeoutMs: number;
   }[] = [
-    { model: GEMINI_FULL_CARD_PRIMARY_MODEL, thinkingLevel: 'medium', timeoutMs: 42_000 },
-    { model: GEMINI_FULL_CARD_FALLBACK_MODEL, thinkingLevel: 'low', timeoutMs: 55_000 },
-    { model: GEMINI_FULL_CARD_FALLBACK_MODEL, thinkingLevel: 'minimal', timeoutMs: 30_000 },
+    { model: GEMINI_FULL_CARD_PRIMARY_MODEL, thinkingLevel: 'low', timeoutMs: 55_000 },
+    { model: GEMINI_FULL_CARD_FALLBACK_MODEL, thinkingLevel: 'medium', timeoutMs: 35_000 },
+    { model: GEMINI_FULL_CARD_PRIMARY_MODEL, thinkingLevel: 'minimal', timeoutMs: 25_000 },
   ];
 
   let lastError: unknown;
