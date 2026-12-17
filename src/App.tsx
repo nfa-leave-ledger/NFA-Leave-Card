@@ -32,6 +32,7 @@ import { AdminAccessModal } from './components/AdminAccessModal';
 import { AdminDashboard } from './components/AdminDashboard';
 import { AdminSettingsModal } from './components/AdminSettingsModal';
 import { EmailVerificationGate } from './components/EmailVerificationGate';
+import { EmployeeQrModal } from './components/EmployeeQrModal';
 import { ExportLeaveCardModal } from './components/ExportLeaveCardModal';
 import { GoogleSignInGate } from './components/GoogleSignInGate';
 import { LeaveCardHeader } from './components/LeaveCardHeader';
@@ -91,6 +92,12 @@ import {
   updateUserProfileInFirestore,
 } from './utils/firestoreLedger';
 import type { EmployeeNameSession } from './utils/employeeNameAuth';
+import {
+  OPEN_EMPLOYEE_QR_EVENT,
+  hasMalformedEmployeeQrParam,
+  isValidEmployeeQrId,
+  parseEmployeeQrLink,
+} from './utils/employeeQrCode';
 import { maskEmailAddress, normalizeEmail } from './utils/firestorePayloads';
 import { getSafeAvatarSrc } from './utils/profileHelpers';
 import {
@@ -147,6 +154,28 @@ export default function App() {
     }
     return null;
   });
+  const [pendingEmployeeQrId, setPendingEmployeeQrId] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    return parseEmployeeQrLink(window.location.search, window.location.hash);
+  });
+  const [hasMalformedEmployeeQr, setHasMalformedEmployeeQr] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return hasMalformedEmployeeQrParam(window.location.search, window.location.hash);
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const hadEmployeeQrParam =
+      parseEmployeeQrLink(window.location.search, window.location.hash) !== null ||
+      hasMalformedEmployeeQrParam(window.location.search, window.location.hash);
+    if (hadEmployeeQrParam) {
+      try {
+        window.history.replaceState({}, document.title, window.location.pathname);
+      } catch {
+        // Ignore history restrictions in sandboxed frames
+      }
+    }
+  }, []);
 
   useEffect(() => {
     const handleOpenRemoteScan = (event: Event) => {
@@ -157,8 +186,27 @@ export default function App() {
         setRemoteScanLink({ sessionId, token });
       }
     };
+    const handleOpenEmployeeQr = (event: Event) => {
+      const detail = (event as CustomEvent<unknown>).detail;
+      if (!detail || typeof detail !== 'object') return;
+      const { employeeId } = detail as { employeeId?: unknown };
+      if (isValidEmployeeQrId(employeeId)) {
+        setRemoteScanLink(null);
+        setHasMalformedEmployeeQr(false);
+        setPendingEmployeeQrId(employeeId);
+      }
+    };
     window.addEventListener(OPEN_REMOTE_SCAN_EVENT, handleOpenRemoteScan);
-    return () => window.removeEventListener(OPEN_REMOTE_SCAN_EVENT, handleOpenRemoteScan);
+    window.addEventListener(OPEN_EMPLOYEE_QR_EVENT, handleOpenEmployeeQr);
+    return () => {
+      window.removeEventListener(OPEN_REMOTE_SCAN_EVENT, handleOpenRemoteScan);
+      window.removeEventListener(OPEN_EMPLOYEE_QR_EVENT, handleOpenEmployeeQr);
+    };
+  }, []);
+
+  const handleConsumeEmployeeQr = useCallback(() => {
+    setPendingEmployeeQrId(null);
+    setHasMalformedEmployeeQr(false);
   }, []);
 
   if (remoteScanLink) {
@@ -167,14 +215,37 @@ export default function App() {
         sessionId={remoteScanLink.sessionId}
         token={remoteScanLink.token}
         onExit={() => setRemoteScanLink(null)}
+        onOpenEmployeeQr={(employeeId) => {
+          if (isValidEmployeeQrId(employeeId)) {
+            setRemoteScanLink(null);
+            setHasMalformedEmployeeQr(false);
+            setPendingEmployeeQrId(employeeId);
+          }
+        }}
       />
     );
   }
 
-  return <NfaLeaveCardApp />;
+  return (
+    <NfaLeaveCardApp
+      pendingEmployeeQrId={pendingEmployeeQrId}
+      hasMalformedEmployeeQr={hasMalformedEmployeeQr}
+      onConsumeEmployeeQr={handleConsumeEmployeeQr}
+    />
+  );
 }
 
-function NfaLeaveCardApp() {
+interface NfaLeaveCardAppProps {
+  pendingEmployeeQrId: string | null;
+  hasMalformedEmployeeQr: boolean;
+  onConsumeEmployeeQr: () => void;
+}
+
+function NfaLeaveCardApp({
+  pendingEmployeeQrId,
+  hasMalformedEmployeeQr,
+  onConsumeEmployeeQr,
+}: NfaLeaveCardAppProps) {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [employeeNameSession, setEmployeeNameSession] = useState<EmployeeNameSession | null>(() =>
@@ -217,6 +288,12 @@ function NfaLeaveCardApp() {
   const [editingEmployee, setEditingEmployee] = useState<Employee | null>(null);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
+  const [qrModalState, setQrModalState] = useState<{
+    open: boolean;
+    employee: Employee | null;
+    singleOnly: boolean;
+  }>({ open: false, employee: null, singleOnly: false });
+  const [isOpeningEmployeeQr, setIsOpeningEmployeeQr] = useState(false);
   const [isSignOutModalOpen, setIsSignOutModalOpen] = useState(false);
   const [isSigningOut, setIsSigningOut] = useState(false);
 
@@ -525,13 +602,13 @@ function NfaLeaveCardApp() {
   }, [authReady, user, isEmailVerified, loadAccountAndEmployees]);
 
   useEffect(() => {
-    if (!authReady || user || !employeeNameSession) return;
+    if (!authReady || user || !employeeNameSession || pendingEmployeeQrId) return;
     if (skipNextNameSessionFetchRef.current) {
       skipNextNameSessionFetchRef.current = false;
       return;
     }
     void loadReadOnlyEmployeeSession(employeeNameSession);
-  }, [authReady, user, employeeNameSession, loadReadOnlyEmployeeSession]);
+  }, [authReady, user, employeeNameSession, pendingEmployeeQrId, loadReadOnlyEmployeeSession]);
 
   useEffect(() => {
     if (!isOnline) {
@@ -598,7 +675,7 @@ function NfaLeaveCardApp() {
     }
   }, [employees, selectedEmployeeId]);
 
-  const activateEmployeeNameSession = (emp: Employee, queryName: string) => {
+  const activateEmployeeNameSession = useCallback((emp: Employee, queryName: string) => {
     const nextSession: EmployeeNameSession = {
       mode: 'employee-name',
       employeeIds: [emp.id],
@@ -619,7 +696,7 @@ function NfaLeaveCardApp() {
     hasAutoRoutedDashboardRef.current = false;
     setActiveView('card');
     setDbError(null);
-  };
+  }, []);
 
   const handleEmployeeNameLookup = async (fullNameOrSurname: string) => {
     setIsSigningIn(true);
@@ -839,6 +916,94 @@ function NfaLeaveCardApp() {
 
   const isAdmin = Boolean(user) && userRole === 'admin';
   const isReadOnlyEmployee = userRole === 'employee';
+
+  const hasEmployeeNameSessionRef = useRef(Boolean(employeeNameSession));
+  hasEmployeeNameSessionRef.current = Boolean(employeeNameSession);
+
+  useEffect(() => {
+    if (!authReady) return;
+    if (hasMalformedEmployeeQr) {
+      const msg = 'That Employee QR code link is invalid or incomplete. Please generate a new QR code and try again.';
+      if (user || hasEmployeeNameSessionRef.current) {
+        setDbError(msg);
+      } else {
+        setAuthError(msg);
+      }
+      onConsumeEmployeeQr();
+      return;
+    }
+    if (!pendingEmployeeQrId) return;
+    if (user && !isEmailVerified) return;
+    if (user && isEmailVerified && (userRole === null || isDbLoading)) return;
+
+    const targetId = pendingEmployeeQrId;
+    if (user && isEmailVerified) {
+      const existing = employees.find((emp) => emp.id === targetId);
+      if (existing) {
+        setSelectedEmployeeId(existing.id);
+        setActiveView('card');
+        setDbError(null);
+        setQrModalState({ open: false, employee: null, singleOnly: false });
+      } else if (userRole === 'admin') {
+        setDbError('That Employee QR code could not be found. It may have been deleted.');
+      } else {
+        setDbError('That Employee QR code belongs to a different leave card than your signed-in account.');
+      }
+      onConsumeEmployeeQr();
+      return;
+    }
+
+    let cancelled = false;
+    setIsOpeningEmployeeQr(true);
+    setAuthError(null);
+    void loadEmployeeCardsByIdsInFirestore([targetId], { treatPermissionDeniedAsMissing: true })
+      .then((loaded) => {
+        if (cancelled) return;
+        const found = loaded[0];
+        setIsOpeningEmployeeQr(false);
+        onConsumeEmployeeQr();
+        if (!found) {
+          const msg = 'That Employee QR code could not be found. It may have been deleted.';
+          if (hasEmployeeNameSessionRef.current) {
+            setDbError(msg);
+          } else {
+            setAuthError(msg);
+          }
+          return;
+        }
+        setQrModalState({ open: false, employee: null, singleOnly: false });
+        activateEmployeeNameSession(found, found.name);
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        const rawMsg = parseReadableError(error, 'Unable to open the scanned Employee QR code.');
+        const msg = rawMsg.includes('Missing or insufficient permissions')
+          ? 'That Employee QR code could not be found. It may have been deleted.'
+          : rawMsg;
+        setIsOpeningEmployeeQr(false);
+        onConsumeEmployeeQr();
+        if (hasEmployeeNameSessionRef.current) {
+          setDbError(msg);
+        } else {
+          setAuthError(msg);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activateEmployeeNameSession,
+    authReady,
+    employees,
+    hasMalformedEmployeeQr,
+    isDbLoading,
+    isEmailVerified,
+    onConsumeEmployeeQr,
+    pendingEmployeeQrId,
+    user,
+    userRole,
+  ]);
 
   const loadWorkbookSheets = useCallback(async () => {
     setIsWorkbookLoading(true);
@@ -1637,30 +1802,45 @@ function NfaLeaveCardApp() {
     ],
   );
 
-  if (!authReady) {
+  if (!authReady || (!user && !employeeNameSession && (pendingEmployeeQrId || isOpeningEmployeeQr))) {
     return (
       <div className="min-h-screen bg-[#F4F6F9] flex flex-col items-center justify-center p-6 gap-3">
         <NfaLogo className="w-12 h-12" />
-        <p className="text-sm font-medium text-slate-600">Loading NFA Leave Card...</p>
+        <p className="text-sm font-medium text-slate-600">
+          {pendingEmployeeQrId || isOpeningEmployeeQr
+            ? 'Opening employee leave card...'
+            : 'Loading NFA Leave Card...'}
+        </p>
       </div>
     );
   }
 
   if (!user && !employeeNameSession) {
     return (
-      <GoogleSignInGate
-        isSigningIn={isSigningIn}
-        errorMessage={authError}
-        candidateEmployees={candidateEmployees}
-        onEmployeeNameLookup={handleEmployeeNameLookup}
-        onSelectEmployeeCandidate={handleSelectEmployeeCandidate}
-        onClearEmployeeCandidates={() => setCandidateEmployees([])}
-        onGoogleSignIn={handleGoogleSignIn}
-        onEmailSignIn={handleEmailSignIn}
-        onEmailSignUp={handleEmailSignUp}
-        onPasswordReset={handlePasswordReset}
-        onClearError={() => setAuthError(null)}
-      />
+      <>
+        <GoogleSignInGate
+          isSigningIn={isSigningIn}
+          errorMessage={authError}
+          candidateEmployees={candidateEmployees}
+          onEmployeeNameLookup={handleEmployeeNameLookup}
+          onSelectEmployeeCandidate={handleSelectEmployeeCandidate}
+          onClearEmployeeCandidates={() => setCandidateEmployees([])}
+          onGoogleSignIn={handleGoogleSignIn}
+          onEmailSignIn={handleEmailSignIn}
+          onEmailSignUp={handleEmailSignUp}
+          onPasswordReset={handlePasswordReset}
+          onOpenEmployeeQrGenerator={() =>
+            setQrModalState({ open: true, employee: null, singleOnly: false })
+          }
+          onClearError={() => setAuthError(null)}
+        />
+        <EmployeeQrModal
+          isOpen={qrModalState.open}
+          onClose={() => setQrModalState({ open: false, employee: null, singleOnly: false })}
+          initialEmployee={qrModalState.employee}
+          singleEmployeeOnly={qrModalState.singleOnly}
+        />
+      </>
     );
   }
 
@@ -2019,6 +2199,10 @@ function NfaLeaveCardApp() {
                   setEditingEmployee(emp);
                   setIsEmployeeModalOpen(true);
                 }}
+                onDeleteEmployee={(emp) => handleDeleteEmployee(emp.id)}
+                onOpenEmployeeQr={(emp) =>
+                  setQrModalState({ open: true, employee: emp ?? null, singleOnly: false })
+                }
                 onAddEmployee={handleOpenCreateEmployee}
                 onOpenAdminAccess={() => setIsAdminModalOpen(true)}
                 onOpenAdminSettings={() => setIsAdminSettingsModalOpen(true)}
@@ -2060,6 +2244,13 @@ function NfaLeaveCardApp() {
                   onEditProfile={!isAdmin ? () => setIsProfileModalOpen(true) : undefined}
                   onExportCard={() => setIsExportModalOpen(true)}
                   onPrintCard={() => setIsPrintModalOpen(true)}
+                  onOpenEmployeeQr={() =>
+                    setQrModalState({
+                      open: true,
+                      employee: selectedEmployee,
+                      singleOnly: !isAdmin,
+                    })
+                  }
                   onDeleteEmployee={() => void handleDeleteEmployee(selectedEmployee.id)}
                 />
 
@@ -2199,6 +2390,14 @@ function NfaLeaveCardApp() {
           onReauthenticateGoogle={handleReauthenticateGoogleForEmailChange}
         />
       )}
+
+      <EmployeeQrModal
+        isOpen={qrModalState.open}
+        onClose={() => setQrModalState({ open: false, employee: null, singleOnly: false })}
+        employees={isAdmin ? employees : undefined}
+        initialEmployee={qrModalState.employee}
+        singleEmployeeOnly={qrModalState.singleOnly}
+      />
 
       <SignOutConfirmModal
         isOpen={isSignOutModalOpen}

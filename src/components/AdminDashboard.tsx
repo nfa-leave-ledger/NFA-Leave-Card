@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   Calendar as CalendarIcon,
   ChevronLeft,
@@ -17,11 +18,13 @@ import {
   Moon,
   Pencil,
   Phone,
+  QrCode,
   RefreshCw,
   Search,
   Settings,
   ShieldCheck,
   Sun,
+  Trash2,
   UserPlus,
   Users,
   Wind,
@@ -120,6 +123,8 @@ interface AdminDashboardProps {
   isBusy: boolean;
   onOpenEmployeeCard: (employeeId: string) => void;
   onEditEmployee: (employee: Employee) => void;
+  onDeleteEmployee: (employee: Employee) => void | Promise<void>;
+  onOpenEmployeeQr: (employee?: Employee) => void;
   onAddEmployee: () => void;
   onOpenAdminAccess: () => void;
   onOpenAdminSettings: () => void;
@@ -135,12 +140,27 @@ export function AdminDashboard({
   isBusy,
   onOpenEmployeeCard,
   onEditEmployee,
+  onDeleteEmployee,
+  onOpenEmployeeQr,
   onAddEmployee,
   onOpenAdminAccess,
   onOpenAdminSettings,
 }: AdminDashboardProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedSection, setSelectedSection] = useState<'ALL' | EmployeeSectionCode>('ALL');
+  const [employeeToDelete, setEmployeeToDelete] = useState<Employee | null>(null);
+  const [isDeletingEmployee, setIsDeletingEmployee] = useState(false);
+
+  useEffect(() => {
+    if (!employeeToDelete) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isDeletingEmployee) {
+        setEmployeeToDelete(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [employeeToDelete, isDeletingEmployee]);
 
   // Calendar state
   const now = useMemo(() => new Date(), []);
@@ -384,6 +404,17 @@ export function AdminDashboard({
           >
             <UserPlus className="w-4 h-4" aria-hidden="true" />
             <span>Add Employee</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onOpenEmployeeQr()}
+            disabled={isBusy}
+            data-testid="dashboard-employee-qr-button"
+            className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 text-xs font-medium text-[#1E3A5F] bg-white border border-slate-300 rounded-lg hover:bg-slate-100 hover:text-slate-900 disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <QrCode className="w-4 h-4 text-[#1E3A5F]" aria-hidden="true" />
+            <span>Employee QR</span>
           </button>
 
           <button
@@ -632,8 +663,8 @@ export function AdminDashboard({
                             </div>
                           </div>
 
-                          <div className="flex items-center justify-between sm:justify-end gap-4 shrink-0">
-                            <div className="flex items-center gap-3 text-right">
+                          <div className="flex flex-wrap items-center justify-between sm:flex-nowrap sm:justify-end gap-x-2 sm:gap-x-3 gap-y-2 shrink-0">
+                            <div className="flex items-center gap-2 sm:gap-3 text-left sm:text-right">
                               <div>
                                 <span className="block text-[10px] font-medium text-slate-500">
                                   VL
@@ -652,21 +683,48 @@ export function AdminDashboard({
                               </div>
                             </div>
 
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex items-center gap-1 sm:gap-1.5 ml-auto sm:ml-0">
+                              <button
+                                type="button"
+                                onClick={() => onOpenEmployeeQr(emp)}
+                                disabled={isBusy}
+                                aria-label={`Generate QR code for ${emp.name}`}
+                                title="Employee QR code"
+                                data-testid={`dashboard-qr-employee-${emp.id}`}
+                                className="inline-flex items-center justify-center min-h-[34px] min-w-[34px] px-1.5 sm:px-2 text-xs font-medium text-[#1E3A5F] bg-white border border-slate-200 rounded-md hover:bg-slate-100 hover:border-slate-300 disabled:opacity-50 cursor-pointer"
+                              >
+                                <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => onEditEmployee(emp)}
+                                disabled={isBusy}
                                 aria-label={`Edit details for ${emp.name}`}
-                                className="inline-flex items-center justify-center min-h-[36px] min-w-[36px] px-2 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded-md hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+                                title="Edit employee details"
+                                className="inline-flex items-center justify-center min-h-[34px] min-w-[34px] px-1.5 sm:px-2 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded-md hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50 cursor-pointer"
                               >
                                 <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
                               </button>
                               <button
                                 type="button"
-                                onClick={() => onOpenEmployeeCard(emp.id)}
-                                className="inline-flex items-center gap-1 min-h-[36px] px-3 py-1.5 text-xs font-semibold text-[#1E3A5F] bg-white border border-slate-200 rounded-md hover:bg-slate-50 hover:border-[#1E3A5F]/40 whitespace-nowrap cursor-pointer"
+                                onClick={() => setEmployeeToDelete(emp)}
+                                disabled={isBusy}
+                                aria-label={`Delete ${emp.name}`}
+                                title="Delete employee"
+                                data-testid={`dashboard-delete-employee-${emp.id}`}
+                                className="inline-flex items-center justify-center min-h-[34px] min-w-[34px] px-1.5 sm:px-2 text-xs font-medium text-red-600 bg-white border border-red-200 rounded-md hover:bg-red-50 hover:text-red-700 hover:border-red-300 disabled:opacity-50 cursor-pointer"
                               >
-                                <span>Open Card</span>
+                                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onOpenEmployeeCard(emp.id)}
+                                aria-label={`Open leave card for ${emp.name}`}
+                                className="inline-flex items-center gap-1 min-h-[34px] px-2.5 py-1.5 text-xs font-semibold text-[#1E3A5F] bg-white border border-slate-200 rounded-md hover:bg-slate-50 hover:border-[#1E3A5F]/40 whitespace-nowrap cursor-pointer"
+                              >
+                                <span>
+                                  Open<span className="hidden sm:inline"> Card</span>
+                                </span>
                                 <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                               </button>
                             </div>
@@ -1112,6 +1170,78 @@ export function AdminDashboard({
           </section>
         </div>
       </div>
+
+      {employeeToDelete && (
+        <div
+          className="no-print fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-900/60"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="dashboard-delete-employee-title"
+          data-testid="dashboard-delete-confirm-modal"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isDeletingEmployee) {
+              setEmployeeToDelete(null);
+            }
+          }}
+        >
+          <div className="w-full max-w-sm bg-white border border-slate-200 rounded-xl shadow-xl overflow-hidden">
+            <div className="p-5 space-y-3">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-full bg-red-50 text-red-600 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-5 h-5" aria-hidden="true" />
+                </div>
+                <div className="min-w-0 space-y-1">
+                  <h2
+                    id="dashboard-delete-employee-title"
+                    className="text-base font-bold text-slate-900"
+                  >
+                    Delete Employee?
+                  </h2>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Are you sure you want to permanently delete{' '}
+                    <span className="font-semibold text-slate-900">{employeeToDelete.name}</span>
+                    {employeeToDelete.cardNumber ? ` (Card #${employeeToDelete.cardNumber})` : ''}?
+                    {employeeToDelete.entries.length > 0
+                      ? ` This will also remove ${employeeToDelete.entries.length} ${
+                          employeeToDelete.entries.length === 1 ? 'leave entry' : 'leave entries'
+                        }.`
+                      : ''}{' '}
+                    This action cannot be undone.
+                  </p>
+                </div>
+              </div>
+            </div>
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={isDeletingEmployee}
+                onClick={() => setEmployeeToDelete(null)}
+                data-testid="dashboard-delete-cancel-button"
+                className="min-h-[38px] px-3.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingEmployee}
+                data-testid="dashboard-delete-confirm-button"
+                onClick={() => {
+                  const target = employeeToDelete;
+                  setIsDeletingEmployee(true);
+                  void Promise.resolve(onDeleteEmployee(target)).finally(() => {
+                    setIsDeletingEmployee(false);
+                    setEmployeeToDelete(null);
+                  });
+                }}
+                className="min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-60 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{isDeletingEmployee ? 'Deleting...' : 'Delete Employee'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

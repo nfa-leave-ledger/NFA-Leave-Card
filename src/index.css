@@ -94,6 +94,16 @@ button:not(:disabled):focus-visible,
     display: none !important;
   }
 
+  body[data-print-qr="true"] > *:not([data-print-qr-sheet="true"]) {
+    display: none !important;
+  }
+
+  body[data-print-qr="true"] > [data-print-qr-sheet="true"] {
+    display: flex !important;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
   col.no-print {
     display: none !important;
     width: 0 !important;

@@ -244,3 +244,136 @@ export async function generateBrandedQrDataUrl(
     });
   }
 }
+
+function wrapCanvasText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  maxLines: number,
+): string[] {
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [];
+  const lines: string[] = [];
+  let current = words[0];
+
+  for (let i = 1; i < words.length; i += 1) {
+    const candidate = `${current} ${words[i]}`;
+    if (ctx.measureText(candidate).width <= maxWidth) {
+      current = candidate;
+    } else {
+      lines.push(current);
+      current = words[i];
+      if (lines.length === maxLines - 1) {
+        const remaining = [current, ...words.slice(i + 1)].join(' ');
+        current = remaining;
+        break;
+      }
+    }
+  }
+  lines.push(current);
+
+  const lastIdx = lines.length - 1;
+  while (lines[lastIdx].length > 3 && ctx.measureText(lines[lastIdx]).width > maxWidth) {
+    lines[lastIdx] = `${lines[lastIdx].slice(0, -2)}…`;
+  }
+  return lines;
+}
+
+/**
+ * Renders a crisp 640×820 white badge PNG containing the NFA header, the
+ * centered NFA-logo QR code, and the employee's name, card number, and role
+ * so downloaded QR codes are immediately ready to save or print.
+ */
+export async function generateEmployeeQrCardPng(params: {
+  qrDataUrl: string;
+  employeeName: string;
+  cardNumber?: string;
+  position?: string;
+  section?: string;
+}): Promise<string> {
+  const width = 640;
+  const height = 820;
+  const qrImg = await loadImageElement(params.qrDataUrl, 5000);
+  if (!qrImg) return params.qrDataUrl;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return params.qrDataUrl;
+
+  // White card base
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, width, height);
+
+  // Subtle outer frame
+  ctx.strokeStyle = '#CBD5E1';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(10, 10, width - 20, height - 20);
+
+  // Navy header strip
+  ctx.fillStyle = QR_DARK_COLOR;
+  ctx.fillRect(10, 10, width - 20, 108);
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#CBD5E1';
+  ctx.font = '600 17px system-ui, -apple-system, sans-serif';
+  ctx.fillText('NATIONAL FOOD AUTHORITY', width / 2, 46);
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '700 25px system-ui, -apple-system, sans-serif';
+  ctx.fillText('EMPLOYEE LEAVE CARD QR', width / 2, 82);
+
+  // Branded QR code centered
+  const qrSize = 468;
+  const qrX = Math.round((width - qrSize) / 2);
+  const qrY = 148;
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(qrX - 10, qrY - 10, qrSize + 20, qrSize + 20);
+  ctx.strokeStyle = '#E2E8F0';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(qrX - 10, qrY - 10, qrSize + 20, qrSize + 20);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(qrImg, qrX, qrY, qrSize, qrSize);
+
+  // Employee name (auto-fit up to 2 lines)
+  const cleanName = params.employeeName.trim() || 'Employee';
+  ctx.fillStyle = '#0F172A';
+  let nameFontSize = 30;
+  ctx.font = `700 ${nameFontSize}px system-ui, -apple-system, sans-serif`;
+  while (nameFontSize > 22 && ctx.measureText(cleanName).width > width - 88) {
+    nameFontSize -= 2;
+    ctx.font = `700 ${nameFontSize}px system-ui, -apple-system, sans-serif`;
+  }
+  const nameLines = wrapCanvasText(ctx, cleanName, width - 88, 2);
+  const nameStartY = nameLines.length === 1 ? 674 : 660;
+  nameLines.forEach((line, idx) => {
+    ctx.fillText(line, width / 2, nameStartY + idx * (nameFontSize + 6));
+  });
+
+  // Metadata subtitle
+  const metaParts: string[] = [];
+  if (params.cardNumber?.trim()) metaParts.push(`Card #${params.cardNumber.trim()}`);
+  if (params.position?.trim()) metaParts.push(params.position.trim());
+  if (params.section?.trim()) metaParts.push(params.section.trim());
+  const metaText = metaParts.join(' · ');
+  if (metaText) {
+    ctx.fillStyle = '#475569';
+    ctx.font = '500 18px system-ui, -apple-system, sans-serif';
+    const metaLines = wrapCanvasText(ctx, metaText, width - 88, 1);
+    ctx.fillText(metaLines[0] ?? metaText, width / 2, nameLines.length === 1 ? 718 : 730);
+  }
+
+  // Footer caption
+  ctx.fillStyle = '#64748B';
+  ctx.font = '500 15px system-ui, -apple-system, sans-serif';
+  ctx.fillText('Scan with your phone camera to open this leave card', width / 2, 774);
+
+  try {
+    return canvas.toDataURL('image/png');
+  } catch {
+    return params.qrDataUrl;
+  }
+}

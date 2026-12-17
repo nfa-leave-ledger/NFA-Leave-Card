@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Download, Pencil, Printer, Trash2, UserRound } from 'lucide-react';
+import { Download, Pencil, Printer, QrCode, Trash2, UserRound } from 'lucide-react';
 import type { Employee, LeaveBalanceSummary, UserProfile } from '../types/leave';
 import { formatLeaveBalance } from '../utils/leaveCalculator';
 import { getSafeAvatarSrc } from '../utils/profileHelpers';
@@ -15,6 +15,7 @@ interface LeaveCardHeaderProps {
   onEditProfile?: () => void;
   onExportCard: () => void;
   onPrintCard?: () => void;
+  onOpenEmployeeQr?: () => void;
   onDeleteEmployee: () => void;
 }
 
@@ -27,6 +28,7 @@ export function LeaveCardHeader({
   onEditProfile,
   onExportCard,
   onPrintCard,
+  onOpenEmployeeQr,
   onDeleteEmployee,
 }: LeaveCardHeaderProps) {
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -120,6 +122,19 @@ export function LeaveCardHeader({
               <Printer className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Print Card</span>
             </button>
+
+            {onOpenEmployeeQr && (
+              <button
+                type="button"
+                onClick={onOpenEmployeeQr}
+                aria-label={`View QR code for ${employee.name}`}
+                data-testid="leave-card-qr-button"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#1E3A5F] bg-white border border-slate-300 rounded-md hover:bg-slate-100 hover:border-slate-400 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>QR Code</span>
+              </button>
+            )}
 
             {!readOnly &&
               (confirmDelete ? (

@@ -27,6 +27,11 @@ import {
 import { generateBrandedQrDataUrl } from '../utils/qrCodeGenerator';
 import { decodeQrFromCanvasSource, decodeQrFromImageDataUrl } from '../utils/qrCodeScanner';
 import {
+  dispatchOpenEmployeeQr,
+  looksLikeEmployeeQrText,
+  parseEmployeeQrPayload,
+} from '../utils/employeeQrCode';
+import {
   SCAN_SESSION_TTL_MS,
   dispatchOpenRemoteScan,
   formatCountdown,
@@ -47,6 +52,8 @@ interface CredentialScannerModalProps {
   target: ScanTargetMode;
   title?: string;
   subtitle?: string;
+  initialCameraMode?: 'card' | 'qr';
+  autoStartCamera?: boolean;
   onClose: () => void;
   onDetected: (credentials: ScannedCredentialFields, detectedCount: number) => void | Promise<void>;
 }
@@ -55,19 +62,21 @@ type CaptureView = 'choose' | 'camera' | 'preview' | 'phone';
 type CameraMode = 'card' | 'qr';
 type ScanSourceMode = CameraMode | 'upload';
 
-const NON_PAIRING_QR_MESSAGE =
-  "That looks like a QR code rather than an ID or leave card. To connect to a computer, scan the QR code shown under 'Scan with Phone'.";
+const UNRECOGNIZED_QR_MESSAGE =
+  "That QR code isn't linked to this app. Scan an Employee QR code to open a leave card, or scan the QR code under 'Scan with Phone' to pair with a computer.";
 
 export function CredentialScannerModal({
   isOpen,
   target,
   title = 'Scan Credentials from Image',
   subtitle = 'Capture a photo with your camera or upload an image to automatically fill in matching details.',
+  initialCameraMode = 'card',
+  autoStartCamera = false,
   onClose,
   onDetected,
 }: CredentialScannerModalProps) {
   const [view, setView] = useState<CaptureView>('choose');
-  const [cameraMode, setCameraMode] = useState<CameraMode>('card');
+  const [cameraMode, setCameraMode] = useState<CameraMode>(initialCameraMode);
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [isStartingCamera, setIsStartingCamera] = useState(false);
   const [isScanning, setIsScanning] = useState(false);
@@ -99,7 +108,10 @@ export function CredentialScannerModal({
   const activeSessionIdRef = useRef<string | null>(null);
   const unsubscribeSessionRef = useRef<Unsubscribe | null>(null);
   const hasDeliveredRemoteRef = useRef(false);
-  const hasDispatchedPairingRef = useRef(false);
+  const hasDispatchedQrRef = useRef(false);
+  const hasAutoStartedRef = useRef(false);
+  const facingModeRef = useRef(facingMode);
+  facingModeRef.current = facingMode;
   const copyTimerRef = useRef<number | null>(null);
 
   const stopCameraStream = useCallback(() => {
@@ -144,9 +156,10 @@ export function CredentialScannerModal({
     lastPreparedRef.current = null;
     lastSourceModeRef.current = 'upload';
     hasDeliveredRemoteRef.current = false;
-    hasDispatchedPairingRef.current = false;
+    hasDispatchedQrRef.current = false;
+    hasAutoStartedRef.current = false;
     setView('choose');
-    setCameraMode('card');
+    setCameraMode(initialCameraMode);
     setIsStartingCamera(false);
     setIsScanning(false);
     setIsDragging(false);
@@ -170,7 +183,7 @@ export function CredentialScannerModal({
         copyTimerRef.current = null;
       }
     };
-  }, [cleanupRemoteSession, isOpen, stopCameraStream]);
+  }, [cleanupRemoteSession, initialCameraMode, isOpen, stopCameraStream]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -306,10 +319,20 @@ export function CredentialScannerModal({
 
   const openDetectedPairingLink = useCallback(
     (link: ParsedRemoteScanLink) => {
-      if (hasDispatchedPairingRef.current) return;
-      hasDispatchedPairingRef.current = true;
+      if (hasDispatchedQrRef.current) return;
+      hasDispatchedQrRef.current = true;
       handleCloseModal();
       dispatchOpenRemoteScan(link);
+    },
+    [handleCloseModal],
+  );
+
+  const openDetectedEmployeeQr = useCallback(
+    (employeeId: string) => {
+      if (hasDispatchedQrRef.current) return;
+      hasDispatchedQrRef.current = true;
+      handleCloseModal();
+      dispatchOpenEmployeeQr(employeeId);
     },
     [handleCloseModal],
   );
@@ -401,7 +424,13 @@ export function CredentialScannerModal({
     }
   }, [isOpen, isStartingCamera, view]);
 
-  // Continuously scan the centered viewfinder for a valid pairing QR code while the camera is open.
+  useEffect(() => {
+    if (!isOpen || !autoStartCamera || hasAutoStartedRef.current) return;
+    hasAutoStartedRef.current = true;
+    void startCamera(facingModeRef.current, initialCameraMode);
+  }, [autoStartCamera, initialCameraMode, isOpen, startCamera]);
+
+  // Continuously scan the centered viewfinder for a valid Employee or pairing QR code while the camera is open.
   useEffect(() => {
     if (!isOpen || view !== 'camera' || isStartingCamera || isScanning) {
       return;
@@ -412,7 +441,7 @@ export function CredentialScannerModal({
     const intervalMs = cameraMode === 'qr' ? 240 : 480;
 
     const tick = async () => {
-      if (cancelled || hasDispatchedPairingRef.current) return;
+      if (cancelled || hasDispatchedQrRef.current) return;
       const video = videoRef.current;
       if (video && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
         const crop = getActiveViewfinderCrop(cameraMode === 'qr' ? 0.14 : 0.08) ?? {
@@ -428,6 +457,11 @@ export function CredentialScannerModal({
             reuseCanvas: scratchCanvas,
           });
           if (!cancelled && detected) {
+            const employeeId = parseEmployeeQrPayload(detected.data, window.location.origin);
+            if (employeeId) {
+              openDetectedEmployeeQr(employeeId);
+              return;
+            }
             const pairingLink = parsePairingQrPayload(detected.data, window.location.origin);
             if (pairingLink) {
               openDetectedPairingLink(pairingLink);
@@ -438,7 +472,7 @@ export function CredentialScannerModal({
           // Ignore transient frame decoding errors while focusing
         }
       }
-      if (!cancelled && !hasDispatchedPairingRef.current) {
+      if (!cancelled && !hasDispatchedQrRef.current) {
         timerId = window.setTimeout(() => void tick(), intervalMs);
       }
     };
@@ -450,7 +484,16 @@ export function CredentialScannerModal({
         window.clearTimeout(timerId);
       }
     };
-  }, [cameraMode, getActiveViewfinderCrop, isOpen, isScanning, isStartingCamera, openDetectedPairingLink, view]);
+  }, [
+    cameraMode,
+    getActiveViewfinderCrop,
+    isOpen,
+    isScanning,
+    isStartingCamera,
+    openDetectedEmployeeQr,
+    openDetectedPairingLink,
+    view,
+  ]);
 
   const runScan = useCallback(
     async (prepared: PreparedScanImage, sourceMode: ScanSourceMode = 'upload') => {
@@ -478,10 +521,15 @@ export function CredentialScannerModal({
           return;
         }
         if (detectedQr) {
-          const pairingLink = parsePairingQrPayload(
-            detectedQr.data,
-            typeof window !== 'undefined' ? window.location.origin : undefined,
-          );
+          const currentOrigin =
+            typeof window !== 'undefined' ? window.location.origin : undefined;
+          const employeeId = parseEmployeeQrPayload(detectedQr.data, currentOrigin);
+          if (employeeId) {
+            setIsScanning(false);
+            openDetectedEmployeeQr(employeeId);
+            return;
+          }
+          const pairingLink = parsePairingQrPayload(detectedQr.data, currentOrigin);
           if (pairingLink) {
             setIsScanning(false);
             openDetectedPairingLink(pairingLink);
@@ -489,10 +537,11 @@ export function CredentialScannerModal({
           }
           if (
             sourceMode === 'qr' ||
+            looksLikeEmployeeQrText(detectedQr.data) ||
             looksLikePairingQrText(detectedQr.data) ||
             detectedQr.coverage >= 0.18
           ) {
-            setError(NON_PAIRING_QR_MESSAGE);
+            setError(UNRECOGNIZED_QR_MESSAGE);
             return;
           }
         }
@@ -522,7 +571,7 @@ export function CredentialScannerModal({
         if (result.detectedCount === 0) {
           setError(
             detectedQr
-              ? NON_PAIRING_QR_MESSAGE
+              ? UNRECOGNIZED_QR_MESSAGE
               : result.source === 'browser-ocr'
                 ? 'On-device scanning could not read clear text from this photo. Printed IDs and typed cards work best here; for handwritten leave cards, use the live published app server or type the details manually.'
                 : 'No readable credentials were detected in this image. Please capture a closer, well-lit photo or try another image.',
@@ -547,7 +596,15 @@ export function CredentialScannerModal({
         }
       }
     },
-    [onClose, onDetected, openDetectedPairingLink, stopCameraStream, target, usingStaticOnDeviceMode],
+    [
+      onClose,
+      onDetected,
+      openDetectedEmployeeQr,
+      openDetectedPairingLink,
+      stopCameraStream,
+      target,
+      usingStaticOnDeviceMode,
+    ],
   );
 
   const handleFile = async (file: File | undefined) => {
@@ -741,7 +798,8 @@ export function CredentialScannerModal({
                     </button>
                   </div>
                   <p className="text-[11px] text-slate-500 mt-1.5 max-w-sm mx-auto leading-relaxed">
-                    On a computer, tap <span className="font-medium text-slate-700">Scan with Phone</span>. On a phone, tap <span className="font-medium text-slate-700">Scan QR Code</span> (or use your phone&apos;s Camera app).
+                    Use <span className="font-medium text-slate-700">Scan QR Code</span> to open an
+                    Employee QR directly, or <span className="font-medium text-slate-700">Scan with Phone</span> to use your phone as a camera for this computer.
                   </p>
                 </div>
 
@@ -780,10 +838,18 @@ export function CredentialScannerModal({
                   </div>
                 ) : qrDataUrl && remoteSession ? (
                   <>
+                    <div className="space-y-0.5">
+                      <p className="text-xs font-bold uppercase tracking-wider text-[#1E3A5F]">
+                        Phone Camera Pairing
+                      </p>
+                      <p className="text-[11px] text-slate-600 max-w-sm mx-auto">
+                        Pairs your phone as a camera for this computer (not a personal employee leave card QR).
+                      </p>
+                    </div>
                     <div className="relative inline-flex items-center justify-center p-2.5 bg-white border border-slate-200 rounded-xl shadow-xs">
                       <img
                         src={qrDataUrl}
-                        alt="NFA QR code to scan credentials with your phone"
+                        alt="NFA QR code to pair your phone camera with this computer"
                         width={224}
                         height={224}
                         data-testid="remote-scan-qr-image"
@@ -822,7 +888,7 @@ export function CredentialScannerModal({
                       <p className="text-xs text-slate-600 max-w-sm mx-auto leading-relaxed">
                         1. Scan with your phone&apos;s camera (or tap{' '}
                         <span className="font-semibold text-slate-800">Scan QR Code</span> in the
-                        app) · 2. Take or upload a photo · 3. Tap{' '}
+                        app) · 2. Take or upload a photo of the ID or leave card · 3. Tap{' '}
                         <span className="font-semibold text-slate-800">Send to Computer</span>.
                       </p>
                     </div>
@@ -1005,7 +1071,7 @@ export function CredentialScannerModal({
                     <p className="absolute bottom-3 inset-x-3 text-center">
                       <span className="inline-block px-3 py-1 rounded-md bg-slate-950/80 text-[11px] font-medium text-white/95">
                         {cameraMode === 'qr'
-                          ? 'Center the QR code in the square — connects automatically'
+                          ? 'Center the QR code in the square — scans automatically'
                           : 'Fit the ID or card inside the box — only this area is captured'}
                       </span>
                     </p>

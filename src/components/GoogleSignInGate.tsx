@@ -8,6 +8,7 @@ import {
   KeyRound,
   LogIn,
   Mail,
+  QrCode,
   ScanLine,
   Search,
   ShieldCheck,
@@ -43,6 +44,7 @@ interface GoogleSignInGateProps {
   onEmailSignIn: (email: string, password: string) => Promise<void>;
   onEmailSignUp: (displayName: string, email: string, password: string) => Promise<void>;
   onPasswordReset: (email: string) => Promise<void>;
+  onOpenEmployeeQrGenerator?: () => void;
   onClearError: () => void;
 }
 
@@ -57,6 +59,7 @@ export function GoogleSignInGate({
   onEmailSignIn,
   onEmailSignUp,
   onPasswordReset,
+  onOpenEmployeeQrGenerator,
   onClearError,
 }: GoogleSignInGateProps) {
   const [portal, setPortal] = useState<RolePortal>('employee');
@@ -77,6 +80,8 @@ export function GoogleSignInGate({
   const [resetSentMessage, setResetSentMessage] = useState<string | null>(null);
   const [scanNotice, setScanNotice] = useState<string | null>(null);
   const [scannerTarget, setScannerTarget] = useState<'employee-lookup' | 'admin-auth' | null>(null);
+  const [scannerCameraMode, setScannerCameraMode] = useState<'card' | 'qr'>('card');
+  const [scannerAutoStart, setScannerAutoStart] = useState(false);
 
   const isOnline = useOnlineStatus();
 
@@ -356,16 +361,50 @@ export function GoogleSignInGate({
                     <span>{isSigningIn ? 'Looking up leave card...' : 'View My Leave Card'}</span>
                   </button>
 
-                  <button
-                    type="button"
-                    disabled={isSigningIn}
-                    onClick={() => setScannerTarget('employee-lookup')}
-                    data-testid="employee-scan-credentials-button"
-                    className="w-full min-h-[40px] inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-[#1E3A5F] bg-white border border-slate-300 rounded-lg hover:bg-slate-50 hover:border-slate-400 disabled:opacity-60 transition-colors cursor-pointer"
-                  >
-                    <ScanLine className="w-4 h-4" aria-hidden="true" />
-                    <span>Scan ID / Leave Card Photo</span>
-                  </button>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={isSigningIn}
+                      onClick={() => {
+                        setScannerCameraMode('card');
+                        setScannerAutoStart(false);
+                        setScannerTarget('employee-lookup');
+                      }}
+                      data-testid="employee-scan-credentials-button"
+                      className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#1E3A5F] bg-white border border-slate-300 rounded-lg hover:bg-slate-50 hover:border-slate-400 disabled:opacity-60 transition-colors cursor-pointer"
+                    >
+                      <ScanLine className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>Scan ID / Card</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isSigningIn}
+                      onClick={() => {
+                        setScannerCameraMode('qr');
+                        setScannerAutoStart(true);
+                        setScannerTarget('employee-lookup');
+                      }}
+                      data-testid="employee-scan-qr-button"
+                      className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#1E3A5F] bg-[#1E3A5F]/[0.07] border border-[#1E3A5F]/20 rounded-lg hover:bg-[#1E3A5F]/[0.13] hover:border-[#1E3A5F]/35 disabled:opacity-60 transition-colors cursor-pointer"
+                    >
+                      <QrCode className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>Scan QR Code</span>
+                    </button>
+                  </div>
+
+                  {onOpenEmployeeQrGenerator && (
+                    <button
+                      type="button"
+                      disabled={isSigningIn}
+                      onClick={onOpenEmployeeQrGenerator}
+                      data-testid="employee-generate-qr-button"
+                      className="w-full min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 bg-slate-50 border border-slate-200 rounded-lg hover:bg-slate-100 hover:text-slate-900 disabled:opacity-60 transition-colors cursor-pointer"
+                    >
+                      <QrCode className="w-3.5 h-3.5 text-[#1E3A5F] shrink-0" aria-hidden="true" />
+                      <span>Generate Employee QR Code</span>
+                    </button>
+                  )}
                 </div>
               </form>
 
@@ -781,7 +820,11 @@ export function GoogleSignInGate({
                   <button
                     type="button"
                     disabled={isSigningIn}
-                    onClick={() => setScannerTarget('admin-auth')}
+                    onClick={() => {
+                      setScannerCameraMode('card');
+                      setScannerAutoStart(false);
+                      setScannerTarget('admin-auth');
+                    }}
                     data-testid="admin-scan-credentials-button"
                     className="w-full min-h-[40px] inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-[#1E3A5F] bg-slate-50 border border-slate-300 rounded-lg hover:bg-slate-100 hover:border-slate-400 disabled:opacity-60 transition-colors cursor-pointer"
                   >
@@ -797,17 +840,24 @@ export function GoogleSignInGate({
       <CredentialScannerModal
         isOpen={scannerTarget !== null}
         target={scannerTarget ?? 'employee-lookup'}
+        initialCameraMode={scannerCameraMode}
+        autoStartCamera={scannerAutoStart}
         title={
           scannerTarget === 'admin-auth'
             ? 'Scan Admin Credentials'
-            : 'Scan ID or Leave Card'
+            : scannerCameraMode === 'qr'
+              ? 'Scan Employee QR Code'
+              : 'Scan ID or Leave Card'
         }
         subtitle={
           scannerTarget === 'admin-auth'
             ? 'Capture or upload an image containing your email or credential note to auto-fill your sign-in fields.'
-            : 'Capture or upload your ID card or leave card to automatically fill your name and open your record.'
+            : 'Scan an Employee QR code to open a leave card directly, or capture/upload an ID or leave card photo.'
         }
-        onClose={() => setScannerTarget(null)}
+        onClose={() => {
+          setScannerTarget(null);
+          setScannerAutoStart(false);
+        }}
         onDetected={handleScannedCredentials}
       />
       <OfflineIndicator />

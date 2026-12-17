@@ -274,15 +274,14 @@ function isAllowedPairingHost(hostname: string, currentOrigin?: string): boolean
 }
 
 /**
- * Parses and strictly validates raw text decoded from a QR code.
- * Never navigates to or returns the raw URL — only returns the verified
- * `{ sessionId, token }` pair when the scheme, host, and credential lengths
- * match this app's pairing contract.
+ * Strictly validates that raw QR text is an HTTPS (or localhost HTTP) URL
+ * belonging to an allowlisted host for this app, with no embedded credentials.
+ * Callers must extract only bounded IDs/tokens and never navigate to the URL.
  */
-export function parsePairingQrPayload(
+export function parseTrustedAppQrUrl(
   rawText: unknown,
   currentOrigin?: string,
-): ParsedRemoteScanLink | null {
+): URL | null {
   if (typeof rawText !== 'string') return null;
   const trimmed = rawText.trim();
   if (!trimmed || trimmed.length > MAX_PAIRING_QR_LENGTH) return null;
@@ -301,6 +300,22 @@ export function parsePairingQrPayload(
   const isLocalHttp = parsedUrl.protocol === 'http:' && isLocalHostname(hostname);
   if (!isHttps && !isLocalHttp) return null;
   if (!isAllowedPairingHost(hostname, currentOrigin)) return null;
+
+  return parsedUrl;
+}
+
+/**
+ * Parses and strictly validates raw text decoded from a QR code.
+ * Never navigates to or returns the raw URL — only returns the verified
+ * `{ sessionId, token }` pair when the scheme, host, and credential lengths
+ * match this app's pairing contract.
+ */
+export function parsePairingQrPayload(
+  rawText: unknown,
+  currentOrigin?: string,
+): ParsedRemoteScanLink | null {
+  const parsedUrl = parseTrustedAppQrUrl(rawText, currentOrigin);
+  if (!parsedUrl) return null;
 
   return parseRemoteScanLink(parsedUrl.search, parsedUrl.hash);
 }

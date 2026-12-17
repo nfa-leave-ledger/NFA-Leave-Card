@@ -905,6 +905,7 @@ export async function findEmployeeCandidatesByNameInFirestore(
 
 export async function loadEmployeeCardsByIdsInFirestore(
   employeeIds: string[],
+  options?: { treatPermissionDeniedAsMissing?: boolean },
 ): Promise<Employee[]> {
   const uniqueIds = Array.from(
     new Set(employeeIds.map((id) => sanitizeFirestoreId(id, 'emp')).filter(Boolean)),
@@ -928,6 +929,13 @@ export async function loadEmployeeCardsByIdsInFirestore(
             },
           };
         } catch (error) {
+          const code = (error as { code?: unknown } | null)?.code;
+          if (options?.treatPermissionDeniedAsMissing && code === 'permission-denied') {
+            return {
+              id,
+              docData: null as { id: string; data: Record<string, unknown> } | null,
+            };
+          }
           handleFirestoreError(error, OperationType.GET, empPath);
         }
       }),

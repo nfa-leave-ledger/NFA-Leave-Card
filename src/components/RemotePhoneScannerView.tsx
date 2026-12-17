@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
   AlertCircle,
+  ArrowLeft,
   Camera,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Loader2,
+  QrCode,
   RefreshCw,
   RotateCcw,
   Send,
@@ -20,6 +22,8 @@ import {
   scanCredentialsFromImage,
   type PreparedScanImage,
 } from '../utils/clientCredentialScanner';
+import { looksLikeEmployeeQrText, parseEmployeeQrPayload } from '../utils/employeeQrCode';
+import { loadEmployeeCardsByIdsInFirestore } from '../utils/firestoreLedger';
 import { decodeQrFromImageDataUrl } from '../utils/qrCodeScanner';
 import {
   REMOTE_CREDENTIAL_MAX_LENGTHS,
@@ -42,6 +46,7 @@ interface RemotePhoneScannerViewProps {
   sessionId: string;
   token: string;
   onExit: () => void;
+  onOpenEmployeeQr?: (employeeId: string) => void;
 }
 
 type PhoneStage =
@@ -79,6 +84,7 @@ export function RemotePhoneScannerView({
   sessionId,
   token,
   onExit,
+  onOpenEmployeeQr,
 }: RemotePhoneScannerViewProps) {
   const hasValidParams = isValidScanSessionId(sessionId) && isValidScanToken(token);
   const [stage, setStage] = useState<PhoneStage>(hasValidParams ? 'loading' : 'invalid');
@@ -89,6 +95,9 @@ export function RemotePhoneScannerView({
   const [showAllCardFields, setShowAllCardFields] = useState(false);
   const [sentCount, setSentCount] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [detectedEmployeeQr, setDetectedEmployeeQr] = useState<{ id: string; name: string } | null>(
+    null,
+  );
 
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
@@ -150,6 +159,7 @@ export function RemotePhoneScannerView({
       lastPreparedRef.current = prepared;
       setPreviewUrl(prepared.imageDataUrl);
       setError(null);
+      setDetectedEmployeeQr(null);
       setScanStatus(
         usingStaticOnDeviceMode
           ? 'Using on-device text scanner...'
@@ -161,20 +171,62 @@ export function RemotePhoneScannerView({
         const detectedQr = await decodeQrFromImageDataUrl(prepared.imageDataUrl).catch(() => null);
         if (!mountedRef.current || requestIdRef.current !== reqId) return;
         if (detectedQr) {
-          const pairingLink = parsePairingQrPayload(
-            detectedQr.data,
-            typeof window !== 'undefined' ? window.location.origin : undefined,
-          );
+          const currentOrigin =
+            typeof window !== 'undefined' ? window.location.origin : undefined;
+          const employeeId = parseEmployeeQrPayload(detectedQr.data, currentOrigin);
+          if (employeeId) {
+            setScanStatus('Looking up employee QR code...');
+            const loaded = await loadEmployeeCardsByIdsInFirestore([employeeId], {
+              treatPermissionDeniedAsMissing: true,
+            }).catch(() => []);
+            if (!mountedRef.current || requestIdRef.current !== reqId) return;
+            const emp = loaded[0];
+            if (!emp) {
+              setError('That Employee QR code could not be found. It may have been deleted.');
+              setStage('ready');
+              return;
+            }
+            setDetectedEmployeeQr({ id: emp.id, name: emp.name });
+            if (target === 'employee-lookup' || target === 'employee-card') {
+              const sanitized = sanitizeRemoteCredentials(
+                {
+                  name: emp.name,
+                  cardNumber: emp.cardNumber,
+                  position: emp.position,
+                  employmentStatus: emp.employmentStatus,
+                  civilStatus: emp.civilStatus,
+                  entranceToDuty: emp.entranceToDuty,
+                  directorateOffice: emp.directorateOffice,
+                  section: emp.section,
+                  initialVlBalance: String(emp.initialVlBalance),
+                  initialSlBalance: String(emp.initialSlBalance),
+                },
+                target,
+              );
+              setDraft(sanitized);
+              setShowAllCardFields(false);
+              setStage('review');
+              return;
+            }
+            setStage('ready');
+            return;
+          }
+
+          const pairingLink = parsePairingQrPayload(detectedQr.data, currentOrigin);
           if (pairingLink) {
             setError(
-              "You're already connected to your computer. Now take a photo of the ID or leave card.",
+              "You're already connected to your computer. Now take a photo of the ID or leave card (or an Employee QR code).",
             );
             setStage('ready');
             return;
           }
-          if (looksLikePairingQrText(detectedQr.data) || detectedQr.coverage >= 0.18) {
+          if (
+            looksLikeEmployeeQrText(detectedQr.data) ||
+            looksLikePairingQrText(detectedQr.data) ||
+            detectedQr.coverage >= 0.18
+          ) {
             setError(
-              'That looks like a QR code rather than an ID or leave card. Take a photo of the ID or leave card instead.',
+              'That looks like an unrecognized QR code. Take a photo of an ID, leave card, or Employee QR code instead.',
             );
             setStage('ready');
             return;
@@ -303,12 +355,24 @@ export function RemotePhoneScannerView({
             <p className="text-[11px] text-slate-500 leading-tight truncate">Phone Scanner</p>
           </div>
         </div>
-        {(stage === 'ready' || stage === 'review') && (
-          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 shrink-0">
-            <Smartphone className="w-3.5 h-3.5 text-[#1E3A5F]" aria-hidden="true" />
-            <span className="hidden sm:inline">{targetMeta.label}</span>
-          </span>
-        )}
+        <div className="flex items-center gap-2 shrink-0">
+          {(stage === 'ready' || stage === 'review') && (
+            <span className="hidden sm:inline-flex items-center gap-1.5 text-xs font-medium text-slate-500">
+              <Smartphone className="w-3.5 h-3.5 text-[#1E3A5F]" aria-hidden="true" />
+              <span>{targetMeta.label}</span>
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={onExit}
+            aria-label="Return to NFA Leave Card"
+            data-testid="remote-phone-exit-button"
+            className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Exit</span>
+          </button>
+        </div>
       </header>
 
       <main className="flex-1 w-full px-4 py-6 flex flex-col items-center justify-start sm:justify-center">
@@ -408,6 +472,28 @@ export function RemotePhoneScannerView({
                 <p className="text-xs text-slate-600 leading-relaxed">{targetMeta.description}</p>
               </div>
 
+              {detectedEmployeeQr && stage === 'ready' && (
+                <div
+                  role="status"
+                  data-testid="remote-phone-employee-qr-card"
+                  className="p-3 rounded-lg bg-[#1E3A5F]/[0.06] border border-[#1E3A5F]/20 space-y-2"
+                >
+                  <p className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
+                    <QrCode className="w-4 h-4 text-[#1E3A5F] shrink-0" aria-hidden="true" />
+                    <span className="truncate">Employee QR: {detectedEmployeeQr.name}</span>
+                  </p>
+                  {onOpenEmployeeQr && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenEmployeeQr(detectedEmployeeQr.id)}
+                      className="w-full min-h-[38px] px-3 py-1.5 text-xs font-semibold text-white bg-[#1E3A5F] rounded-md hover:bg-[#294973] cursor-pointer"
+                    >
+                      Open Leave Card on This Phone
+                    </button>
+                  )}
+                </div>
+              )}
+
               {error && (
                 <div
                   role="alert"
@@ -503,7 +589,9 @@ export function RemotePhoneScannerView({
                 </p>
                 <h1 className="text-lg font-bold text-slate-900">Review &amp; Send to Computer</h1>
                 <p className="text-xs text-slate-600">
-                  Check the extracted text below and fix any typo before sending.
+                  {detectedEmployeeQr
+                    ? `Employee QR recognized for ${detectedEmployeeQr.name}. Send it to your computer or open the card right here.`
+                    : 'Check the extracted text below and fix any typo before sending.'}
                 </p>
               </div>
 
@@ -685,11 +773,24 @@ export function RemotePhoneScannerView({
                   )}
                 </button>
 
+                {detectedEmployeeQr && onOpenEmployeeQr && (
+                  <button
+                    type="button"
+                    disabled={stage === 'sending'}
+                    onClick={() => onOpenEmployeeQr(detectedEmployeeQr.id)}
+                    className="w-full min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#1E3A5F] bg-[#1E3A5F]/[0.07] border border-[#1E3A5F]/20 rounded-lg hover:bg-[#1E3A5F]/[0.13] disabled:opacity-50 transition-colors cursor-pointer"
+                  >
+                    <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Open Card on This Phone</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   disabled={stage === 'sending'}
                   onClick={() => {
                     setError(null);
+                    setDetectedEmployeeQr(null);
                     setStage('ready');
                   }}
                   className="w-full min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors cursor-pointer"
