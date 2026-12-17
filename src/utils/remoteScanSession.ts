@@ -233,6 +233,97 @@ export function isPrivatePreviewHost(hostname: string): boolean {
   );
 }
 
+export const OPEN_REMOTE_SCAN_EVENT = 'nfa-open-remote-scan';
+const MAX_PAIRING_QR_LENGTH = 2048;
+
+const TRUSTED_PAIRING_EXACT_HOSTS = new Set([
+  'nfa-leave-card-ph.ai.studio',
+  'nfa-leave-ledger.github.io',
+]);
+
+const TRUSTED_PAIRING_HOST_PATTERNS = [
+  /^nfa-leave-card-ph-[a-z0-9-]+\.asia-southeast1\.run\.app$/,
+  /^ais-(?:dev|pre|mob)-[a-z0-9-]+\.[a-z0-9-]+\.run\.app$/,
+];
+
+function isLocalHostname(hostname: string): boolean {
+  return hostname === 'localhost' || hostname === '127.0.0.1';
+}
+
+function isAllowedPairingHost(hostname: string, currentOrigin?: string): boolean {
+  const lower = hostname.trim().toLowerCase();
+  if (!lower || lower.endsWith('.')) return false;
+  if (TRUSTED_PAIRING_EXACT_HOSTS.has(lower)) return true;
+  if (TRUSTED_PAIRING_HOST_PATTERNS.some((pattern) => pattern.test(lower))) return true;
+
+  if (currentOrigin) {
+    try {
+      const originUrl = new URL(currentOrigin);
+      const originHost = originUrl.hostname.trim().toLowerCase();
+      const originSchemeOk =
+        originUrl.protocol === 'https:' ||
+        (originUrl.protocol === 'http:' && isLocalHostname(originHost));
+      if (originSchemeOk && originHost && !originHost.endsWith('.') && lower === originHost) {
+        return true;
+      }
+    } catch {
+      // Ignore invalid currentOrigin
+    }
+  }
+  return false;
+}
+
+/**
+ * Parses and strictly validates raw text decoded from a QR code.
+ * Never navigates to or returns the raw URL — only returns the verified
+ * `{ sessionId, token }` pair when the scheme, host, and credential lengths
+ * match this app's pairing contract.
+ */
+export function parsePairingQrPayload(
+  rawText: unknown,
+  currentOrigin?: string,
+): ParsedRemoteScanLink | null {
+  if (typeof rawText !== 'string') return null;
+  const trimmed = rawText.trim();
+  if (!trimmed || trimmed.length > MAX_PAIRING_QR_LENGTH) return null;
+
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(trimmed);
+  } catch {
+    return null;
+  }
+
+  if (parsedUrl.username || parsedUrl.password) return null;
+
+  const hostname = parsedUrl.hostname.trim().toLowerCase();
+  const isHttps = parsedUrl.protocol === 'https:';
+  const isLocalHttp = parsedUrl.protocol === 'http:' && isLocalHostname(hostname);
+  if (!isHttps && !isLocalHttp) return null;
+  if (!isAllowedPairingHost(hostname, currentOrigin)) return null;
+
+  return parseRemoteScanLink(parsedUrl.search, parsedUrl.hash);
+}
+
+/**
+ * Returns true when an unrecognized QR code appears to be a pairing-style link
+ * (e.g. from an untrusted host or truncated token) so we never forward it to OCR.
+ */
+export function looksLikePairingQrText(rawText: string): boolean {
+  const lower = rawText.toLowerCase();
+  return lower.includes('scansession=') || lower.includes('scantoken=');
+}
+
+export function dispatchOpenRemoteScan(link: ParsedRemoteScanLink): void {
+  if (typeof window === 'undefined') return;
+  if (!isValidScanSessionId(link.sessionId) || !isValidScanToken(link.token)) return;
+  window.dispatchEvent(
+    new CustomEvent<ParsedRemoteScanLink>(OPEN_REMOTE_SCAN_EVENT, {
+      detail: { sessionId: link.sessionId, token: link.token },
+    }),
+  );
+}
+
 export function createEmptyRemoteCredentials(): RemoteScannedCredentials {
   return {
     name: '',

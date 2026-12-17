@@ -12,6 +12,8 @@ import {
   isValidScanSessionId,
   isValidScanToken,
   isValidScanTokenHash,
+  looksLikePairingQrText,
+  parsePairingQrPayload,
   parseRemoteScanLink,
   sanitizeRemoteCredentials,
   toFullScannedCredentials,
@@ -171,4 +173,58 @@ test('isPrivatePreviewHost and formatCountdown behave predictably', () => {
   assert.equal(formatCountdown(500), '0:01');
   assert.equal(formatCountdown(0), '0:00');
   assert.equal(formatCountdown(-5000), '0:00');
+});
+
+test('parsePairingQrPayload accepts only allowlisted HTTPS/local hosts and valid session/token pairs', () => {
+  const sessionId = 'scn_' + 'a'.repeat(40);
+  const token = 'b'.repeat(48);
+  const suffix = `?scanSession=${sessionId}#scanToken=${token}`;
+
+  assert.deepEqual(
+    parsePairingQrPayload(`https://nfa-leave-card-ph.ai.studio/${suffix}`),
+    { sessionId, token },
+  );
+  assert.deepEqual(
+    parsePairingQrPayload(`  https://nfa-leave-ledger.github.io/NFA-Leave-Card/${suffix}\n`),
+    { sessionId, token },
+  );
+  assert.deepEqual(
+    parsePairingQrPayload(`https://nfa-leave-card-ph-349858158413.asia-southeast1.run.app/${suffix}`),
+    { sessionId, token },
+  );
+  assert.deepEqual(
+    parsePairingQrPayload(`https://ais-dev-abc123.asia-east1.run.app/${suffix}`),
+    { sessionId, token },
+  );
+  assert.deepEqual(
+    parsePairingQrPayload(`https://ais-pre-abc123.asia-east1.run.app/${suffix}`),
+    { sessionId, token },
+  );
+  assert.deepEqual(
+    parsePairingQrPayload(`http://localhost:3000/${suffix}`, 'http://localhost:3000'),
+    { sessionId, token },
+  );
+  assert.deepEqual(
+    parsePairingQrPayload(`https://custom.nfa.gov.ph/${suffix}`, 'https://custom.nfa.gov.ph'),
+    { sessionId, token },
+  );
+
+  // Reject untrusted hosts, subdomain spoofs, trailing dot, userinfo, and unsafe schemes
+  assert.equal(parsePairingQrPayload(`https://evil.example/${suffix}`), null);
+  assert.equal(parsePairingQrPayload(`https://nfa-leave-card-ph.ai.studio.evil.example/${suffix}`), null);
+  assert.equal(parsePairingQrPayload(`https://nfa-leave-card-ph.ai.studio./${suffix}`), null);
+  assert.equal(parsePairingQrPayload(`https://user:pass@nfa-leave-card-ph.ai.studio/${suffix}`), null);
+  assert.equal(parsePairingQrPayload(`http://nfa-leave-card-ph.ai.studio/${suffix}`), null);
+  assert.equal(parsePairingQrPayload(`http://evil.example/${suffix}`, 'http://evil.example'), null);
+  assert.equal(parsePairingQrPayload(`http://localhost:3000/${suffix}`), null);
+  assert.equal(parsePairingQrPayload(`javascript:alert(1)`), null);
+  assert.equal(parsePairingQrPayload(`data:text/html,<script>alert(1)</script>`), null);
+  assert.equal(parsePairingQrPayload(`https://nfa-leave-card-ph.ai.studio/?scanSession=${sessionId}&scanToken=${token}`), null);
+  assert.equal(parsePairingQrPayload(`https://nfa-leave-card-ph.ai.studio/?scanSession=bad#scanToken=${token}`), null);
+  assert.equal(parsePairingQrPayload('plain text qr'), null);
+  assert.equal(parsePairingQrPayload(`https://nfa-leave-card-ph.ai.studio/${suffix}&pad=${'x'.repeat(2100)}`), null);
+  assert.equal(parsePairingQrPayload(null), null);
+
+  assert.equal(looksLikePairingQrText(`https://evil.example/${suffix}`), true);
+  assert.equal(looksLikePairingQrText('https://example.com/menu'), false);
 });

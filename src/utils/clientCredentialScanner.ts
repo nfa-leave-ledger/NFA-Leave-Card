@@ -1,4 +1,5 @@
 import type { ScanTargetMode, ScannedCredentialFields } from './credentialScanner';
+import type { VideoCropRect } from './cameraCrop';
 
 const MAX_SCAN_DIMENSION_PX = 1600;
 const MAX_RAW_UPLOAD_BYTES = 25 * 1024 * 1024;
@@ -101,6 +102,7 @@ function encodeCanvasAdaptively(
   source: CanvasImageSource,
   width: number,
   height: number,
+  crop?: VideoCropRect,
 ): PreparedScanImage {
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d');
@@ -108,16 +110,21 @@ function encodeCanvasAdaptively(
     throw new Error('Browser canvas is unavailable to process this image.');
   }
 
+  const sx = crop ? crop.sx : 0;
+  const sy = crop ? crop.sy : 0;
+  const sw = crop && crop.sw > 0 ? crop.sw : width;
+  const sh = crop && crop.sh > 0 ? crop.sh : height;
+
   let bestDataUrl = '';
   for (const [maxDim, quality] of COMPRESSION_STEPS) {
-    const scale = Math.min(1, maxDim / Math.max(width, height));
-    const targetWidth = Math.max(1, Math.round(width * scale));
-    const targetHeight = Math.max(1, Math.round(height * scale));
+    const scale = Math.min(1, maxDim / Math.max(sw, sh));
+    const targetWidth = Math.max(1, Math.round(sw * scale));
+    const targetHeight = Math.max(1, Math.round(sh * scale));
     canvas.width = targetWidth;
     canvas.height = targetHeight;
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, targetWidth, targetHeight);
-    ctx.drawImage(source, 0, 0, targetWidth, targetHeight);
+    ctx.drawImage(source, sx, sy, sw, sh, 0, 0, targetWidth, targetHeight);
     bestDataUrl = canvas.toDataURL('image/jpeg', quality);
     if (bestDataUrl.length <= TARGET_MAX_DATA_URL_CHARS) {
       break;
@@ -165,13 +172,16 @@ export async function prepareCredentialScanImage(file: Blob): Promise<PreparedSc
   }
 }
 
-export function captureVideoFrameToDataUrl(video: HTMLVideoElement): PreparedScanImage {
+export function captureVideoFrameToDataUrl(
+  video: HTMLVideoElement,
+  crop?: VideoCropRect,
+): PreparedScanImage {
   const width = video.videoWidth;
   const height = video.videoHeight;
   if (!width || !height) {
     throw new Error('Camera feed is still starting. Please wait a moment and try again.');
   }
-  return encodeCanvasAdaptively(video, width, height);
+  return encodeCanvasAdaptively(video, width, height, crop);
 }
 
 function sanitizeApiBaseUrl(raw: string): string {

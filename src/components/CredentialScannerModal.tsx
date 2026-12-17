@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
-import QRCode from 'qrcode';
 import {
   AlertCircle,
   Camera,
   Check,
   Copy,
+  CreditCard,
   Loader2,
+  QrCode,
   RefreshCw,
   RotateCcw,
   ScanLine,
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { Unsubscribe } from 'firebase/firestore';
 import type { ScanTargetMode, ScannedCredentialFields } from '../utils/credentialScanner';
+import { computeViewfinderCropRect, type VideoCropRect } from '../utils/cameraCrop';
 import {
   captureVideoFrameToDataUrl,
   isStaticHostWithoutApi,
@@ -22,10 +24,16 @@ import {
   scanCredentialsFromImage,
   type PreparedScanImage,
 } from '../utils/clientCredentialScanner';
+import { generateBrandedQrDataUrl } from '../utils/qrCodeGenerator';
+import { decodeQrFromCanvasSource, decodeQrFromImageDataUrl } from '../utils/qrCodeScanner';
 import {
   SCAN_SESSION_TTL_MS,
+  dispatchOpenRemoteScan,
   formatCountdown,
   isPrivatePreviewHost,
+  looksLikePairingQrText,
+  parsePairingQrPayload,
+  type ParsedRemoteScanLink,
 } from '../utils/remoteScanSession';
 import {
   createRemoteScanSession,
@@ -44,6 +52,11 @@ interface CredentialScannerModalProps {
 }
 
 type CaptureView = 'choose' | 'camera' | 'preview' | 'phone';
+type CameraMode = 'card' | 'qr';
+type ScanSourceMode = CameraMode | 'upload';
+
+const NON_PAIRING_QR_MESSAGE =
+  "That looks like a QR code rather than an ID or leave card. To connect to a computer, scan the QR code shown under 'Scan with Phone'.";
 
 export function CredentialScannerModal({
   isOpen,
@@ -54,6 +67,7 @@ export function CredentialScannerModal({
   onDetected,
 }: CredentialScannerModalProps) {
   const [view, setView] = useState<CaptureView>('choose');
+  const [cameraMode, setCameraMode] = useState<CameraMode>('card');
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [isStartingCamera, setIsStartingCamera] = useState(false);
   const [isScanning, setIsScanning] = useState(false);
@@ -73,15 +87,19 @@ export function CredentialScannerModal({
     typeof window !== 'undefined' && isPrivatePreviewHost(window.location.hostname);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const videoContainerRef = useRef<HTMLDivElement | null>(null);
+  const guideFrameRef = useRef<HTMLDivElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const nativeCameraInputRef = useRef<HTMLInputElement | null>(null);
   const lastPreparedRef = useRef<PreparedScanImage | null>(null);
+  const lastSourceModeRef = useRef<ScanSourceMode>('upload');
   const scanRequestIdRef = useRef(0);
   const isOpenRef = useRef(isOpen);
   const activeSessionIdRef = useRef<string | null>(null);
   const unsubscribeSessionRef = useRef<Unsubscribe | null>(null);
   const hasDeliveredRemoteRef = useRef(false);
+  const hasDispatchedPairingRef = useRef(false);
   const copyTimerRef = useRef<number | null>(null);
 
   const stopCameraStream = useCallback(() => {
@@ -124,8 +142,11 @@ export function CredentialScannerModal({
     }
     scanRequestIdRef.current += 1;
     lastPreparedRef.current = null;
+    lastSourceModeRef.current = 'upload';
     hasDeliveredRemoteRef.current = false;
+    hasDispatchedPairingRef.current = false;
     setView('choose');
+    setCameraMode('card');
     setIsStartingCamera(false);
     setIsScanning(false);
     setIsDragging(false);
@@ -205,15 +226,7 @@ export function CredentialScannerModal({
         return;
       }
 
-      const dataUrl = await QRCode.toDataURL(session.url, {
-        width: 240,
-        margin: 2,
-        errorCorrectionLevel: 'M',
-        color: {
-          dark: '#1E3A5F',
-          light: '#FFFFFF',
-        },
-      });
+      const dataUrl = await generateBrandedQrDataUrl(session.url);
       if (!isOpenRef.current || scanRequestIdRef.current !== requestId) {
         void deleteRemoteScanSession(session.sessionId);
         return;
@@ -291,13 +304,51 @@ export function CredentialScannerModal({
     }
   };
 
+  const openDetectedPairingLink = useCallback(
+    (link: ParsedRemoteScanLink) => {
+      if (hasDispatchedPairingRef.current) return;
+      hasDispatchedPairingRef.current = true;
+      handleCloseModal();
+      dispatchOpenRemoteScan(link);
+    },
+    [handleCloseModal],
+  );
+
+  const getActiveViewfinderCrop = useCallback((paddingRatio: number): VideoCropRect | undefined => {
+    const video = videoRef.current;
+    const container = videoContainerRef.current;
+    const guide = guideFrameRef.current;
+    if (!video || !video.videoWidth || !video.videoHeight || !container || !guide) {
+      return undefined;
+    }
+    const containerRect = container.getBoundingClientRect();
+    const guideRect = guide.getBoundingClientRect();
+    if (containerRect.width <= 0 || containerRect.height <= 0) {
+      return undefined;
+    }
+    return computeViewfinderCropRect({
+      videoWidth: video.videoWidth,
+      videoHeight: video.videoHeight,
+      containerWidth: containerRect.width,
+      containerHeight: containerRect.height,
+      frameLeft: guideRect.left - containerRect.left,
+      frameTop: guideRect.top - containerRect.top,
+      frameWidth: guideRect.width,
+      frameHeight: guideRect.height,
+      paddingRatio,
+    });
+  }, []);
+
   const startCamera = useCallback(
-    async (preferredFacing: 'environment' | 'user') => {
+    async (preferredFacing: 'environment' | 'user', nextMode?: CameraMode) => {
       if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
         setError('Live camera access is unavailable in this browser. Please upload an image instead.');
         return;
       }
 
+      if (nextMode) {
+        setCameraMode(nextMode);
+      }
       stopCameraStream();
       setError(null);
       setIsStartingCamera(true);
@@ -308,7 +359,6 @@ export function CredentialScannerModal({
           video: {
             facingMode: { ideal: preferredFacing },
             width: { ideal: 1280 },
-            height: { ideal: 720 },
           },
           audio: false,
         });
@@ -340,22 +390,120 @@ export function CredentialScannerModal({
     [stopCameraStream],
   );
 
+  // Ensure the stream attaches cleanly even when getUserMedia resolves before the <video> ref commits.
+  useEffect(() => {
+    if (!isOpen || view !== 'camera' || !streamRef.current || !videoRef.current) return;
+    if (videoRef.current.srcObject !== streamRef.current) {
+      videoRef.current.srcObject = streamRef.current;
+      void videoRef.current.play().catch(() => {
+        // Autoplay promise can resolve cleanly via attributes
+      });
+    }
+  }, [isOpen, isStartingCamera, view]);
+
+  // Continuously scan the centered viewfinder for a valid pairing QR code while the camera is open.
+  useEffect(() => {
+    if (!isOpen || view !== 'camera' || isStartingCamera || isScanning) {
+      return;
+    }
+    let cancelled = false;
+    let timerId: number | null = null;
+    const scratchCanvas = document.createElement('canvas');
+    const intervalMs = cameraMode === 'qr' ? 240 : 480;
+
+    const tick = async () => {
+      if (cancelled || hasDispatchedPairingRef.current) return;
+      const video = videoRef.current;
+      if (video && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+        const crop = getActiveViewfinderCrop(cameraMode === 'qr' ? 0.14 : 0.08) ?? {
+          sx: 0,
+          sy: 0,
+          sw: video.videoWidth,
+          sh: video.videoHeight,
+        };
+        try {
+          const detected = await decodeQrFromCanvasSource(video, crop, {
+            maxDim: cameraMode === 'qr' ? 560 : 480,
+            attemptBoth: false,
+            reuseCanvas: scratchCanvas,
+          });
+          if (!cancelled && detected) {
+            const pairingLink = parsePairingQrPayload(detected.data, window.location.origin);
+            if (pairingLink) {
+              openDetectedPairingLink(pairingLink);
+              return;
+            }
+          }
+        } catch {
+          // Ignore transient frame decoding errors while focusing
+        }
+      }
+      if (!cancelled && !hasDispatchedPairingRef.current) {
+        timerId = window.setTimeout(() => void tick(), intervalMs);
+      }
+    };
+
+    timerId = window.setTimeout(() => void tick(), 200);
+    return () => {
+      cancelled = true;
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+      }
+    };
+  }, [cameraMode, getActiveViewfinderCrop, isOpen, isScanning, isStartingCamera, openDetectedPairingLink, view]);
+
   const runScan = useCallback(
-    async (prepared: PreparedScanImage) => {
+    async (prepared: PreparedScanImage, sourceMode: ScanSourceMode = 'upload') => {
       const requestId = ++scanRequestIdRef.current;
       lastPreparedRef.current = prepared;
+      lastSourceModeRef.current = sourceMode;
       stopCameraStream();
       setPreviewUrl(prepared.imageDataUrl);
       setView('preview');
       setError(null);
       setScanStatus(
-        usingStaticOnDeviceMode
-          ? 'Using on-device text scanner...'
-          : 'Reading credentials from photo...',
+        sourceMode === 'qr'
+          ? 'Checking QR code...'
+          : usingStaticOnDeviceMode
+            ? 'Using on-device text scanner...'
+            : 'Reading credentials from photo...',
       );
       setIsScanning(true);
 
       try {
+        // Check locally for a QR code first so pairing QR images connect right away
+        // without sending the photo or session token to the credential scanner API.
+        const detectedQr = await decodeQrFromImageDataUrl(prepared.imageDataUrl).catch(() => null);
+        if (!isOpenRef.current || scanRequestIdRef.current !== requestId) {
+          return;
+        }
+        if (detectedQr) {
+          const pairingLink = parsePairingQrPayload(
+            detectedQr.data,
+            typeof window !== 'undefined' ? window.location.origin : undefined,
+          );
+          if (pairingLink) {
+            setIsScanning(false);
+            openDetectedPairingLink(pairingLink);
+            return;
+          }
+          if (
+            sourceMode === 'qr' ||
+            looksLikePairingQrText(detectedQr.data) ||
+            detectedQr.coverage >= 0.18
+          ) {
+            setError(NON_PAIRING_QR_MESSAGE);
+            return;
+          }
+        }
+
+        if (sourceMode === 'qr') {
+          setError(
+            "No QR code was detected inside the square. Hold the phone steady so the entire QR code fits inside the box, or tap 'ID / Card' to scan an ID.",
+          );
+          return;
+        }
+
         const result = await scanCredentialsFromImage({
           imageDataUrl: prepared.imageDataUrl,
           mimeType: prepared.mimeType,
@@ -373,9 +521,11 @@ export function CredentialScannerModal({
 
         if (result.detectedCount === 0) {
           setError(
-            result.source === 'browser-ocr'
-              ? 'On-device scanning could not read clear text from this photo. Printed IDs and typed cards work best here; for handwritten leave cards, use the live published app server or type the details manually.'
-              : 'No readable credentials were detected in this image. Please capture a closer, well-lit photo or try another image.',
+            detectedQr
+              ? NON_PAIRING_QR_MESSAGE
+              : result.source === 'browser-ocr'
+                ? 'On-device scanning could not read clear text from this photo. Printed IDs and typed cards work best here; for handwritten leave cards, use the live published app server or type the details manually.'
+                : 'No readable credentials were detected in this image. Please capture a closer, well-lit photo or try another image.',
           );
           return;
         }
@@ -397,7 +547,7 @@ export function CredentialScannerModal({
         }
       }
     },
-    [onClose, onDetected, stopCameraStream, target, usingStaticOnDeviceMode],
+    [onClose, onDetected, openDetectedPairingLink, stopCameraStream, target, usingStaticOnDeviceMode],
   );
 
   const handleFile = async (file: File | undefined) => {
@@ -406,7 +556,7 @@ export function CredentialScannerModal({
     setIsScanning(true);
     try {
       const prepared = await prepareCredentialScanImage(file);
-      await runScan(prepared);
+      await runScan(prepared, 'upload');
     } catch (err) {
       setIsScanning(false);
       setError(err instanceof Error ? err.message : 'Unable to process that image.');
@@ -430,8 +580,9 @@ export function CredentialScannerModal({
   const handleCaptureCameraFrame = async () => {
     if (!videoRef.current || isScanning) return;
     try {
-      const captured = captureVideoFrameToDataUrl(videoRef.current);
-      await runScan(captured);
+      const crop = getActiveViewfinderCrop(cameraMode === 'qr' ? 0.06 : 0.02);
+      const captured = captureVideoFrameToDataUrl(videoRef.current, crop);
+      await runScan(captured, cameraMode);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not capture photo from camera.');
     }
@@ -545,7 +696,7 @@ export function CredentialScannerModal({
                 <div className="mt-4 flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-2.5">
                   <button
                     type="button"
-                    onClick={() => void startCamera(facingMode)}
+                    onClick={() => void startCamera(facingMode, 'card')}
                     disabled={isScanning}
                     data-testid="credential-open-camera-button"
                     className="min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#1E3A5F] rounded-lg hover:bg-[#294973] active:bg-[#162D4A] disabled:opacity-60 transition-colors cursor-pointer"
@@ -567,18 +718,30 @@ export function CredentialScannerModal({
                 </div>
 
                 <div className="mt-4 pt-3.5 border-t border-slate-200/90">
-                  <button
-                    type="button"
-                    onClick={() => void startPhoneSession()}
-                    disabled={isScanning}
-                    data-testid="credential-phone-scan-button"
-                    className="w-full sm:w-auto min-h-[40px] inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-[#1E3A5F] bg-[#1E3A5F]/[0.07] border border-[#1E3A5F]/20 rounded-lg hover:bg-[#1E3A5F]/[0.13] hover:border-[#1E3A5F]/35 disabled:opacity-60 transition-colors cursor-pointer"
-                  >
-                    <Smartphone className="w-4 h-4" aria-hidden="true" />
-                    <span>Scan with Phone</span>
-                  </button>
-                  <p className="text-[11px] text-slate-500 mt-1.5">
-                    Scan a QR code with your smartphone to capture the photo and auto-fill here.
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void startPhoneSession()}
+                      disabled={isScanning}
+                      data-testid="credential-phone-scan-button"
+                      className="min-h-[40px] inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-[#1E3A5F] bg-[#1E3A5F]/[0.07] border border-[#1E3A5F]/20 rounded-lg hover:bg-[#1E3A5F]/[0.13] hover:border-[#1E3A5F]/35 disabled:opacity-60 transition-colors cursor-pointer"
+                    >
+                      <Smartphone className="w-4 h-4" aria-hidden="true" />
+                      <span>Scan with Phone</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void startCamera(facingMode, 'qr')}
+                      disabled={isScanning}
+                      data-testid="credential-scan-qr-button"
+                      className="min-h-[40px] inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 hover:border-slate-400 disabled:opacity-60 transition-colors cursor-pointer"
+                    >
+                      <QrCode className="w-4 h-4 text-[#1E3A5F]" aria-hidden="true" />
+                      <span>Scan QR Code</span>
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-1.5 max-w-sm mx-auto leading-relaxed">
+                    On a computer, tap <span className="font-medium text-slate-700">Scan with Phone</span>. On a phone, tap <span className="font-medium text-slate-700">Scan QR Code</span> (or use your phone&apos;s Camera app).
                   </p>
                 </div>
 
@@ -620,11 +783,11 @@ export function CredentialScannerModal({
                     <div className="relative inline-flex items-center justify-center p-2.5 bg-white border border-slate-200 rounded-xl shadow-xs">
                       <img
                         src={qrDataUrl}
-                        alt="QR code to scan credentials with your phone"
-                        width={200}
-                        height={200}
+                        alt="NFA QR code to scan credentials with your phone"
+                        width={224}
+                        height={224}
                         data-testid="remote-scan-qr-image"
-                        className={`block w-[200px] h-[200px] ${
+                        className={`block w-[224px] h-[224px] ${
                           isSessionExpired ? 'opacity-20 blur-[2px]' : ''
                         }`}
                       />
@@ -657,7 +820,9 @@ export function CredentialScannerModal({
                           : `Waiting for your phone · Expires in ${formatCountdown(remainingMs)}`}
                       </p>
                       <p className="text-xs text-slate-600 max-w-sm mx-auto leading-relaxed">
-                        1. Scan with your phone camera · 2. Take or upload a photo · 3. Tap{' '}
+                        1. Scan with your phone&apos;s camera (or tap{' '}
+                        <span className="font-semibold text-slate-800">Scan QR Code</span> in the
+                        app) · 2. Take or upload a photo · 3. Tap{' '}
                         <span className="font-semibold text-slate-800">Send to Computer</span>.
                       </p>
                     </div>
@@ -758,8 +923,55 @@ export function CredentialScannerModal({
           )}
 
           {view === 'camera' && (
-            <div className="space-y-3.5">
-              <div className="relative rounded-xl overflow-hidden bg-slate-950 aspect-video flex items-center justify-center border border-slate-300">
+            <div className="space-y-3">
+              <div
+                role="tablist"
+                aria-label="Camera scan mode"
+                className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-100 border border-slate-200"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={cameraMode === 'card'}
+                  data-testid="camera-mode-card"
+                  onClick={() => {
+                    setCameraMode('card');
+                    setError(null);
+                  }}
+                  className={`min-h-[36px] inline-flex items-center justify-center gap-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                    cameraMode === 'card'
+                      ? 'bg-white text-[#1E3A5F] shadow-xs border border-slate-200/80'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <CreditCard className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>ID / Card</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={cameraMode === 'qr'}
+                  data-testid="camera-mode-qr"
+                  onClick={() => {
+                    setCameraMode('qr');
+                    setError(null);
+                  }}
+                  className={`min-h-[36px] inline-flex items-center justify-center gap-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                    cameraMode === 'qr'
+                      ? 'bg-white text-[#1E3A5F] shadow-xs border border-slate-200/80'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>QR Code</span>
+                </button>
+              </div>
+
+              <div
+                ref={videoContainerRef}
+                data-testid="credential-camera-viewport"
+                className="relative mx-auto w-full aspect-[4/5] sm:aspect-[4/3] max-h-[54vh] rounded-xl overflow-hidden bg-slate-950 flex items-center justify-center border border-slate-300"
+              >
                 <video
                   ref={videoRef}
                   playsInline
@@ -774,7 +986,30 @@ export function CredentialScannerModal({
                   </div>
                 )}
                 {!isStartingCamera && (
-                  <div className="pointer-events-none absolute inset-4 border-2 border-white/50 rounded-lg" />
+                  <div className="pointer-events-none absolute inset-0 flex items-center justify-center pb-8">
+                    <div
+                      ref={guideFrameRef}
+                      data-testid="credential-camera-guide"
+                      data-mode={cameraMode}
+                      className={`relative border border-white/55 shadow-[0_0_0_9999px_rgba(15,23,42,0.62)] transition-[width,height,border-radius] duration-150 ${
+                        cameraMode === 'qr'
+                          ? 'w-[62%] max-w-[232px] aspect-square rounded-2xl'
+                          : 'w-[88%] max-w-[380px] aspect-[1.58/1] max-h-[68%] rounded-xl'
+                      }`}
+                    >
+                      <span className="absolute -top-0.5 -left-0.5 w-6 h-6 border-t-[3px] border-l-[3px] border-white rounded-tl-xl" />
+                      <span className="absolute -top-0.5 -right-0.5 w-6 h-6 border-t-[3px] border-r-[3px] border-white rounded-tr-xl" />
+                      <span className="absolute -bottom-0.5 -left-0.5 w-6 h-6 border-b-[3px] border-l-[3px] border-white rounded-bl-xl" />
+                      <span className="absolute -bottom-0.5 -right-0.5 w-6 h-6 border-b-[3px] border-r-[3px] border-white rounded-br-xl" />
+                    </div>
+                    <p className="absolute bottom-3 inset-x-3 text-center">
+                      <span className="inline-block px-3 py-1 rounded-md bg-slate-950/80 text-[11px] font-medium text-white/95">
+                        {cameraMode === 'qr'
+                          ? 'Center the QR code in the square — connects automatically'
+                          : 'Fit the ID or card inside the box — only this area is captured'}
+                      </span>
+                    </p>
+                  </div>
                 )}
               </div>
 
@@ -800,7 +1035,7 @@ export function CredentialScannerModal({
                     className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 disabled:opacity-50 transition-colors cursor-pointer"
                   >
                     <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Switch Camera</span>
+                    <span>Flip</span>
                   </button>
 
                   <button
@@ -811,7 +1046,7 @@ export function CredentialScannerModal({
                     className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#1E3A5F] rounded-md hover:bg-[#294973] disabled:opacity-50 transition-colors cursor-pointer"
                   >
                     <Camera className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Capture &amp; Scan</span>
+                    <span>{cameraMode === 'qr' ? 'Scan QR Now' : 'Capture & Scan'}</span>
                   </button>
                 </div>
               </div>
@@ -864,7 +1099,7 @@ export function CredentialScannerModal({
                       type="button"
                       onClick={() => {
                         if (lastPreparedRef.current) {
-                          void runScan(lastPreparedRef.current);
+                          void runScan(lastPreparedRef.current, lastSourceModeRef.current);
                         }
                       }}
                       data-testid="credential-retry-scan-button"

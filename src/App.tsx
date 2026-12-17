@@ -94,7 +94,10 @@ import type { EmployeeNameSession } from './utils/employeeNameAuth';
 import { maskEmailAddress, normalizeEmail } from './utils/firestorePayloads';
 import { getSafeAvatarSrc } from './utils/profileHelpers';
 import {
+  OPEN_REMOTE_SCAN_EVENT,
   hasMalformedRemoteScanParam,
+  isValidScanSessionId,
+  isValidScanToken,
   parseRemoteScanLink,
   type ParsedRemoteScanLink,
 } from './utils/remoteScanSession';
@@ -144,6 +147,19 @@ export default function App() {
     }
     return null;
   });
+
+  useEffect(() => {
+    const handleOpenRemoteScan = (event: Event) => {
+      const detail = (event as CustomEvent<unknown>).detail;
+      if (!detail || typeof detail !== 'object') return;
+      const { sessionId, token } = detail as Partial<ParsedRemoteScanLink>;
+      if (isValidScanSessionId(sessionId) && isValidScanToken(token)) {
+        setRemoteScanLink({ sessionId, token });
+      }
+    };
+    window.addEventListener(OPEN_REMOTE_SCAN_EVENT, handleOpenRemoteScan);
+    return () => window.removeEventListener(OPEN_REMOTE_SCAN_EVENT, handleOpenRemoteScan);
+  }, []);
 
   if (remoteScanLink) {
     return (

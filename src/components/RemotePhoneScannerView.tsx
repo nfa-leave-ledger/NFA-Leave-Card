@@ -20,6 +20,7 @@ import {
   scanCredentialsFromImage,
   type PreparedScanImage,
 } from '../utils/clientCredentialScanner';
+import { decodeQrFromImageDataUrl } from '../utils/qrCodeScanner';
 import {
   REMOTE_CREDENTIAL_MAX_LENGTHS,
   countDetectedRemoteFields,
@@ -28,6 +29,8 @@ import {
   getRemoteScanTargetMeta,
   isValidScanSessionId,
   isValidScanToken,
+  looksLikePairingQrText,
+  parsePairingQrPayload,
   sanitizeRemoteCredentials,
   type RemoteCredentialKey,
   type RemoteScannedCredentials,
@@ -155,6 +158,29 @@ export function RemotePhoneScannerView({
       setStage('scanning');
 
       try {
+        const detectedQr = await decodeQrFromImageDataUrl(prepared.imageDataUrl).catch(() => null);
+        if (!mountedRef.current || requestIdRef.current !== reqId) return;
+        if (detectedQr) {
+          const pairingLink = parsePairingQrPayload(
+            detectedQr.data,
+            typeof window !== 'undefined' ? window.location.origin : undefined,
+          );
+          if (pairingLink) {
+            setError(
+              "You're already connected to your computer. Now take a photo of the ID or leave card.",
+            );
+            setStage('ready');
+            return;
+          }
+          if (looksLikePairingQrText(detectedQr.data) || detectedQr.coverage >= 0.18) {
+            setError(
+              'That looks like a QR code rather than an ID or leave card. Take a photo of the ID or leave card instead.',
+            );
+            setStage('ready');
+            return;
+          }
+        }
+
         const result = await scanCredentialsFromImage({
           imageDataUrl: prepared.imageDataUrl,
           mimeType: prepared.mimeType,
@@ -175,11 +201,13 @@ export function RemotePhoneScannerView({
 
         if (count === 0) {
           setError(
-            target === 'admin-auth'
-              ? 'No email or name was detected in this photo. (Passwords are never sent from your phone.) Try a clearer photo or type on your computer.'
-              : result.source === 'browser-ocr'
-                ? 'On-device scanning could not read clear text from this photo. Try a closer, well-lit shot of printed text, or open the published app link.'
-                : 'No readable details were found in this photo. Take a closer, well-lit photo and try again.',
+            detectedQr
+              ? 'Only a QR code was detected here. Take a photo showing the text on the ID or leave card instead.'
+              : target === 'admin-auth'
+                ? 'No email or name was detected in this photo. (Passwords are never sent from your phone.) Try a clearer photo or type on your computer.'
+                : result.source === 'browser-ocr'
+                  ? 'On-device scanning could not read clear text from this photo. Try a closer, well-lit shot of printed text, or open the published app link.'
+                  : 'No readable details were found in this photo. Take a closer, well-lit photo and try again.',
           );
           setStage('ready');
           return;
