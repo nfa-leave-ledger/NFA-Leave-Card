@@ -1,5 +1,14 @@
 import { initializeApp } from 'firebase/app';
-import { GoogleAuthProvider, getAuth } from 'firebase/auth';
+import {
+  GoogleAuthProvider,
+  browserLocalPersistence,
+  browserPopupRedirectResolver,
+  browserSessionPersistence,
+  getAuth,
+  indexedDBLocalPersistence,
+  initializeAuth,
+  type Auth,
+} from 'firebase/auth';
 import {
   doc,
   getDocFromServer,
@@ -29,8 +38,27 @@ function createFirestoreClient(): Firestore {
   }
 }
 
+function createAuthClient(): Auth {
+  try {
+    // Prefer localStorage persistence over IndexedDB so Auth uses native storage events
+    // instead of 800ms IndexedDB cross-tab polling (which can log DB_TIMEOUT warnings
+    // when background tabs or preview iframes are suspended), while still migrating any
+    // existing IndexedDB session automatically.
+    return initializeAuth(app, {
+      popupRedirectResolver: browserPopupRedirectResolver,
+      persistence: [
+        browserLocalPersistence,
+        browserSessionPersistence,
+        indexedDBLocalPersistence,
+      ],
+    });
+  } catch {
+    return getAuth(app);
+  }
+}
+
 export const db = createFirestoreClient();
-export const auth = getAuth(app);
+export const auth = createAuthClient();
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({
   prompt: 'select_account',
