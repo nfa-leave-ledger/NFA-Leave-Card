@@ -18,9 +18,12 @@ export interface PreparedScanImage {
   mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
 }
 
+export type CredentialScanSource = 'server' | 'browser-ocr';
+
 export interface ScanCredentialsApiResponse {
   credentials: ScannedCredentialFields;
   detectedCount: number;
+  source: CredentialScanSource;
 }
 
 interface DecodedImage {
@@ -171,43 +174,121 @@ export function captureVideoFrameToDataUrl(video: HTMLVideoElement): PreparedSca
   return encodeCanvasAdaptively(video, width, height);
 }
 
-export function resolveScanEndpointUrl(): string {
-  const configuredBase = (
-    (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL ?? ''
-  ).trim();
+function sanitizeApiBaseUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    const isHttps = parsed.protocol === 'https:';
+    const isLocalHttp =
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+    if (!isHttps && !isLocalHttp) return '';
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    return `${parsed.origin}${cleanPath === '/' ? '' : cleanPath}`;
+  } catch {
+    return '';
+  }
+}
+
+export function getConfiguredApiBaseUrl(): string {
+  const raw =
+    (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL ?? '';
+  return sanitizeApiBaseUrl(raw);
+}
+
+export function resolveScanEndpointUrl(overrideBaseUrl?: string): string {
+  const configuredBase =
+    overrideBaseUrl !== undefined ? sanitizeApiBaseUrl(overrideBaseUrl) : getConfiguredApiBaseUrl();
   if (configuredBase) {
-    return `${configuredBase.replace(/\/+$/, '')}/api/scan-credentials`;
+    return `${configuredBase}/api/scan-credentials`;
   }
   return '/api/scan-credentials';
+}
+
+export function isStaticHostWithoutApi(hostnameOverride?: string, overrideBaseUrl?: string): boolean {
+  const configuredBase =
+    overrideBaseUrl !== undefined ? sanitizeApiBaseUrl(overrideBaseUrl) : getConfiguredApiBaseUrl();
+  if (configuredBase) return false;
+  const host =
+    hostnameOverride ?? (typeof window !== 'undefined' ? window.location.hostname : '');
+  return /\.github\.io$/i.test(host.trim());
+}
+
+function isCrossOriginEndpoint(endpoint: string): boolean {
+  if (typeof window === 'undefined' || endpoint.startsWith('/')) return false;
+  try {
+    return new URL(endpoint).origin !== window.location.origin;
+  } catch {
+    return false;
+  }
+}
+
+async function runBrowserOcrFallback(params: {
+  imageDataUrl: string;
+  target: ScanTargetMode;
+  onStatus?: (message: string) => void;
+}): Promise<ScanCredentialsApiResponse> {
+  const { scanCredentialsInBrowser } = await import('./browserOcrScanner');
+  const result = await scanCredentialsInBrowser({
+    imageDataUrl: params.imageDataUrl,
+    target: params.target,
+    onStatus: params.onStatus,
+  });
+  return {
+    credentials: result.credentials,
+    detectedCount: result.detectedCount,
+    source: 'browser-ocr',
+  };
 }
 
 export async function scanCredentialsFromImage(params: {
   imageDataUrl: string;
   mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
   target: ScanTargetMode;
+  onStatus?: (message: string) => void;
 }): Promise<ScanCredentialsApiResponse> {
+  if (isStaticHostWithoutApi()) {
+    params.onStatus?.('Using on-device text scanner on this static host...');
+    return runBrowserOcrFallback(params);
+  }
+
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     throw new Error('You appear to be offline. Connect to the internet to scan an image.');
   }
 
+  const endpoint = resolveScanEndpointUrl();
+  const hasExplicitApiBase = Boolean(getConfiguredApiBaseUrl());
+  const crossOrigin = isCrossOriginEndpoint(endpoint);
   const controller = new AbortController();
   const timeoutId = globalThis.setTimeout(() => controller.abort(), SCAN_REQUEST_TIMEOUT_MS);
 
+  params.onStatus?.('Reading credentials from photo...');
+
   let response: Response;
   try {
-    response = await fetch(resolveScanEndpointUrl(), {
+    response = await fetch(endpoint, {
       method: 'POST',
-      credentials: 'same-origin',
+      credentials: crossOrigin ? 'omit' : 'same-origin',
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
       },
-      body: JSON.stringify(params),
+      body: JSON.stringify({
+        imageDataUrl: params.imageDataUrl,
+        mimeType: params.mimeType,
+        target: params.target,
+      }),
       signal: controller.signal,
     });
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
       throw new Error('Scanning timed out. Please try again with a closer, well-lit photo.');
+    }
+    if (hasExplicitApiBase) {
+      throw new Error(
+        'Could not reach the configured live scan server. Make sure VITE_API_BASE_URL points to your public published app link and try again.',
+      );
     }
     throw new Error(
       'Could not reach the scanner service. Check your connection and try again.',
@@ -225,12 +306,16 @@ export async function scanCredentialsFromImage(params: {
   };
 
   if (!response.ok) {
+    if ((response.status === 404 || response.status === 405) && !isJson && !hasExplicitApiBase) {
+      params.onStatus?.('No live scan server here — switching to on-device text scanner...');
+      return runBrowserOcrFallback(params);
+    }
     if (payload.error) {
       throw new Error(payload.error);
     }
     if ((response.status === 404 || response.status === 405) && !isJson) {
       throw new Error(
-        'Image scanning needs the live app server and is unavailable on static hosting (such as GitHub Pages). Open the live published app link to scan photos, or type the details manually.',
+        'The configured scan server returned no scan endpoint. Check VITE_API_BASE_URL or open the live published app link.',
       );
     }
     if ((response.status === 401 || response.status === 403) && !isJson) {
@@ -253,6 +338,10 @@ export async function scanCredentialsFromImage(params: {
   }
 
   if (!isJson || !payload.credentials) {
+    if (!hasExplicitApiBase) {
+      params.onStatus?.('No live scan server here — switching to on-device text scanner...');
+      return runBrowserOcrFallback(params);
+    }
     throw new Error(
       'Image scanning is unavailable from this host because the server did not return scan data. Open the live published app link or enter the details manually.',
     );
@@ -261,5 +350,6 @@ export async function scanCredentialsFromImage(params: {
   return {
     credentials: payload.credentials,
     detectedCount: Number(payload.detectedCount ?? 0),
+    source: 'server',
   };
 }

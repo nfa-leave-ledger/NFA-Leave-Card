@@ -22,8 +22,12 @@ function resolveServerPort(): number {
 
 const PORT = resolveServerPort();
 const ROOT_DIR = import.meta.dirname;
-const GEMINI_PRIMARY_SCAN_MODEL = 'gemini-4-hydrogen';
-const GEMINI_FALLBACK_SCAN_MODEL = 'gemini-3.5-flash-lite';
+const GEMINI_PRIMARY_SCAN_MODEL = 'gemini-3.5-flash-lite';
+const GEMINI_FALLBACK_SCAN_MODEL = 'gemini-4-hydrogen';
+const DEFAULT_ALLOWED_SCAN_ORIGINS = ['https://nfa-leave-ledger.github.io'];
+const SCAN_RATE_WINDOW_MS = 5 * 60 * 1000;
+const SCAN_RATE_MAX_REQUESTS = 20;
+const SCAN_RATE_MAX_TRACKED_IPS = 5_000;
 
 const DEV_VITE_CLIENT_SHIM = `import "/node_modules/vite/dist/client/env.mjs";
 
@@ -308,6 +312,104 @@ function isTransientScanError(err: unknown): boolean {
   );
 }
 
+function withHardTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`Scan attempt timeout after ${timeoutMs}ms (DEADLINE_EXCEEDED).`));
+    }, timeoutMs);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+function normalizeOrigin(raw: string, allowLoopbackHttp: boolean): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    const isHttps = parsed.protocol === 'https:';
+    const isLocalHttp =
+      allowLoopbackHttp &&
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+    if (!isHttps && !isLocalHttp) return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+function buildAllowedScanOrigins(): Set<string> {
+  const isProd = process.env.NODE_ENV === 'production';
+  const allowLoopbackHttp = !isProd;
+  const configured = (process.env.ALLOWED_SCAN_ORIGINS ?? '')
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  const candidates = [
+    ...DEFAULT_ALLOWED_SCAN_ORIGINS,
+    ...configured,
+    ...(process.env.APP_URL ? [process.env.APP_URL] : []),
+  ];
+  const allowed = new Set<string>();
+  for (const candidate of candidates) {
+    const origin = normalizeOrigin(candidate, allowLoopbackHttp);
+    if (origin) allowed.add(origin);
+  }
+  return allowed;
+}
+
+function isSameHostOrigin(origin: string, req: Request): boolean {
+  const forwardedHost = req.header('x-forwarded-host')?.split(',')[0]?.trim();
+  const host = forwardedHost || req.header('host')?.trim();
+  if (!host) return false;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    if (req.protocol === 'https' && parsed.protocol !== 'https:') return false;
+    return parsed.host.toLowerCase() === host.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+function createScanRateLimiter() {
+  const buckets = new Map<string, { count: number; resetAt: number }>();
+  return function checkRateLimit(ip: string): { allowed: boolean; retryAfterSec: number } {
+    const now = Date.now();
+    if (buckets.size >= SCAN_RATE_MAX_TRACKED_IPS) {
+      for (const [key, entry] of buckets) {
+        if (entry.resetAt <= now) buckets.delete(key);
+      }
+      if (buckets.size >= SCAN_RATE_MAX_TRACKED_IPS) {
+        const oldestKey = buckets.keys().next().value;
+        if (oldestKey !== undefined) buckets.delete(oldestKey);
+      }
+    }
+    const existing = buckets.get(ip);
+    if (!existing || existing.resetAt <= now) {
+      buckets.set(ip, { count: 1, resetAt: now + SCAN_RATE_WINDOW_MS });
+      return { allowed: true, retryAfterSec: 0 };
+    }
+    if (existing.count >= SCAN_RATE_MAX_REQUESTS) {
+      return {
+        allowed: false,
+        retryAfterSec: Math.max(1, Math.ceil((existing.resetAt - now) / 1000)),
+      };
+    }
+    existing.count += 1;
+    return { allowed: true, retryAfterSec: 0 };
+  };
+}
+
 async function generateCredentialScan(
   mimeType: 'image/jpeg' | 'image/png' | 'image/webp',
   base64Data: string,
@@ -318,9 +420,9 @@ async function generateCredentialScan(
     thinkingLevel: 'low' | 'minimal';
     timeoutMs: number;
   }[] = [
-    { model: GEMINI_PRIMARY_SCAN_MODEL, thinkingLevel: 'low', timeoutMs: 20_000 },
-    { model: GEMINI_FALLBACK_SCAN_MODEL, thinkingLevel: 'minimal', timeoutMs: 18_000 },
-    { model: GEMINI_FALLBACK_SCAN_MODEL, thinkingLevel: 'minimal', timeoutMs: 16_000 },
+    { model: GEMINI_PRIMARY_SCAN_MODEL, thinkingLevel: 'low', timeoutMs: 16_000 },
+    { model: GEMINI_PRIMARY_SCAN_MODEL, thinkingLevel: 'minimal', timeoutMs: 14_000 },
+    { model: GEMINI_FALLBACK_SCAN_MODEL, thinkingLevel: 'low', timeoutMs: 20_000 },
   ];
 
   let lastError: unknown;
@@ -328,31 +430,34 @@ async function generateCredentialScan(
     const plan = attempts[i];
     try {
       const ai = getGeminiClient(plan.timeoutMs);
-      const interaction = await ai.interactions.create({
-        model: plan.model,
-        store: false,
-        system_instruction:
-          'Extract structured employee and login credentials from images accurately without fabricating missing fields. Return JSON matching the requested schema only.',
-        input: [
-          {
-            type: 'image',
-            mime_type: mimeType,
-            data: base64Data,
+      const interaction = await withHardTimeout(
+        ai.interactions.create({
+          model: plan.model,
+          store: false,
+          system_instruction:
+            'Extract structured employee and login credentials from images accurately without fabricating missing fields. Return JSON matching the requested schema only.',
+          input: [
+            {
+              type: 'image',
+              mime_type: mimeType,
+              data: base64Data,
+            },
+            {
+              type: 'text',
+              text: buildScanPrompt(target),
+            },
+          ],
+          generation_config: {
+            thinking_level: plan.thinkingLevel,
           },
-          {
+          response_format: {
             type: 'text',
-            text: buildScanPrompt(target),
+            mime_type: 'application/json',
+            schema: SCAN_RESPONSE_SCHEMA,
           },
-        ],
-        generation_config: {
-          thinking_level: plan.thinkingLevel,
-        },
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: SCAN_RESPONSE_SCHEMA,
-        },
-      });
+        }),
+        plan.timeoutMs,
+      );
       return interaction.output_text ?? '{}';
     } catch (err) {
       lastError = err;
@@ -360,7 +465,7 @@ async function generateCredentialScan(
       if (!isTransientScanError(err) || isLast) {
         throw err;
       }
-      await new Promise((resolve) => setTimeout(resolve, 450));
+      await new Promise((resolve) => setTimeout(resolve, 350));
     }
   }
   throw lastError;
@@ -368,9 +473,44 @@ async function generateCredentialScan(
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
+
+  const allowedScanOrigins = buildAllowedScanOrigins();
+  const checkScanRateLimit = createScanRateLimiter();
+
+  app.use('/api/scan-credentials', (req: Request, res: Response, next: NextFunction) => {
+    const origin = req.header('origin');
+    if (origin) {
+      res.set('Vary', 'Origin');
+      const isAllowed = isSameHostOrigin(origin, req) || allowedScanOrigins.has(origin);
+      if (!isAllowed) {
+        res.status(403).json({ error: 'This site origin is not allowed to call the scan endpoint.' });
+        return;
+      }
+      res.set('Access-Control-Allow-Origin', origin);
+      res.set('Access-Control-Allow-Methods', 'POST, OPTIONS');
+      res.set('Access-Control-Allow-Headers', 'Content-Type, Accept');
+      res.set('Access-Control-Max-Age', '600');
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   app.use(express.json({ limit: '10mb' }));
 
   app.post('/api/scan-credentials', async (req: Request, res: Response) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    const rateCheck = checkScanRateLimit(clientIp);
+    if (!rateCheck.allowed) {
+      res.set('Retry-After', String(rateCheck.retryAfterSec));
+      res.status(429).json({
+        error: 'Too many scan requests from this connection. Please wait a few minutes and try again.',
+      });
+      return;
+    }
     try {
       const body = (req.body ?? {}) as Record<string, unknown>;
       const target: ScanTargetMode = isValidScanTargetMode(body.target)
@@ -417,7 +557,7 @@ async function startServer() {
       });
     } catch (err) {
       const { status, message } = extractErrorDetails(err);
-      console.error('[api/scan-credentials] error:', err);
+      console.error('[api/scan-credentials] error:', err instanceof Error ? err.message : String(err));
       res.status(status).json({ error: message });
     }
   });

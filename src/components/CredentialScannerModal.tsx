@@ -12,6 +12,7 @@ import {
 import type { ScanTargetMode, ScannedCredentialFields } from '../utils/credentialScanner';
 import {
   captureVideoFrameToDataUrl,
+  isStaticHostWithoutApi,
   prepareCredentialScanImage,
   scanCredentialsFromImage,
   type PreparedScanImage,
@@ -42,7 +43,9 @@ export function CredentialScannerModal({
   const [isScanning, setIsScanning] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [scanStatus, setScanStatus] = useState<string>('Reading credentials from photo...');
   const [error, setError] = useState<string | null>(null);
+  const usingStaticOnDeviceMode = isStaticHostWithoutApi();
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -77,6 +80,7 @@ export function CredentialScannerModal({
     setIsScanning(false);
     setIsDragging(false);
     setPreviewUrl(null);
+    setScanStatus('Reading credentials from photo...');
     setError(null);
 
     return () => {
@@ -153,6 +157,11 @@ export function CredentialScannerModal({
       setPreviewUrl(prepared.imageDataUrl);
       setView('preview');
       setError(null);
+      setScanStatus(
+        usingStaticOnDeviceMode
+          ? 'Using on-device text scanner...'
+          : 'Reading credentials from photo...',
+      );
       setIsScanning(true);
 
       try {
@@ -160,6 +169,11 @@ export function CredentialScannerModal({
           imageDataUrl: prepared.imageDataUrl,
           mimeType: prepared.mimeType,
           target,
+          onStatus: (message) => {
+            if (isOpenRef.current && scanRequestIdRef.current === requestId) {
+              setScanStatus(message);
+            }
+          },
         });
 
         if (!isOpenRef.current || scanRequestIdRef.current !== requestId) {
@@ -168,7 +182,9 @@ export function CredentialScannerModal({
 
         if (result.detectedCount === 0) {
           setError(
-            'No readable credentials were detected in this image. Please capture a closer, well-lit photo or try another image.',
+            result.source === 'browser-ocr'
+              ? 'On-device scanning could not read clear text from this photo. Printed IDs and typed cards work best here; for handwritten leave cards, use the live published app server or type the details manually.'
+              : 'No readable credentials were detected in this image. Please capture a closer, well-lit photo or try another image.',
           );
           return;
         }
@@ -190,7 +206,7 @@ export function CredentialScannerModal({
         }
       }
     },
-    [onClose, onDetected, stopCameraStream, target],
+    [onClose, onDetected, stopCameraStream, target, usingStaticOnDeviceMode],
   );
 
   const handleFile = async (file: File | undefined) => {
@@ -333,6 +349,11 @@ export function CredentialScannerModal({
                 <p className="text-xs text-slate-500 mt-1 max-w-sm mx-auto leading-relaxed">
                   Supports ID badges, physical NFA leave cards, appointment papers, or credential slips (JPEG, PNG, WebP).
                 </p>
+                {usingStaticOnDeviceMode && (
+                  <p className="text-[11px] text-slate-600 mt-2 max-w-sm mx-auto leading-relaxed bg-white border border-slate-200 rounded-md px-2.5 py-1.5">
+                    On-device scan mode is active on this host (works best on printed text; handwritten cards work best on the live published server).
+                  </p>
+                )}
 
                 <div className="mt-4 flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-2.5">
                   <button
@@ -449,11 +470,14 @@ export function CredentialScannerModal({
                   {isScanning && (
                     <div className="absolute inset-0 bg-slate-900/60 flex flex-col items-center justify-center gap-1.5 px-4 text-center text-white">
                       <Loader2 className="w-6 h-6 animate-spin" aria-hidden="true" />
-                      <span className="text-xs font-semibold tracking-wide">
-                        Reading credentials from photo...
+                      <span
+                        data-testid="credential-scan-status"
+                        className="text-xs font-semibold tracking-wide"
+                      >
+                        {scanStatus}
                       </span>
                       <span className="text-[11px] text-white/80">
-                        This can take up to 20 seconds for handwritten leave cards.
+                        This usually takes a few seconds (longer on the first on-device scan).
                       </span>
                     </div>
                   )}
