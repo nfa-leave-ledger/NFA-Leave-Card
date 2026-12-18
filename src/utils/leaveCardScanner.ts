@@ -6,7 +6,7 @@ import type {
 import {
   mergePositionHistory,
   pickFullerMatchingName,
-} from './positionHistory';
+} from './positionHistory.ts';
 
 export const MAX_SCANNED_ROWS_PER_PAGE = 120;
 export const MAX_SCANNED_PAGES = 40;
