@@ -3,6 +3,7 @@ import autoTable from 'jspdf-autotable';
 import type { ComputedLeaveRow, Employee } from '../types/leave';
 import { formatLeaveBalance, getLeaveRowDisplayValues } from './leaveCalculator';
 import { NFA_LOGO_PNG_DATA_URL, buildNfaLogoHtmlSvg } from './nfaLogoAsset';
+import { formatPreviousPositionsFull } from './positionHistory';
 
 function escapeHtml(value: string): string {
   return value
@@ -39,6 +40,10 @@ export function buildLeaveCardCsv(
   rows: ComputedLeaveRow[],
 ): string {
   const openingYear = rows.find((r) => r.year)?.year || '';
+  const previousPositions = formatPreviousPositionsFull(
+    employee.position,
+    employee.positionHistory,
+  );
   const lines: string[][] = [
     ['NATIONAL FOOD AUTHORITY - EMPLOYEE\'S LEAVE CARD'],
     ['Card No.', employee.cardNumber || '', 'Name', employee.name],
@@ -55,6 +60,7 @@ export function buildLeaveCardCsv(
       employee.entranceToDuty,
       'Directorate/Office',
       employee.directorateOffice,
+      ...(previousPositions ? ['Previous Position(s)', previousPositions] : []),
     ],
     [],
     [
@@ -269,6 +275,12 @@ export function buildLeaveCardHtml(
       overflow: hidden;
       text-overflow: ellipsis;
     }
+    .prev-positions {
+      margin: 0 0 4px;
+      font-size: 9px;
+      color: #4b5563;
+      line-height: 1.25;
+    }
     table {
       width: 100%;
       border-collapse: collapse;
@@ -406,6 +418,15 @@ export function buildLeaveCardHtml(
         <span class="meta-line">${escapeHtml(employee.directorateOffice || '')}</span>
       </div>
     </div>
+    ${(() => {
+      const previousPositions = formatPreviousPositionsFull(
+        employee.position,
+        employee.positionHistory,
+      );
+      return previousPositions
+        ? `<p class="prev-positions">Previous Position(s): ${escapeHtml(previousPositions)}</p>`
+        : '';
+    })()}
 
     <table>
       <colgroup>
@@ -542,6 +563,19 @@ export function buildLeaveCardPdf(
   drawMetaField('Civil Status', employee.civilStatus || '', col2X, col2End, 94);
   drawMetaField('Directorate/Office', employee.directorateOffice || '', col3X, col3End, 94);
 
+  const previousPositionsPdf = formatPreviousPositionsFull(
+    employee.position,
+    employee.positionHistory,
+  );
+  if (previousPositionsPdf) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.2);
+    doc.setTextColor(75, 85, 99);
+    const prevLine =
+      doc.splitTextToSize(`Previous Position(s): ${previousPositionsPdf}`, contentWidth)[0] || '';
+    doc.text(prevLine, marginX, 105);
+  }
+
   // Table rows matching Official NFA Leave Card
   const openingYear = rows.find((r) => r.year)?.year || '';
   const initialVlText =
@@ -612,7 +646,7 @@ export function buildLeaveCardPdf(
   }
 
   autoTable(doc, {
-    startY: 102,
+    startY: previousPositionsPdf ? 112 : 102,
     margin: { left: marginX, right: marginX, bottom: 24 },
     tableWidth: contentWidth,
     theme: 'grid',

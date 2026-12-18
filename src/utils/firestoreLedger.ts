@@ -1210,6 +1210,9 @@ export async function createEmployeeInFirestore(
     name: payload.name,
     employeeEmail: payload.employeeEmail,
     position: payload.position,
+    ...(payload.positionHistory && payload.positionHistory.length > 0
+      ? { positionHistory: payload.positionHistory }
+      : {}),
     employmentStatus: payload.employmentStatus,
     civilStatus: payload.civilStatus,
     entranceToDuty: payload.entranceToDuty,
@@ -1246,6 +1249,7 @@ export async function updateEmployeeInFirestore(
     name: payload.name,
     employeeEmail: payload.employeeEmail,
     position: payload.position,
+    ...(payload.positionHistory !== undefined ? { positionHistory: payload.positionHistory } : {}),
     employmentStatus: payload.employmentStatus,
     civilStatus: payload.civilStatus,
     entranceToDuty: payload.entranceToDuty,
@@ -1445,6 +1449,7 @@ export interface ImportScannedLeaveCardParams {
   existingEmployee?: Employee | null;
   headerData?: EmployeeInputPayload;
   updateExistingHeader?: boolean;
+  applyPositionUpdate?: boolean;
   openingVlBalance?: number;
   openingSlBalance?: number;
   entries: EntryInputPayload[];
@@ -1526,6 +1531,9 @@ export async function importScannedLeaveCardInFirestore(
       hasLinkedEmail: Boolean(empPayload.employeeEmail),
       maskedLinkedEmail: maskEmailAddress(empPayload.employeeEmail),
       position: empPayload.position,
+      ...(empPayload.positionHistory && empPayload.positionHistory.length > 0
+        ? { positionHistory: empPayload.positionHistory }
+        : {}),
       employmentStatus: empPayload.employmentStatus,
       civilStatus: empPayload.civilStatus,
       entranceToDuty: empPayload.entranceToDuty,
@@ -1540,6 +1548,9 @@ export async function importScannedLeaveCardInFirestore(
     targetEmployeeId = sanitizeFirestoreId(target.id, 'emp');
     const header = params.headerData;
     const shouldUpdateHeader = Boolean(params.updateExistingHeader && header);
+    const shouldUpdatePosition = Boolean(
+      !shouldUpdateHeader && params.applyPositionUpdate && header,
+    );
 
     const nextInitialVl =
       mode === 'replace' && params.openingVlBalance !== undefined
@@ -1550,12 +1561,22 @@ export async function importScannedLeaveCardInFirestore(
         ? params.openingSlBalance
         : target.initialSlBalance;
 
+    const nextPosition =
+      (shouldUpdateHeader || shouldUpdatePosition) && header?.position.trim()
+        ? header.position
+        : target.position;
+    const nextPositionHistory =
+      (shouldUpdateHeader || shouldUpdatePosition) && header?.positionHistory !== undefined
+        ? header.positionHistory
+        : target.positionHistory;
+
     const mergedPayloadInput: EmployeeInputPayload = {
       cardNumber:
         shouldUpdateHeader && header?.cardNumber.trim() ? header.cardNumber : target.cardNumber,
       name: shouldUpdateHeader && header?.name.trim() ? header.name : target.name,
       employeeEmail: target.employeeEmail ?? '',
-      position: shouldUpdateHeader && header?.position.trim() ? header.position : target.position,
+      position: nextPosition,
+      ...(nextPositionHistory !== undefined ? { positionHistory: nextPositionHistory } : {}),
       employmentStatus:
         shouldUpdateHeader && header?.employmentStatus.trim()
           ? header.employmentStatus
@@ -1584,7 +1605,7 @@ export async function importScannedLeaveCardInFirestore(
       (empUpdatePayload.initialVlBalance !== target.initialVlBalance ||
         empUpdatePayload.initialSlBalance !== target.initialSlBalance);
 
-    if (shouldUpdateHeader || openingChanged) {
+    if (shouldUpdateHeader || shouldUpdatePosition || openingChanged) {
       const empRef = doc(db, 'employees', targetEmployeeId);
       ops.push((batch) => {
         batch.update(empRef, {
@@ -1617,6 +1638,9 @@ export async function importScannedLeaveCardInFirestore(
       cardNumber: empUpdatePayload.cardNumber,
       name: empUpdatePayload.name,
       position: empUpdatePayload.position,
+      ...(empUpdatePayload.positionHistory !== undefined
+        ? { positionHistory: empUpdatePayload.positionHistory }
+        : {}),
       employmentStatus: empUpdatePayload.employmentStatus,
       civilStatus: empUpdatePayload.civilStatus,
       entranceToDuty: empUpdatePayload.entranceToDuty,

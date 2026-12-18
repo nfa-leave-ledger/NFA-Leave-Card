@@ -31,6 +31,12 @@ export type EmployeeSectionCode = '' | 'AGS' | 'BSM' | 'FIN' | 'FM' | 'OBM' | 'Q
 
 export type ActiveView = 'dashboard' | 'card' | 'employees' | 'sheets';
 
+export interface PositionHistoryEntry {
+  position: string;
+  effectiveDate: string;
+  cardNumber?: string;
+}
+
 export interface Employee {
   id: string;
   cardNumber: string;
@@ -40,6 +46,7 @@ export interface Employee {
   hasLinkedEmail?: boolean;
   maskedLinkedEmail?: string;
   position: string;
+  positionHistory?: PositionHistoryEntry[];
   employmentStatus: string;
   civilStatus: string;
   entranceToDuty: string;

@@ -66,6 +66,7 @@ import type {
   Employee,
   EmployeeSectionCode,
   LeaveEntry,
+  PositionHistoryEntry,
   UserAccessRole,
   UserProfile,
 } from './types/leave';
@@ -1304,6 +1305,7 @@ function NfaLeaveCardApp({
         existingEmployee,
         headerData: payload.headerData,
         updateExistingHeader: payload.updateExistingHeader,
+        applyPositionUpdate: payload.applyPositionUpdate,
         openingVlBalance: payload.openingVlBalance,
         openingSlBalance: payload.openingSlBalance,
         entries: payload.entries,
@@ -1347,6 +1349,7 @@ function NfaLeaveCardApp({
     name: string;
     employeeEmail: string;
     position: string;
+    positionHistory?: PositionHistoryEntry[];
     employmentStatus: string;
     civilStatus: string;
     entranceToDuty: string;
@@ -2344,6 +2347,8 @@ function NfaLeaveCardApp({
                   initialVlBalance={selectedEmployee.initialVlBalance}
                   initialSlBalance={selectedEmployee.initialSlBalance}
                   rows={computedRows}
+                  currentPosition={selectedEmployee.position}
+                  positionHistory={selectedEmployee.positionHistory}
                   readOnly={!isAdmin}
                   onUpdateEntry={(entryId, data) => void handleUpdateEntry(entryId, data)}
                   onDeleteEntry={(entryId) => void handleDeleteEntry(entryId)}

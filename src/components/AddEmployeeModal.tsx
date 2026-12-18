@@ -1,10 +1,21 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ScanLine, X } from 'lucide-react';
-import type { Employee, EmployeeFormInput, EmployeeSectionCode } from '../types/leave';
+import { Plus, ScanLine, X } from 'lucide-react';
+import type {
+  Employee,
+  EmployeeFormInput,
+  EmployeeSectionCode,
+  PositionHistoryEntry,
+} from '../types/leave';
 import type { ScannedCredentialFields } from '../utils/credentialScanner';
 import { parseLeaveInput, validateEmployeeForm } from '../utils/leaveCalculator';
+import {
+  arePositionsEquivalent,
+  reconcileFormPositionHistory,
+  sanitizePositionHistory,
+} from '../utils/positionHistory';
 import { NFA_SECTIONS, normalizeSectionCode } from '../utils/sections';
 import { CredentialScannerModal } from './CredentialScannerModal';
+import { PositionHistoryEditor } from './PositionHistoryEditor';
 
 interface AddEmployeeModalProps {
   isOpen: boolean;
@@ -17,6 +28,7 @@ interface AddEmployeeModalProps {
     name: string;
     employeeEmail: string;
     position: string;
+    positionHistory?: PositionHistoryEntry[];
     employmentStatus: string;
     civilStatus: string;
     entranceToDuty: string;
@@ -72,6 +84,14 @@ export function AddEmployeeModal({
   const [form, setForm] = useState<EmployeeFormInput>(() =>
     getInitialFormState(editingEmployee, nextCardNumber),
   );
+  const [positionHistory, setPositionHistory] = useState<PositionHistoryEntry[]>(() =>
+    sanitizePositionHistory(editingEmployee?.positionHistory ?? []),
+  );
+  const [showHistoryEditor, setShowHistoryEditor] = useState(
+    () => (editingEmployee?.positionHistory?.length ?? 0) > 0,
+  );
+  const [preserveOriginalAsPrevious, setPreserveOriginalAsPrevious] = useState(true);
+  const [newPositionEffectiveDate, setNewPositionEffectiveDate] = useState('');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [isScannerOpen, setIsScannerOpen] = useState(false);
   const [scanSummary, setScanSummary] = useState<string | null>(null);
@@ -89,7 +109,12 @@ export function AddEmployeeModal({
     }
     wasOpenRef.current = true;
     lastEditingIdRef.current = editingId;
+    const initialHistory = sanitizePositionHistory(editingEmployee?.positionHistory ?? []);
     setForm(getInitialFormState(editingEmployee, nextCardNumber));
+    setPositionHistory(initialHistory);
+    setShowHistoryEditor(initialHistory.length > 0);
+    setPreserveOriginalAsPrevious(true);
+    setNewPositionEffectiveDate('');
     setErrors({});
     setIsScannerOpen(false);
     setScanSummary(null);
@@ -115,11 +140,28 @@ export function AddEmployeeModal({
     }
 
     const normalizedOffice = form.directorateOffice.trim().toUpperCase();
+    const firstEntryYear =
+      editingEmployee?.entries.find((entry) => entry.year.trim())?.year.trim() ?? '';
+    const reconciledHistory = reconcileFormPositionHistory({
+      currentPosition: form.position,
+      originalPosition: editingEmployee?.position,
+      originalEntranceToDuty: editingEmployee?.entranceToDuty || firstEntryYear,
+      originalCardNumber: editingEmployee?.cardNumber,
+      history: positionHistory,
+      preserveOriginalAsPrevious,
+      newPositionEffectiveDate,
+      currentCardNumber: form.cardNumber.trim() || nextCardNumber,
+    });
+    const hadExistingHistory = (editingEmployee?.positionHistory?.length ?? 0) > 0;
+
     onSave({
       cardNumber: form.cardNumber.trim() || nextCardNumber,
       name: form.name.trim().toUpperCase(),
       employeeEmail: (form.employeeEmail ?? '').trim().toLowerCase(),
       position: form.position.trim().toUpperCase(),
+      ...(hadExistingHistory || reconciledHistory.length > 0
+        ? { positionHistory: reconciledHistory }
+        : {}),
       employmentStatus: form.employmentStatus.trim(),
       civilStatus: form.civilStatus.trim(),
       entranceToDuty: form.entranceToDuty.trim(),
@@ -190,7 +232,8 @@ export function AddEmployeeModal({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} noValidate className="p-6 space-y-5 overflow-y-auto">
+        <form onSubmit={handleSubmit} noValidate className="flex flex-col flex-1 min-h-0">
+          <div className="p-5 sm:p-6 space-y-5 overflow-y-auto flex-1 min-h-0">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-lg bg-[#1E3A5F]/[0.04] border border-[#1E3A5F]/20">
             <div className="min-w-0">
               <p className="text-xs font-semibold text-slate-900">
@@ -286,7 +329,8 @@ export function AddEmployeeModal({
 
             <div>
               <label htmlFor="emp-position" className="block text-xs font-medium text-slate-700 mb-1">
-                Position <span className="text-red-600">*</span>
+                {editingEmployee || positionHistory.length > 0 ? 'Current Position' : 'Position'}{' '}
+                <span className="text-red-600">*</span>
               </label>
               <input
                 id="emp-position"
@@ -393,6 +437,111 @@ export function AddEmployeeModal({
             </div>
           </div>
 
+          {(() => {
+            const originalPosition = editingEmployee?.position.trim() ?? '';
+            const trimmedCurrent = form.position.trim();
+            const positionChanged = Boolean(
+              originalPosition &&
+                trimmedCurrent &&
+                !arePositionsEquivalent(originalPosition, trimmedCurrent),
+            );
+            const originalAlreadyInHistory =
+              positionChanged &&
+              positionHistory.some((entry) =>
+                arePositionsEquivalent(entry.position, originalPosition),
+              );
+
+            if (!positionChanged) return null;
+
+            return (
+              <div
+                data-testid="edit-position-change-prompt"
+                className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-md bg-slate-50 border border-[#1E3A5F]/20 text-xs"
+              >
+                {originalAlreadyInHistory ? (
+                  <p className="text-slate-700 font-medium">
+                    <span className="font-semibold text-[#1E3A5F]">
+                      {trimmedCurrent.toUpperCase()}
+                    </span>{' '}
+                    will be added to Position History when you save.
+                  </p>
+                ) : (
+                  <label className="inline-flex items-center gap-2 text-slate-800 font-medium cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={preserveOriginalAsPrevious}
+                      onChange={(e) => setPreserveOriginalAsPrevious(e.target.checked)}
+                      data-testid="preserve-previous-position-checkbox"
+                      className="rounded border-slate-300 text-[#1E3A5F] focus:ring-[#1E3A5F]"
+                    />
+                    <span>
+                      Keep <strong className="font-semibold">{originalPosition}</strong> as a
+                      previous position
+                    </span>
+                  </label>
+                )}
+
+                {(preserveOriginalAsPrevious || originalAlreadyInHistory) && (
+                  <div className="flex items-center gap-2 shrink-0">
+                    <label
+                      htmlFor="emp-new-pos-date"
+                      className="text-[11px] font-medium text-slate-600 whitespace-nowrap"
+                    >
+                      Effective Year / Date
+                    </label>
+                    <input
+                      id="emp-new-pos-date"
+                      type="text"
+                      maxLength={40}
+                      value={newPositionEffectiveDate}
+                      onChange={(e) => setNewPositionEffectiveDate(e.target.value)}
+                      placeholder="e.g. 2023"
+                      className="w-28 px-2.5 py-1 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-1 focus:ring-[#1E3A5F]/30 focus:border-[#1E3A5F]"
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          <div className="pt-4 border-t border-slate-200 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-semibold text-slate-700">Position History</h3>
+                {showHistoryEditor && (
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    List positions from oldest to current. Your current position is kept at the end
+                    automatically.
+                  </p>
+                )}
+              </div>
+              {!showHistoryEditor && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowHistoryEditor(true);
+                    if (positionHistory.length === 0) {
+                      setPositionHistory([{ position: '', effectiveDate: '', cardNumber: '' }]);
+                    }
+                  }}
+                  data-testid="toggle-position-history-button"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-[#1E3A5F] hover:text-[#294973] hover:underline cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Add previous or changed position</span>
+                </button>
+              )}
+            </div>
+
+            {showHistoryEditor && (
+              <PositionHistoryEditor
+                entries={positionHistory}
+                onChange={setPositionHistory}
+                idPrefix="emp-modal"
+              />
+            )}
+          </div>
+
           <div className="pt-4 border-t border-slate-200">
             <h3 className="text-xs font-semibold text-slate-700 mb-3">
               Balance Brought Forward (Opening Credits)
@@ -446,7 +595,9 @@ export function AddEmployeeModal({
             </div>
           </div>
 
-          <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-200">
+          </div>
+
+          <div className="flex items-center justify-end gap-3 px-5 sm:px-6 py-3.5 border-t border-slate-200 bg-slate-50/70 shrink-0">
             <button
               type="button"
               onClick={onClose}

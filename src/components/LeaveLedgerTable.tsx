@@ -1,6 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Check, Pencil, Trash2, X } from 'lucide-react';
-import type { ComputedLeaveRow, LeaveEntry, LeaveRowKind } from '../types/leave';
+import type {
+  ComputedLeaveRow,
+  LeaveEntry,
+  LeaveRowKind,
+  PositionHistoryEntry,
+} from '../types/leave';
 import {
   formatLeaveBalance,
   formatLeaveDelta,
@@ -9,11 +14,18 @@ import {
   parseSignedLeaveBalance,
   previewNextBalance,
 } from '../utils/leaveCalculator';
+import {
+  extractPositionHistoryYear,
+  getPositionTransitionsByYear,
+  type PositionTransition,
+} from '../utils/positionHistory';
 
 interface LeaveLedgerTableProps {
   initialVlBalance: number;
   initialSlBalance: number;
   rows: ComputedLeaveRow[];
+  currentPosition?: string;
+  positionHistory?: PositionHistoryEntry[];
   readOnly?: boolean;
   onUpdateEntry: (id: string, updated: Omit<LeaveEntry, 'id' | 'createdAt'>) => void;
   onDeleteEntry: (id: string) => void;
@@ -41,6 +53,8 @@ export function LeaveLedgerTable({
   initialVlBalance,
   initialSlBalance,
   rows,
+  currentPosition = '',
+  positionHistory,
   readOnly = false,
   onUpdateEntry,
   onDeleteEntry,
@@ -48,6 +62,11 @@ export function LeaveLedgerTable({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState<EditDraft | null>(null);
   const [pendingDeleteRow, setPendingDeleteRow] = useState<ComputedLeaveRow | null>(null);
+
+  const transitionsByYear = useMemo(
+    () => getPositionTransitionsByYear(currentPosition, positionHistory),
+    [currentPosition, positionHistory],
+  );
 
   useEffect(() => {
     if (!pendingDeleteRow) return;
@@ -315,12 +334,19 @@ export function LeaveLedgerTable({
                     )
                   : row.slBalance;
 
+                const normalizedBannerYear =
+                  extractPositionHistoryYear(row.year) || row.year.trim();
+                const yearTransitions = showYearBanner
+                  ? (transitionsByYear[normalizedBannerYear] ?? [])
+                  : [];
+
                 return (
                   <FragmentRow
                     key={row.id}
                     row={row}
                     readOnly={readOnly}
                     showYearBanner={showYearBanner}
+                    yearTransitions={yearTransitions}
                     isEditing={isEditing}
                     draft={draft}
                     editVlPreview={editVlPreview}
@@ -433,6 +459,7 @@ interface FragmentRowProps {
   row: ComputedLeaveRow;
   readOnly: boolean;
   showYearBanner: boolean;
+  yearTransitions: PositionTransition[];
   isEditing: boolean;
   draft: EditDraft | null;
   editVlPreview: number;
@@ -448,6 +475,7 @@ function FragmentRow({
   row,
   readOnly,
   showYearBanner,
+  yearTransitions,
   isEditing,
   draft,
   editVlPreview,
@@ -481,7 +509,26 @@ function FragmentRow({
             {row.year}
           </td>
           <td colSpan={11} className="px-3 py-1 text-[11px] font-medium text-emerald-800 border-r border-slate-300">
-            Calendar Year {row.year}
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+              <span>Calendar Year {row.year}</span>
+              {yearTransitions.map((transition, idx) => (
+                <span
+                  key={`${transition.year}-${idx}`}
+                  data-testid={`position-transition-${transition.year}`}
+                  className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#1E3A5F]"
+                >
+                  <span className="text-emerald-400" aria-hidden="true">
+                    ·
+                  </span>
+                  <span>
+                    Position changed: {transition.fromPosition} &rarr; {transition.toPosition}
+                    {transition.effectiveDate && transition.effectiveDate !== transition.year
+                      ? ` (${transition.effectiveDate})`
+                      : ''}
+                  </span>
+                </span>
+              ))}
+            </div>
           </td>
           {!readOnly && <td className="no-print px-2 py-1" />}
         </tr>

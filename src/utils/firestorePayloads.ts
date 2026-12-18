@@ -4,11 +4,16 @@ import type {
   EmployeeSectionCode,
   LeaveEntry,
   LeaveRowKind,
+  PositionHistoryEntry,
   UserAccessRole,
   UserProfile,
 } from '../types/leave';
 import { roundLeave, sortEmployeesAlphabetically } from './leaveCalculator';
 import { parseScanBatchEntryId } from './leaveCardScanner';
+import {
+  MAX_POSITION_HISTORY_ENTRIES,
+  sanitizePositionHistory,
+} from './positionHistory';
 import {
   CONTACT_NUMBER_MAX_LENGTH,
   PROFILE_PHOTO_MAX_CHARS,
@@ -40,6 +45,7 @@ export const BLUEPRINT_LIMITS = {
     nameMax: 160,
     emailMax: 254,
     positionMax: 160,
+    positionHistoryMax: MAX_POSITION_HISTORY_ENTRIES,
     employmentStatusMax: 80,
     civilStatusMax: 60,
     entranceToDutyMax: 80,
@@ -86,6 +92,7 @@ export interface EmployeeInputPayload {
   name: string;
   employeeEmail?: string;
   position: string;
+  positionHistory?: PositionHistoryEntry[];
   employmentStatus: string;
   civilStatus: string;
   entranceToDuty: string;
@@ -323,11 +330,15 @@ export function buildEmployeeUpdateFields(adminUid: string, data: EmployeeInputP
   );
   const section = normalizeSectionCode(data.section, directorateOffice);
 
+  const positionHistory =
+    data.positionHistory !== undefined ? sanitizePositionHistory(data.positionHistory) : undefined;
+
   return {
     cardNumber: clampBoundedString(data.cardNumber, BLUEPRINT_LIMITS.employee.cardNumberMax),
     name,
     employeeEmail,
     position,
+    ...(positionHistory !== undefined ? { positionHistory } : {}),
     employmentStatus: clampBoundedString(
       data.employmentStatus,
       BLUEPRINT_LIMITS.employee.employmentStatusMax,
@@ -543,6 +554,8 @@ export function mapStoredDocsToEmployees(
         ? data.employeeUid
         : '';
 
+    const positionHistory = sanitizePositionHistory(data.positionHistory);
+
     return {
       id,
       cardNumber: String(data.cardNumber ?? ''),
@@ -552,6 +565,7 @@ export function mapStoredDocsToEmployees(
       hasLinkedEmail: Boolean(employeeEmail),
       maskedLinkedEmail: maskEmailAddress(employeeEmail),
       position: String(data.position ?? ''),
+      ...(positionHistory.length > 0 ? { positionHistory } : {}),
       employmentStatus: String(data.employmentStatus ?? ''),
       civilStatus: String(data.civilStatus ?? ''),
       entranceToDuty: String(data.entranceToDuty ?? ''),

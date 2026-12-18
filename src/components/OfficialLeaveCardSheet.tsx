@@ -1,5 +1,6 @@
 import type { ComputedLeaveRow, Employee } from '../types/leave';
 import { formatLeaveBalance, getLeaveRowDisplayValues } from '../utils/leaveCalculator';
+import { formatPreviousPositionsFull } from '../utils/positionHistory';
 import type { PrintFontSize } from '../utils/printOptions';
 import { NfaLogo } from './NfaLogo';
 
@@ -153,6 +154,18 @@ export function OfficialLeaveCardSheet({
             {employee.directorateOffice}
           </span>
         </div>
+        {(() => {
+          const previousPositions = formatPreviousPositionsFull(
+            employee.position,
+            employee.positionHistory,
+          );
+          if (!previousPositions) return null;
+          return (
+            <p className="sm:col-span-12 text-[9px] text-slate-600 leading-tight">
+              Previous Position(s): {previousPositions}
+            </p>
+          );
+        })()}
       </div>
 
       {/* Official 12-Column NFA Leave Card Grid */}

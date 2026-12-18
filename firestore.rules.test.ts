@@ -358,12 +358,32 @@ function evaluateEmployeeWrite(
     'createdAt',
     'updatedAt',
   ];
-  const allowed = [...required, 'section', 'employeeUid'];
+  const allowed = [...required, 'section', 'employeeUid', 'positionHistory'];
   const validSections = new Set(['', 'AGS', 'BSM', 'FIN', 'FM', 'OBM', 'QA']);
   const keys = Object.keys(data);
   if (!required.every((k) => k in data) || !keys.every((k) => allowed.includes(k))) {
     return 'PERMISSION_DENIED';
   }
+  const isValidPositionHistory = (val: unknown): boolean => {
+    if (!Array.isArray(val) || val.length > 20) return false;
+    return val.every((entry) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
+      const rec = entry as Record<string, unknown>;
+      const entryKeys = Object.keys(rec);
+      if (
+        !('position' in rec) ||
+        !('effectiveDate' in rec) ||
+        !entryKeys.every((k) => k === 'position' || k === 'effectiveDate' || k === 'cardNumber')
+      ) {
+        return false;
+      }
+      return (
+        isBoundedString(rec.position, 1, 160) &&
+        isBoundedString(rec.effectiveDate, 0, 40) &&
+        (!('cardNumber' in rec) || isBoundedString(rec.cardNumber, 0, 40))
+      );
+    });
+  };
   if (
     !isBoundedString(data.cardNumber, 0, 40) ||
     !isBoundedString(data.name, 1, 160) ||
@@ -372,6 +392,7 @@ function evaluateEmployeeWrite(
     (data.employeeEmail !== '' && (data.employeeEmail.length < 3 || !EMAIL_REGEX.test(data.employeeEmail))) ||
     ('employeeUid' in data && data.employeeUid !== '' && !isValidId(data.employeeUid)) ||
     !isBoundedString(data.position, 0, 160) ||
+    ('positionHistory' in data && !isValidPositionHistory(data.positionHistory)) ||
     !isBoundedString(data.employmentStatus, 0, 80) ||
     !isBoundedString(data.civilStatus, 0, 60) ||
     !isBoundedString(data.entranceToDuty, 0, 80) ||
@@ -887,6 +908,109 @@ test('Literal scanned LeaveEntryRecord fields, blank position/year/period, and 1
       updatedAt: REQUEST_TIME,
     }),
     'ALLOW',
+  );
+
+  // positionHistory rules and bounds
+  assert.match(RULES_TEXT, /isValidPositionHistoryEntry/);
+  assert.match(RULES_TEXT, /isValidPositionHistoryList/);
+  assert.match(RULES_TEXT, /'positionHistory'/);
+
+  const baseEmp = {
+    cardNumber: '5',
+    name: 'POLICIOS, EDEN CHARITY M.',
+    employeeEmail: 'policios@gmail.com',
+    employeeUid: 'uid-policios',
+    position: 'STATISTICIAN II',
+    employmentStatus: 'Permanent',
+    civilStatus: 'Single',
+    entranceToDuty: '6/16/14',
+    directorateOffice: 'DDN',
+    initialVlBalance: 0,
+    initialSlBalance: 0,
+    createdByUid: coAdminAuth.uid,
+    updatedByUid: coAdminAuth.uid,
+    createdAt: REQUEST_TIME,
+    updatedAt: REQUEST_TIME,
+  };
+  const validHistory = [
+    { position: 'GOA - 1', effectiveDate: '6/16/14', cardNumber: '1' },
+    { position: 'STATISTICIAN II', effectiveDate: '2023' },
+  ];
+  assert.equal(
+    evaluateEmployeeWrite(coAdminAuth, 'create', adminsDb, 'emp-hist', {
+      ...baseEmp,
+      positionHistory: validHistory,
+    }),
+    'ALLOW',
+  );
+  assert.equal(
+    evaluateEmployeeWrite(coAdminAuth, 'create', adminsDb, 'emp-hist-empty', {
+      ...baseEmp,
+      positionHistory: [],
+    }),
+    'ALLOW',
+  );
+  // > 20 entries denied
+  assert.equal(
+    evaluateEmployeeWrite(coAdminAuth, 'create', adminsDb, 'emp-hist-21', {
+      ...baseEmp,
+      positionHistory: Array.from({ length: 21 }, (_, i) => ({
+        position: `ROLE ${i}`,
+        effectiveDate: '2023',
+      })),
+    }),
+    'PERMISSION_DENIED',
+  );
+  // Ghost key inside entry, empty position, oversized field, non-list denied
+  assert.equal(
+    evaluateEmployeeWrite(coAdminAuth, 'create', adminsDb, 'emp-hist-ghost', {
+      ...baseEmp,
+      positionHistory: [{ position: 'GOA - 1', effectiveDate: '2014', salary: 99999 }],
+    }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateEmployeeWrite(coAdminAuth, 'create', adminsDb, 'emp-hist-blank', {
+      ...baseEmp,
+      positionHistory: [{ position: '', effectiveDate: '2014' }],
+    }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateEmployeeWrite(coAdminAuth, 'create', adminsDb, 'emp-hist-long', {
+      ...baseEmp,
+      positionHistory: [{ position: 'GOA - 1', effectiveDate: '2'.repeat(41) }],
+    }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateEmployeeWrite(coAdminAuth, 'create', adminsDb, 'emp-hist-str', {
+      ...baseEmp,
+      positionHistory: '[]',
+    }),
+    'PERMISSION_DENIED',
+  );
+  // Read-only employee cannot tamper with positionHistory
+  const empAuth: AuthContext = {
+    uid: 'uid-policios',
+    email: 'policios@gmail.com',
+    emailVerified: true,
+  };
+  assert.equal(
+    evaluateEmployeeWrite(
+      empAuth,
+      'update',
+      adminsDb,
+      'emp-hist',
+      {
+        ...baseEmp,
+        positionHistory: [{ position: 'DIRECTOR', effectiveDate: '2026' }],
+        updatedByUid: empAuth.uid,
+        updatedAt: REQUEST_TIME,
+      },
+      { ...baseEmp, positionHistory: validHistory },
+    ),
+    'PERMISSION_DENIED',
   );
 
   const baseLiteralEntry = {

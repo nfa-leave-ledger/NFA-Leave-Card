@@ -249,7 +249,11 @@
           "type": "string",
           "minLength": 0,
           "maxLength": 160,
-          "description": "Employee job position/title (may be blank when copied from a physical card without a filled position)."
+          "description": "Current or latest employee job position/title (may be blank when copied from a physical card without a filled position)."
+        },
+        "positionHistory": {
+          "type": "array",
+          "description": "Optional bounded chronological list (max 20) of PositionHistoryEntry map objects recording prior and current job positions."
         },
         "employmentStatus": {
           "type": "string",
@@ -326,6 +330,30 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "PositionHistoryEntry": {
+      "title": "PositionHistoryEntry",
+      "description": "Single chronological job position record stored inside EmployeeCard.positionHistory.",
+      "type": "object",
+      "properties": {
+        "position": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Job position or title held during this period (e.g. GOA - 1, STATISTICIAN II)."
+        },
+        "effectiveDate": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Effective year or date label as written on the card (e.g. 6/16/14, 2023), or empty string if unknown."
+        },
+        "cardNumber": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Optional leave card number where this position first appeared."
+        }
+      },
+      "required": ["position", "effectiveDate"]
     },
     "LeaveEntryRecord": {
       "title": "LeaveEntryRecord",

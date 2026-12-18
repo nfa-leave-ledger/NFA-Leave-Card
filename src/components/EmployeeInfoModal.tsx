@@ -11,6 +11,10 @@ import {
 } from 'lucide-react';
 import type { Employee, LeaveBalanceSummary, UserProfile } from '../types/leave';
 import { formatLeaveBalance } from '../utils/leaveCalculator';
+import {
+  arePositionsEquivalent,
+  getResolvedPositionTimeline,
+} from '../utils/positionHistory';
 import { getSafeAvatarSrc } from '../utils/profileHelpers';
 
 interface EmployeeInfoModalProps {
@@ -62,6 +66,8 @@ export function EmployeeInfoModal({
   const contactNumber = linkedProfile?.contactNumber?.trim() || '';
   const emailAddress = employee.employeeEmail || linkedProfile?.email || '';
   const maskedEmailHint = !emailAddress && employee.hasLinkedEmail ? employee.maskedLinkedEmail : '';
+  const positionTimeline = getResolvedPositionTimeline(employee.position, employee.positionHistory);
+  const showPositionTimeline = positionTimeline.length >= 2;
 
   return (
     <div
@@ -75,9 +81,9 @@ export function EmployeeInfoModal({
         }
       }}
     >
-      <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl shadow-xl overflow-hidden">
+      <div className="w-full max-w-md max-h-[90vh] flex flex-col bg-white border border-slate-200 rounded-xl shadow-xl overflow-hidden">
         {/* Header band with Profile Face */}
-        <div className="relative px-5 pt-5 pb-4 bg-slate-50 border-b border-slate-200">
+        <div className="relative px-5 pt-5 pb-4 bg-slate-50 border-b border-slate-200 shrink-0">
           <button
             type="button"
             onClick={onClose}
@@ -119,7 +125,7 @@ export function EmployeeInfoModal({
         </div>
 
         {/* Body Details */}
-        <div className="p-5 space-y-4">
+        <div className="p-5 space-y-4 overflow-y-auto">
           {/* Contact & Linked Account */}
           <div className="grid grid-cols-1 gap-2.5 p-3.5 rounded-lg bg-slate-50 border border-slate-200 text-xs">
             <div className="flex items-center justify-between gap-3">
@@ -196,6 +202,66 @@ export function EmployeeInfoModal({
             </div>
           </dl>
 
+          {showPositionTimeline && (
+            <div
+              data-testid="employee-info-position-history"
+              className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2"
+            >
+              <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                Position History
+              </h3>
+              <ol className="space-y-1.5">
+                {positionTimeline.map((entry, idx) => {
+                  const isCurrent =
+                    idx === positionTimeline.length - 1 &&
+                    (!employee.position || arePositionsEquivalent(entry.position, employee.position));
+                  return (
+                    <li
+                      key={`${entry.position}-${entry.effectiveDate}-${idx}`}
+                      className="flex items-start justify-between gap-3 text-xs"
+                    >
+                      <div className="flex items-start gap-2 min-w-0">
+                        <span
+                          aria-hidden="true"
+                          className={`mt-1.5 w-1.5 h-1.5 rounded-full shrink-0 ${
+                            isCurrent ? 'bg-[#1E3A5F]' : 'bg-slate-300'
+                          }`}
+                        />
+                        <div className="min-w-0">
+                          <span
+                            className={`block truncate ${
+                              isCurrent
+                                ? 'font-semibold text-slate-900'
+                                : 'font-medium text-slate-700'
+                            }`}
+                          >
+                            {entry.position}
+                          </span>
+                          {(entry.cardNumber || isCurrent) && (
+                            <span className="block text-[10px] text-slate-500">
+                              {isCurrent && (
+                                <span className="font-semibold uppercase tracking-wide text-[#1E3A5F]">
+                                  Current
+                                </span>
+                              )}
+                              {isCurrent && entry.cardNumber ? ' · ' : ''}
+                              {entry.cardNumber ? `Card ${entry.cardNumber}` : ''}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      {entry.effectiveDate && (
+                        <span className="font-mono text-[11px] text-slate-600 tabular-nums shrink-0">
+                          {entry.effectiveDate}
+                        </span>
+                      )}
+                    </li>
+                  );
+                })}
+              </ol>
+            </div>
+          )}
+
           {/* Leave Balance Snapshot */}
           <div className="grid grid-cols-2 gap-3 pt-1">
             <div className="p-2.5 rounded-md bg-slate-50 border border-slate-200">
@@ -234,7 +300,7 @@ export function EmployeeInfoModal({
         </div>
 
         {/* Footer Actions */}
-        <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2.5">
+        <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2.5 shrink-0">
           {!readOnly && (
             <button
               type="button"

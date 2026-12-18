@@ -189,6 +189,40 @@ service cloud.firestore {
       return val is string && val in ['', 'AGS', 'BSM', 'FIN', 'FM', 'OBM', 'QA'];
     }
 
+    function isValidPositionHistoryEntry(entry) {
+      return entry is map &&
+        entry.keys().hasAll(['position', 'effectiveDate']) &&
+        entry.keys().hasOnly(['position', 'effectiveDate', 'cardNumber']) &&
+        isBoundedString(entry.position, 1, 160) &&
+        isBoundedString(entry.effectiveDate, 0, 40) &&
+        (!('cardNumber' in entry) || isBoundedString(entry.cardNumber, 0, 40));
+    }
+
+    function isValidPositionHistoryList(items) {
+      return items is list &&
+        items.size() <= 20 &&
+        (items.size() <= 0 || isValidPositionHistoryEntry(items[0])) &&
+        (items.size() <= 1 || isValidPositionHistoryEntry(items[1])) &&
+        (items.size() <= 2 || isValidPositionHistoryEntry(items[2])) &&
+        (items.size() <= 3 || isValidPositionHistoryEntry(items[3])) &&
+        (items.size() <= 4 || isValidPositionHistoryEntry(items[4])) &&
+        (items.size() <= 5 || isValidPositionHistoryEntry(items[5])) &&
+        (items.size() <= 6 || isValidPositionHistoryEntry(items[6])) &&
+        (items.size() <= 7 || isValidPositionHistoryEntry(items[7])) &&
+        (items.size() <= 8 || isValidPositionHistoryEntry(items[8])) &&
+        (items.size() <= 9 || isValidPositionHistoryEntry(items[9])) &&
+        (items.size() <= 10 || isValidPositionHistoryEntry(items[10])) &&
+        (items.size() <= 11 || isValidPositionHistoryEntry(items[11])) &&
+        (items.size() <= 12 || isValidPositionHistoryEntry(items[12])) &&
+        (items.size() <= 13 || isValidPositionHistoryEntry(items[13])) &&
+        (items.size() <= 14 || isValidPositionHistoryEntry(items[14])) &&
+        (items.size() <= 15 || isValidPositionHistoryEntry(items[15])) &&
+        (items.size() <= 16 || isValidPositionHistoryEntry(items[16])) &&
+        (items.size() <= 17 || isValidPositionHistoryEntry(items[17])) &&
+        (items.size() <= 18 || isValidPositionHistoryEntry(items[18])) &&
+        (items.size() <= 19 || isValidPositionHistoryEntry(items[19]));
+    }
+
     function isValidEmployeeCard(data) {
       return data.keys().hasAll([
           'cardNumber',
@@ -212,6 +246,7 @@ service cloud.firestore {
           'employeeEmail',
           'employeeUid',
           'position',
+          'positionHistory',
           'employmentStatus',
           'civilStatus',
           'entranceToDuty',
@@ -231,6 +266,7 @@ service cloud.firestore {
         (data.employeeEmail == '' || (data.employeeEmail.size() >= 3 && data.employeeEmail.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$'))) &&
         (!('employeeUid' in data) || data.employeeUid == '' || isValidId(data.employeeUid)) &&
         isBoundedString(data.position, 0, 160) &&
+        (!('positionHistory' in data) || isValidPositionHistoryList(data.positionHistory)) &&
         isBoundedString(data.employmentStatus, 0, 80) &&
         isBoundedString(data.civilStatus, 0, 60) &&
         isBoundedString(data.entranceToDuty, 0, 80) &&
@@ -633,6 +669,7 @@ service cloud.firestore {
               'employeeEmail',
               'employeeUid',
               'position',
+              'positionHistory',
               'employmentStatus',
               'civilStatus',
               'entranceToDuty',

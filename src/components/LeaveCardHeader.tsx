@@ -2,6 +2,10 @@ import { useState } from 'react';
 import { Download, Pencil, Printer, QrCode, ScanLine, Trash2, UserRound } from 'lucide-react';
 import type { Employee, LeaveBalanceSummary, UserProfile } from '../types/leave';
 import { formatLeaveBalance } from '../utils/leaveCalculator';
+import {
+  formatPreviousPositionsFull,
+  formatPreviousPositionsShort,
+} from '../utils/positionHistory';
 import { getSafeAvatarSrc } from '../utils/profileHelpers';
 import { EmployeeInfoModal, getEmployeeInitials } from './EmployeeInfoModal';
 import { NfaLogo } from './NfaLogo';
@@ -38,6 +42,14 @@ export function LeaveCardHeader({
 
   const avatarSrc = getSafeAvatarSrc(linkedProfile?.customPhotoURL, linkedProfile?.photoURL);
   const initials = getEmployeeInitials(employee.name);
+  const previousPositionShort = formatPreviousPositionsShort(
+    employee.position,
+    employee.positionHistory,
+  );
+  const previousPositionFull = formatPreviousPositionsFull(
+    employee.position,
+    employee.positionHistory,
+  );
 
   return (
     <section className="w-full min-w-0 bg-white border border-slate-200 rounded-lg overflow-hidden">
@@ -206,8 +218,24 @@ export function LeaveCardHeader({
 
           <div className="border-b border-slate-200 pb-1.5 min-w-0">
             <dt className="text-[11px] font-medium text-slate-500">Position</dt>
-            <dd className="font-medium text-slate-900 mt-0.5 truncate" title={employee.position}>
-              {employee.position}
+            <dd className="mt-0.5 min-w-0">
+              <span
+                className="block font-medium text-slate-900 truncate"
+                title={employee.position || 'Not specified'}
+              >
+                {employee.position || '—'}
+              </span>
+              {previousPositionShort && (
+                <button
+                  type="button"
+                  onClick={() => setIsInfoModalOpen(true)}
+                  data-testid="previous-position-summary"
+                  title={`Previous position(s): ${previousPositionFull}`}
+                  className="mt-0.5 block max-w-full truncate text-left text-[11px] text-slate-500 hover:text-[#1E3A5F] hover:underline cursor-pointer"
+                >
+                  {previousPositionShort}
+                </button>
+              )}
             </dd>
           </div>
           <div className="border-b border-slate-200 pb-1.5 min-w-0">

@@ -1,4 +1,12 @@
-import type { EmployeeSectionCode, LeaveRowKind } from '../types/leave';
+import type {
+  EmployeeSectionCode,
+  LeaveRowKind,
+  PositionHistoryEntry,
+} from '../types/leave';
+import {
+  mergePositionHistory,
+  pickFullerMatchingName,
+} from './positionHistory';
 
 export const MAX_SCANNED_ROWS_PER_PAGE = 120;
 export const MAX_SCANNED_PAGES = 40;
@@ -93,6 +101,7 @@ export interface ReconciliationSummary {
 
 export interface MergedLeaveCardScan {
   header: ScannedLeaveCardHeader;
+  positionHistory: PositionHistoryEntry[];
   rows: ScannedLeaveCardRow[];
   warnings: string[];
   pageSummaries: Array<{
@@ -414,7 +423,7 @@ export function normalizeScannedLeaveCardPage(
     name || position || employmentStatus || civilStatus || entranceToDuty || directorateOffice,
   );
   const explicitContinuation = raw.isContinuationPage === true;
-  const isContinuationPage = explicitContinuation || (!hasHeaderFields && pageNumber > 1);
+  const isContinuationPage = hasHeaderFields ? false : explicitContinuation || pageNumber > 1;
 
   const rawRows = Array.isArray(raw.rows) ? raw.rows : [];
   const warnings: string[] = [];
@@ -629,6 +638,36 @@ function formatDiffNumber(value: number): string {
   return safe.toFixed(hasThousandths ? 3 : 2);
 }
 
+export function deriveScannedPagePositionEntry(
+  page: ScannedLeaveCardPageResult,
+  isFirstFrontWithPosition: boolean,
+): PositionHistoryEntry | null {
+  const position = page.header.position.trim();
+  if (!position) return null;
+
+  const firstNonBfYear =
+    page.rows
+      .map((row) => (row.rowKind !== 'brought_forward' ? extractValidYear(row.year) : ''))
+      .find(Boolean) ?? '';
+  const bfRow = page.rows.find((row) => row.rowKind === 'brought_forward');
+  const bfPeriodYear = bfRow
+    ? extractValidYear(bfRow.period) || extractValidYear(bfRow.year)
+    : '';
+  const bfPeriodFallback = bfRow?.period.trim() ?? '';
+  const lastDetected = extractValidYear(page.lastDetectedYear);
+
+  const effectiveDate = isFirstFrontWithPosition
+    ? page.header.entranceToDuty.trim() || firstNonBfYear || bfPeriodYear || lastDetected || ''
+    : firstNonBfYear || bfPeriodFallback || bfPeriodYear || lastDetected || '';
+
+  const cardNumber = page.header.cardNumber.trim();
+  return {
+    position,
+    effectiveDate: effectiveDate.slice(0, 40),
+    ...(cardNumber ? { cardNumber: cardNumber.slice(0, 40) } : {}),
+  };
+}
+
 export function mergeScannedLeaveCardPages(
   pages: ScannedLeaveCardPageResult[],
   fallbackYear: string,
@@ -637,24 +676,31 @@ export function mergeScannedLeaveCardPages(
   const sorted = [...pages].sort((a, b) => a.pageNumber - b.pageNumber);
   const mergedHeader = createEmptyScannedHeader();
   const warnings: string[] = [];
+  let positionHistory: PositionHistoryEntry[] = [];
+  let seenPositionFront = false;
 
   for (const page of sorted) {
     warnings.push(...page.warnings);
     const h = page.header;
-    if (!mergedHeader.name && h.name) mergedHeader.name = h.name;
-    if (!mergedHeader.cardNumber && h.cardNumber) mergedHeader.cardNumber = h.cardNumber;
-    if (!mergedHeader.position && h.position) mergedHeader.position = h.position;
-    if (!mergedHeader.employmentStatus && h.employmentStatus) {
-      mergedHeader.employmentStatus = h.employmentStatus;
+    if (h.name) {
+      mergedHeader.name = pickFullerMatchingName(mergedHeader.name, h.name);
     }
-    if (!mergedHeader.civilStatus && h.civilStatus) mergedHeader.civilStatus = h.civilStatus;
+    if (h.cardNumber) mergedHeader.cardNumber = h.cardNumber;
+    if (h.position) {
+      mergedHeader.position = h.position;
+      const entry = deriveScannedPagePositionEntry(page, !seenPositionFront);
+      if (entry) {
+        positionHistory = mergePositionHistory(positionHistory, [entry]);
+      }
+      seenPositionFront = true;
+    }
+    if (h.employmentStatus) mergedHeader.employmentStatus = h.employmentStatus;
+    if (h.civilStatus) mergedHeader.civilStatus = h.civilStatus;
     if (!mergedHeader.entranceToDuty && h.entranceToDuty) {
       mergedHeader.entranceToDuty = h.entranceToDuty;
     }
-    if (!mergedHeader.directorateOffice && h.directorateOffice) {
-      mergedHeader.directorateOffice = h.directorateOffice;
-    }
-    if (!mergedHeader.section && h.section) mergedHeader.section = h.section;
+    if (h.directorateOffice) mergedHeader.directorateOffice = h.directorateOffice;
+    if (h.section) mergedHeader.section = h.section;
     if (h.hasHeader) mergedHeader.hasHeader = true;
     if (mergedHeader.initialVlBalance === null && h.initialVlBalance !== null) {
       mergedHeader.initialVlBalance = h.initialVlBalance;
@@ -734,6 +780,7 @@ export function mergeScannedLeaveCardPages(
 
   return {
     header: mergedHeader,
+    positionHistory,
     rows: mergedRows,
     warnings,
     pageSummaries,
@@ -1465,12 +1512,12 @@ export const LEAVE_CARD_SCAN_SCHEMA = {
     isContinuationPage: {
       type: 'boolean',
       description:
-        'True if this is a back/continuation page starting directly at the ledger table with no employee Name/Position header block.',
+        'True ONLY if this is a back/continuation or cropped page starting directly at the ledger table with NO employee Name/Position header block. Set to false whenever a header block is printed—even on page 2 or later (e.g. the front of Card 2 or Card 5).',
     },
     header: {
       type: 'object',
       description:
-        'Employee header block printed at the top of a front leave card page. Return empty strings for continuation or cropped pages with no header.',
+        'Employee header block printed at the top of any front leave card page (including later cards like Card 2 or Card 5 that may list a promoted/changed Position, middle initial, or updated Civil Status). Return empty strings only when no header block is visible.',
       properties: {
         name: {
           type: 'string',
@@ -1483,7 +1530,7 @@ export const LEAVE_CARD_SCAN_SCHEMA = {
         },
         position: {
           type: 'string',
-          description: 'Position title (e.g. "GOA-I", "CLERK III", "AO II").',
+          description: 'Position title as written on THIS card (e.g. "GOA - 1", "GOA-I", "Statistician II", "CLERK III", "AO II").',
         },
         employmentStatus: {
           type: 'string',
@@ -1657,7 +1704,7 @@ export function buildLeaveCardScanPrompt(context: LeaveCardScanPromptContext): s
     '   FORBIDDEN: NEVER merge them into period="Apr 4/10 4/18", NEVER combine two durations or two deductions in one cell (like "0.031 0.040" or "8.450 9.660"), and NEVER move Line C\'s SL (1.25 / 25.00) onto a separate orphan blank row.',
     '2. RESPECT VERTICAL COLUMN LINES: Put ONLY ink strictly LEFT of the first printed vertical line in period (e.g. "Apr", "Sept.", "06/30", or "" when blank). Put ALL text strictly RIGHT of that vertical line inside particulars—including dates written at the start of PARTICULARS (like "4/10"), D-H-M durations ("0-0-15"), and tardiness counts written near the right edge of PARTICULARS ("1x", "4x", "15x"). Never put tardiness counts in vlRemarks and never copy VL/SL numeric deductions into particulars.',
     '3. TRACE TILTED HORIZONTAL RULED LINES ACROSS ALL 12 COLUMNS: Phone photos are often tilted 1–5 degrees. Follow the actual printed black horizontal ruled line (diagonally if tilted) from PERIOD through PARTICULARS, VL (EARNED, W/Pay, BALANCE, W/O Pay, REMARKS), and SL (EARNED, W/Pay, BALANCE, W/O Pay, REMARKS). Do not shift the right half up or down by one row. Keep deductions like "1", "2", "(1)" on the exact line of their leave entry (never on an orphan blank-left line), keep mid-month leave SL blank unless inked on that exact line, and keep monthly LC rows paired with their 1.25 VL/SL credits and balances on the same line.',
-    '4. FRONT vs CONTINUATION, SUBTOTALS & YEAR MARKERS: Front pages have "NATIONAL FOOD AUTHORITY EMPLOYEE\'S LEAVE CARD" and Name/Position header; continuation or cropped pages set isContinuationPage=true and leave header strings "". Emit BAL. BROUGHT FORWARD as rowType="brought_forward" (and set carriedForwardVl/carriedForwardSl numerically; "- 0 -" -> 0; null if absent). Emit totals/subtotals (including faint pencil) as "subtotal", standalone remarks as "note", and a lone 4-digit year heading with all other 11 columns blank as "year_marker" (carrying that year down to subsequent rows).',
+    '4. FRONT vs CONTINUATION, SUBTOTALS & YEAR MARKERS: Any page—including page 2 or later—can be the front of a new physical card (e.g. Card 2 or Card 5) with a "NATIONAL FOOD AUTHORITY EMPLOYEE\'S LEAVE CARD" header and Name/Position lines. Whenever a header block is visible, set isContinuationPage=false and transcribe the header verbatim from THIS page (including any changed/promoted Position such as "Statistician II", added middle initial, or updated Civil Status). Set isContinuationPage=true and leave header strings "" ONLY on back/continuation or cropped pages with no header block. Emit BAL. BROUGHT FORWARD as rowType="brought_forward" (and set carriedForwardVl/carriedForwardSl numerically; "- 0 -" -> 0; null if absent). Emit totals/subtotals (including faint pencil) as "subtotal", standalone remarks as "note", and a lone 4-digit year heading with all other 11 columns blank as "year_marker" (carrying that year down to subsequent rows).',
     '5. VERBATIM DIGITS & BLANK CELLS: Copy exact digits, decimals, and parentheses as inked (e.g. "(1)", "0.031", ".01", "8.450", "18.79", "30", "- 0 -"). NEVER recalculate or change a clerk\'s written balance, and NEVER invent or carry down a balance into a blank mid-month cell. Omit or return "" for every blank or cropped-off column (never write "0" for blank).',
     '6. COMMON NFA / CSC ABBREVIATIONS: Read handwriting accurately using real NFA terms: "LC" (Leave Credit), "Tardi" (Tardiness), "PO" (Pass Out / Official Pass, often with 0-0-MM), "CTO" (Compensatory Time-Off — note the final O, NOT "CTD"), "WL" (Wellness Leave — distinct from "VL", often written with "(1)" in VL W/Pay and "WL #1" in remarks), "SPCL"/"SPL" (Special Privilege Leave), "FLVL"/"FL/VL" (Forced Leave), "Leave Monetization".',
     '7. COMPLETENESS & NEEDS REVIEW: Continue all the way to the very last inked line on the page (often 20–40 rows). Set needsReview=true ONLY when handwriting is genuinely smudged, crossed out, or illegible—not for blank PERIOD cells, subtotals, or arithmetic differences.',

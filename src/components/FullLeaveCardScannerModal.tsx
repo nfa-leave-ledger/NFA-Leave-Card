@@ -32,7 +32,11 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import type { Employee, EmployeeSectionCode } from '../types/leave';
+import type {
+  Employee,
+  EmployeeSectionCode,
+  PositionHistoryEntry,
+} from '../types/leave';
 import { computeViewfinderCropRect } from '../utils/cameraCrop';
 import {
   captureFullLeaveCardVideoFrame,
@@ -51,6 +55,7 @@ import {
 import {
   MAX_SCANNED_PAGES,
   MAX_SCAN_NUMERIC_VALUE,
+  deriveScannedPagePositionEntry,
   extractValidYear,
   findMatchingEmployeeForScan,
   formatNonDeductibleBadgeLabel,
@@ -65,17 +70,27 @@ import {
   type ScannedLeaveCardPageResult,
   type ScannedLeaveCardRow,
 } from '../utils/leaveCardScanner';
+import {
+  arePositionsEquivalent,
+  buildSeededPositionHistory,
+  formatPositionHistoryEntryLabel,
+  mergePositionHistory,
+  sanitizePositionHistory,
+} from '../utils/positionHistory';
 import { NFA_SECTIONS } from '../utils/sections';
+import { PositionHistoryEditor } from './PositionHistoryEditor';
 
 export interface FullLeaveCardImportPayload {
   mode: FullCardImportMode;
   targetEmployeeId: string;
   updateExistingHeader: boolean;
+  applyPositionUpdate?: boolean;
   headerData: {
     cardNumber: string;
     name: string;
     employeeEmail: string;
     position: string;
+    positionHistory?: PositionHistoryEntry[];
     employmentStatus: string;
     civilStatus: string;
     entranceToDuty: string;
@@ -201,11 +216,15 @@ export function FullLeaveCardScannerModal({
   const [mode, setMode] = useState<FullCardImportMode>('create');
   const [targetEmployeeId, setTargetEmployeeId] = useState('');
   const [updateExistingHeader, setUpdateExistingHeader] = useState(false);
+  const [applyPositionUpdate, setApplyPositionUpdate] = useState(false);
   const [confirmReplace, setConfirmReplace] = useState(false);
   const [hasScannedHeader, setHasScannedHeader] = useState(false);
   const [headerForm, setHeaderForm] = useState<HeaderFormState>(() =>
     createEmptyHeaderForm(nextCardNumber),
   );
+  const [scannedPositionHistory, setScannedPositionHistory] = useState<PositionHistoryEntry[]>([]);
+  const [positionHistory, setPositionHistory] = useState<PositionHistoryEntry[]>([]);
+  const [isEditingPositionHistory, setIsEditingPositionHistory] = useState(false);
   const [isHeaderExpanded, setIsHeaderExpanded] = useState(true);
   const [openingVlStr, setOpeningVlStr] = useState('0');
   const [openingSlStr, setOpeningSlStr] = useState('0');
@@ -285,9 +304,13 @@ export function FullLeaveCardScannerModal({
     );
     setTargetEmployeeId(initialTargetEmployee?.id ?? '');
     setUpdateExistingHeader(false);
+    setApplyPositionUpdate(false);
     setConfirmReplace(false);
     setHasScannedHeader(false);
     setHeaderForm(createEmptyHeaderForm(nextCardNumber));
+    setScannedPositionHistory([]);
+    setPositionHistory([]);
+    setIsEditingPositionHistory(false);
     setIsHeaderExpanded(true);
     setOpeningVlStr('0');
     setOpeningSlStr('0');
@@ -589,7 +612,31 @@ export function FullLeaveCardScannerModal({
       const shouldUpdateHdr = defaultMode === 'replace' && merged.header.hasHeader;
       setUpdateExistingHeader(shouldUpdateHdr);
       setConfirmReplace(false);
-      setIsHeaderExpanded(defaultMode === 'create' || shouldUpdateHdr);
+
+      const detectedHistory = sanitizePositionHistory(merged.positionHistory, {
+        uppercasePositions: true,
+      });
+      setScannedPositionHistory(detectedHistory);
+      if (defaultMode === 'append' && initialTargetEmployee) {
+        const base = buildSeededPositionHistory(initialTargetEmployee);
+        const combined = mergePositionHistory(base, detectedHistory, { uppercasePositions: true });
+        const latestScanned =
+          detectedHistory[detectedHistory.length - 1]?.position || merged.header.position;
+        const hasPositionDiff = Boolean(
+          latestScanned && !arePositionsEquivalent(initialTargetEmployee.position, latestScanned),
+        );
+        setPositionHistory(hasPositionDiff ? combined : base);
+        setApplyPositionUpdate(hasPositionDiff);
+        setIsEditingPositionHistory(false);
+      } else {
+        setPositionHistory(detectedHistory);
+        setApplyPositionUpdate(false);
+        setIsEditingPositionHistory(detectedHistory.length > 1);
+      }
+
+      setIsHeaderExpanded(
+        defaultMode === 'create' || shouldUpdateHdr || (defaultMode !== 'append' && detectedHistory.length > 1),
+      );
 
       setHeaderForm({
         name: merged.header.name || '',
@@ -924,6 +971,39 @@ export function FullLeaveCardScannerModal({
       setRows((prev) =>
         replaceScannedPageRows(prev, pageNumber, scannedPage.rows, fallbackYear),
       );
+      if (scannedPage.header.hasHeader) {
+        setHasScannedHeader(true);
+      }
+      if (scannedPage.header.position.trim()) {
+        const hasEarlierPositionPage = pages.some(
+          (pg, idx) => idx + 1 < pageNumber && Boolean(pg.result?.header.position.trim()),
+        );
+        const derivedEntry = deriveScannedPagePositionEntry(scannedPage, !hasEarlierPositionPage);
+        if (derivedEntry) {
+          setScannedPositionHistory((prev) =>
+            mergePositionHistory(prev, [derivedEntry], { uppercasePositions: true }),
+          );
+          setPositionHistory((prev) =>
+            mergePositionHistory(prev, [derivedEntry], { uppercasePositions: true }),
+          );
+        }
+        const hasLaterPositionPage = pages.some(
+          (pg, idx) => idx + 1 > pageNumber && Boolean(pg.result?.header.position.trim()),
+        );
+        if (!hasLaterPositionPage) {
+          setHeaderForm((prev) => ({
+            ...prev,
+            position: scannedPage.header.position.trim(),
+          }));
+          if (
+            mode === 'append' &&
+            selectedTargetEmployee &&
+            !arePositionsEquivalent(selectedTargetEmployee.position, scannedPage.header.position)
+          ) {
+            setApplyPositionUpdate(true);
+          }
+        }
+      }
       if (
         scannedPage.rows.some((r) =>
           Boolean(r.vlWopay || r.vlRemarks || r.slWopay || r.slRemarks),
@@ -1039,6 +1119,31 @@ export function FullLeaveCardScannerModal({
     }
   };
 
+  const syncPositionHistoryForTarget = (
+    nextMode: FullCardImportMode,
+    nextTargetId: string,
+  ) => {
+    const nextTarget = employees.find((emp) => emp.id === nextTargetId) ?? null;
+    if (nextMode === 'append' && nextTarget) {
+      const base = buildSeededPositionHistory(nextTarget);
+      const combined = mergePositionHistory(base, scannedPositionHistory, {
+        uppercasePositions: true,
+      });
+      const latestScanned =
+        scannedPositionHistory[scannedPositionHistory.length - 1]?.position || headerForm.position;
+      const hasPositionDiff = Boolean(
+        latestScanned && !arePositionsEquivalent(nextTarget.position, latestScanned),
+      );
+      setPositionHistory(hasPositionDiff ? combined : base);
+      setApplyPositionUpdate(hasPositionDiff);
+      setIsEditingPositionHistory(false);
+    } else {
+      setPositionHistory(scannedPositionHistory);
+      setApplyPositionUpdate(false);
+      setIsEditingPositionHistory(scannedPositionHistory.length > 1);
+    }
+  };
+
   const handleSwitchMode = (nextMode: FullCardImportMode, employeeIdOverride?: string) => {
     setMode(nextMode);
     setConfirmReplace(false);
@@ -1046,11 +1151,16 @@ export function FullLeaveCardScannerModal({
     setMissingNameError(false);
     setImportError(null);
 
+    let resolvedTargetId = targetEmployeeId;
     if (employeeIdOverride) {
+      resolvedTargetId = employeeIdOverride;
       setTargetEmployeeId(employeeIdOverride);
     } else if (nextMode !== 'create' && !targetEmployeeId && suggestedMatch) {
+      resolvedTargetId = suggestedMatch.employee.id;
       setTargetEmployeeId(suggestedMatch.employee.id);
     }
+
+    syncPositionHistoryForTarget(nextMode, resolvedTargetId);
 
     if (nextMode === 'create') {
       setIsHeaderExpanded(true);
@@ -1135,17 +1245,36 @@ export function FullLeaveCardScannerModal({
       return entry;
     });
 
+    const sanitizedHistory = sanitizePositionHistory(positionHistory, { uppercasePositions: true });
+    const isHeaderUpdating = mode === 'create' || updateExistingHeader;
+    const isPositionOnlyUpdating =
+      mode === 'append' && !updateExistingHeader && applyPositionUpdate;
+    const trimmedHeaderPosition = headerForm.position.trim().toUpperCase();
+    const finalHistory =
+      isHeaderUpdating || isPositionOnlyUpdating
+        ? sanitizedHistory.length > 0 && isHeaderUpdating && trimmedHeaderPosition
+          ? mergePositionHistory(sanitizedHistory, [
+              { position: trimmedHeaderPosition, effectiveDate: '' },
+            ])
+          : sanitizedHistory
+        : undefined;
+    const resolvedPosition = isPositionOnlyUpdating
+      ? (finalHistory?.[finalHistory.length - 1]?.position || trimmedHeaderPosition)
+      : trimmedHeaderPosition;
+
     setIsImporting(true);
     try {
       await onImport({
         mode,
         targetEmployeeId,
         updateExistingHeader: mode === 'create' ? true : updateExistingHeader,
+        applyPositionUpdate: isPositionOnlyUpdating,
         headerData: {
           cardNumber: headerForm.cardNumber.trim() || (mode === 'create' ? nextCardNumber : ''),
           name: headerForm.name.trim().toUpperCase(),
           employeeEmail: '',
-          position: headerForm.position.trim().toUpperCase(),
+          position: resolvedPosition,
+          ...(finalHistory && finalHistory.length > 0 ? { positionHistory: finalHistory } : {}),
           employmentStatus: headerForm.employmentStatus.trim(),
           civilStatus: headerForm.civilStatus.trim(),
           entranceToDuty: headerForm.entranceToDuty.trim(),
@@ -2048,8 +2177,10 @@ export function FullLeaveCardScannerModal({
                           id="scan-target-employee"
                           value={targetEmployeeId}
                           onChange={(e) => {
-                            setTargetEmployeeId(e.target.value);
+                            const nextId = e.target.value;
+                            setTargetEmployeeId(nextId);
                             setConfirmReplace(false);
+                            syncPositionHistoryForTarget(mode, nextId);
                           }}
                           className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#1E3A5F] focus:ring-1 focus:ring-[#1E3A5F]/30"
                         >
@@ -2077,6 +2208,77 @@ export function FullLeaveCardScannerModal({
                           <span>Also update employee header details from the scanned front page</span>
                         </label>
                       )}
+
+                      {mode === 'append' &&
+                        !updateExistingHeader &&
+                        selectedTargetEmployee &&
+                        (() => {
+                          const latestScannedPos =
+                            scannedPositionHistory[scannedPositionHistory.length - 1]?.position ||
+                            headerForm.position.trim().toUpperCase();
+                          if (
+                            !latestScannedPos ||
+                            arePositionsEquivalent(
+                              selectedTargetEmployee.position,
+                              latestScannedPos,
+                            )
+                          ) {
+                            return null;
+                          }
+                          return (
+                            <div
+                              data-testid="append-position-change-banner"
+                              className="p-2.5 rounded-md bg-[#1E3A5F]/[0.05] border border-[#1E3A5F]/20 text-xs text-slate-800 space-y-2"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <label className="inline-flex items-start gap-2 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={applyPositionUpdate}
+                                    onChange={(e) => setApplyPositionUpdate(e.target.checked)}
+                                    data-testid="append-apply-position-checkbox"
+                                    className="mt-0.5 rounded border-slate-300 text-[#1E3A5F] focus:ring-[#1E3A5F]"
+                                  />
+                                  <span>
+                                    <span className="font-semibold text-[#1E3A5F]">
+                                      Position change detected:
+                                    </span>{' '}
+                                    {selectedTargetEmployee.position || 'Blank'} &rarr;{' '}
+                                    <strong className="font-semibold">{latestScannedPos}</strong>.
+                                    Update current position &amp; save history.
+                                  </span>
+                                </label>
+                                {applyPositionUpdate && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setIsEditingPositionHistory((prev) => !prev)}
+                                    data-testid="append-edit-position-history-toggle"
+                                    className="text-[11px] font-medium text-[#1E3A5F] hover:underline cursor-pointer shrink-0"
+                                  >
+                                    {isEditingPositionHistory ? 'Hide history' : 'Edit dates'}
+                                  </button>
+                                )}
+                              </div>
+                              {applyPositionUpdate && !isEditingPositionHistory && positionHistory.length > 0 && (
+                                <p className="text-[11px] text-slate-600 sm:pl-5 truncate">
+                                  {positionHistory
+                                    .map((entry) => formatPositionHistoryEntryLabel(entry))
+                                    .join(' → ')}
+                                </p>
+                              )}
+                              {applyPositionUpdate && isEditingPositionHistory && (
+                                <div className="sm:pl-5 pt-1">
+                                  <PositionHistoryEditor
+                                    entries={positionHistory}
+                                    onChange={setPositionHistory}
+                                    compact
+                                    idPrefix="scan-append"
+                                  />
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
 
                       {mode === 'append' && selectedTargetEmployee && selectedTargetSummary && (
                         <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-md px-2.5 py-1.5">
@@ -2397,6 +2599,59 @@ export function FullLeaveCardScannerModal({
                               />
                             </div>
                           </>
+                        )}
+
+                        {(mode === 'create' || updateExistingHeader) && (
+                          <div className="sm:col-span-2 xl:col-span-4 pt-2 mt-0.5 border-t border-slate-200 space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-[11px] font-semibold text-slate-700">
+                                Position History
+                                {positionHistory.length > 1 && (
+                                  <span className="ml-1.5 font-normal text-[#1E3A5F]">
+                                    ({positionHistory.length} positions detected across scanned
+                                    cards)
+                                  </span>
+                                )}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (!isEditingPositionHistory && positionHistory.length === 0) {
+                                    setPositionHistory([
+                                      { position: '', effectiveDate: '', cardNumber: '' },
+                                    ]);
+                                  }
+                                  setIsEditingPositionHistory((prev) => !prev);
+                                }}
+                                data-testid="scan-header-position-history-toggle"
+                                className="inline-flex items-center gap-1 text-[11px] font-medium text-[#1E3A5F] hover:underline cursor-pointer"
+                              >
+                                {isEditingPositionHistory
+                                  ? 'Hide'
+                                  : positionHistory.length > 0
+                                    ? 'Edit history'
+                                    : '+ Add position history'}
+                              </button>
+                            </div>
+                            {!isEditingPositionHistory && positionHistory.length > 1 && (
+                              <p
+                                data-testid="scan-header-position-history-summary"
+                                className="text-[11px] text-slate-600"
+                              >
+                                {positionHistory
+                                  .map((entry) => formatPositionHistoryEntryLabel(entry))
+                                  .join(' → ')}
+                              </p>
+                            )}
+                            {isEditingPositionHistory && (
+                              <PositionHistoryEditor
+                                entries={positionHistory}
+                                onChange={setPositionHistory}
+                                compact
+                                idPrefix="scan-header"
+                              />
+                            )}
+                          </div>
                         )}
                       </div>
                     )}
