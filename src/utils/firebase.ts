@@ -10,7 +10,9 @@ import {
   type Auth,
 } from 'firebase/auth';
 import {
+  disableNetwork,
   doc,
+  enableNetwork,
   getDocFromServer,
   getFirestore,
   initializeFirestore,
@@ -19,6 +21,11 @@ import {
   type Firestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+import {
+  getManualOfflineMode,
+  isEffectiveOffline,
+  setManualOfflineMode,
+} from './offlineMode';
 
 const app = initializeApp(firebaseConfig);
 
@@ -116,8 +123,29 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+export async function applyFirestoreNetworkMode(offline: boolean): Promise<void> {
+  try {
+    if (offline) {
+      await disableNetwork(db);
+    } else {
+      await enableNetwork(db);
+    }
+  } catch (error) {
+    console.warn(`Unable to switch Firestore network ${offline ? 'offline' : 'online'}:`, error);
+  }
+}
+
+export async function setAppOfflineMode(offline: boolean): Promise<void> {
+  setManualOfflineMode(offline);
+  await applyFirestoreNetworkMode(offline);
+}
+
 async function testConnection() {
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+  if (getManualOfflineMode()) {
+    await applyFirestoreNetworkMode(true);
+    return;
+  }
+  if (isEffectiveOffline()) {
     return;
   }
   try {

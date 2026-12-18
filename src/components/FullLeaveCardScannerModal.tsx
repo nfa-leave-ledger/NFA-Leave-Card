@@ -46,7 +46,7 @@ import {
   scanLeaveCardPageFromImage,
   type PreparedScanImage,
 } from '../utils/clientCredentialScanner';
-import type { EntryInputPayload } from '../utils/firestorePayloads';
+import type { EntryInputPayload, LeaveCardImportProgress } from '../utils/firestorePayloads';
 import {
   formatLeaveBalance,
   parseLeaveInput,
@@ -111,7 +111,10 @@ interface FullLeaveCardScannerModalProps {
   nextCardNumber: string;
   getIdToken: () => Promise<string>;
   onClose: () => void;
-  onImport: (payload: FullLeaveCardImportPayload) => Promise<void>;
+  onImport: (
+    payload: FullLeaveCardImportPayload,
+    onProgress?: (progress: LeaveCardImportProgress) => void,
+  ) => Promise<void>;
 }
 
 type ModalStage = 'queue' | 'scanning' | 'review';
@@ -241,6 +244,8 @@ export function FullLeaveCardScannerModal({
   const [missingNameError, setMissingNameError] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [isImporting, setIsImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState<LeaveCardImportProgress | null>(null);
+  const [isImportSlow, setIsImportSlow] = useState(false);
   const [rescanningPageNumber, setRescanningPageNumber] = useState<number | null>(null);
   const [rescanError, setRescanError] = useState<string | null>(null);
 
@@ -253,6 +258,15 @@ export function FullLeaveCardScannerModal({
   const wasOpenRef = useRef(false);
 
   const staticHostBlocked = isStaticHostWithoutApi();
+
+  useEffect(() => {
+    if (!isImporting) {
+      setIsImportSlow(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setIsImportSlow(true), 8_000);
+    return () => window.clearTimeout(timer);
+  }, [isImporting]);
 
   const stopCameraStream = useCallback(() => {
     if (streamRef.current) {
@@ -1262,37 +1276,42 @@ export function FullLeaveCardScannerModal({
       ? (finalHistory?.[finalHistory.length - 1]?.position || trimmedHeaderPosition)
       : trimmedHeaderPosition;
 
+    setImportProgress(null);
     setIsImporting(true);
     try {
-      await onImport({
-        mode,
-        targetEmployeeId,
-        updateExistingHeader: mode === 'create' ? true : updateExistingHeader,
-        applyPositionUpdate: isPositionOnlyUpdating,
-        headerData: {
-          cardNumber: headerForm.cardNumber.trim() || (mode === 'create' ? nextCardNumber : ''),
-          name: headerForm.name.trim().toUpperCase(),
-          employeeEmail: '',
-          position: resolvedPosition,
-          ...(finalHistory && finalHistory.length > 0 ? { positionHistory: finalHistory } : {}),
-          employmentStatus: headerForm.employmentStatus.trim(),
-          civilStatus: headerForm.civilStatus.trim(),
-          entranceToDuty: headerForm.entranceToDuty.trim(),
-          directorateOffice: headerForm.directorateOffice.trim().toUpperCase(),
-          section: headerForm.section,
-          initialVlBalance: parsedOpeningVl,
-          initialSlBalance: parsedOpeningSl,
+      await onImport(
+        {
+          mode,
+          targetEmployeeId,
+          updateExistingHeader: mode === 'create' ? true : updateExistingHeader,
+          applyPositionUpdate: isPositionOnlyUpdating,
+          headerData: {
+            cardNumber: headerForm.cardNumber.trim() || (mode === 'create' ? nextCardNumber : ''),
+            name: headerForm.name.trim().toUpperCase(),
+            employeeEmail: '',
+            position: resolvedPosition,
+            ...(finalHistory && finalHistory.length > 0 ? { positionHistory: finalHistory } : {}),
+            employmentStatus: headerForm.employmentStatus.trim(),
+            civilStatus: headerForm.civilStatus.trim(),
+            entranceToDuty: headerForm.entranceToDuty.trim(),
+            directorateOffice: headerForm.directorateOffice.trim().toUpperCase(),
+            section: headerForm.section,
+            initialVlBalance: parsedOpeningVl,
+            initialSlBalance: parsedOpeningSl,
+          },
+          openingVlBalance: parsedOpeningVl,
+          openingSlBalance: parsedOpeningSl,
+          entries,
         },
-        openingVlBalance: parsedOpeningVl,
-        openingSlBalance: parsedOpeningSl,
-        entries,
-      });
+        setImportProgress,
+      );
     } catch (err) {
       setImportError(
         err instanceof Error ? err.message : 'Could not save the scanned leave card. Please try again.',
       );
     } finally {
       setIsImporting(false);
+      setImportProgress(null);
     }
   };
 
@@ -3289,7 +3308,21 @@ export function FullLeaveCardScannerModal({
                 Keep this window open while pages are being read.
               </p>
             )}
-            {stage === 'review' && (importError || validationErrors.length > 0) ? (
+            {stage === 'review' && isImporting ? (
+              <p role="status" aria-live="polite" className="text-[#1E3A5F] font-medium">
+                {isImportSlow
+                  ? `Still saving to the database — keep this window open; your rows will not be duplicated${
+                      importProgress && importProgress.totalBatches > 1 && importProgress.completedBatches > 0
+                        ? ` (${importProgress.completedBatches} of ${importProgress.totalBatches} batches saved)`
+                        : ''
+                    }.`
+                  : importProgress?.phase === 'loading_existing'
+                    ? 'Checking existing rows before replacing — keep this window open.'
+                    : importProgress && importProgress.totalBatches > 1
+                      ? `Saving ${importProgress.completedOps} of ${importProgress.totalOps} changes (batch ${Math.min(importProgress.completedBatches + 1, importProgress.totalBatches)} of ${importProgress.totalBatches}) — keep this window open.`
+                      : `Saving ${reconciliation.includedCount} ${reconciliation.includedCount === 1 ? 'row' : 'rows'} to the database — keep this window open.`}
+              </p>
+            ) : stage === 'review' && (importError || validationErrors.length > 0) ? (
               <p role="alert" className="text-red-700 font-medium">
                 {importError || validationErrors[0]}
               </p>
@@ -3362,7 +3395,13 @@ export function FullLeaveCardScannerModal({
                   {isImporting ? (
                     <>
                       <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                      <span>Saving...</span>
+                      <span>
+                        {importProgress?.phase === 'loading_existing'
+                          ? 'Preparing...'
+                          : importProgress && importProgress.totalBatches > 1
+                            ? `Saving (${Math.min(importProgress.completedBatches + 1, importProgress.totalBatches)}/${importProgress.totalBatches})...`
+                            : 'Saving...'}
+                      </span>
                     </>
                   ) : (
                     <>

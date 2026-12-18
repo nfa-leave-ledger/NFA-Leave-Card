@@ -619,3 +619,58 @@ export function mapStoredDocsToAdmins(
     return a.email.localeCompare(b.email);
   });
 }
+
+export const IMPORT_BATCH_CHUNK_LIMIT = 450;
+export const IMPORT_BATCH_MAX_CONCURRENCY = 3;
+
+export interface LeaveCardImportProgress {
+  phase: 'loading_existing' | 'saving';
+  completedOps: number;
+  totalOps: number;
+  completedBatches: number;
+  totalBatches: number;
+}
+
+export function splitIntoBatches<T>(items: readonly T[], chunkSize: number): T[][] {
+  const safeSize = Math.max(1, Math.floor(chunkSize));
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += safeSize) {
+    chunks.push(items.slice(i, i + safeSize));
+  }
+  return chunks;
+}
+
+export async function runBoundedConcurrentTasks<T>(
+  items: readonly T[],
+  maxConcurrency: number,
+  worker: (item: T, index: number) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) return;
+  const limit = Math.max(1, Math.min(items.length, Math.floor(maxConcurrency)));
+  let nextIndex = 0;
+  let firstError: unknown = null;
+  let hasError = false;
+
+  const runWorker = async () => {
+    while (!hasError) {
+      const currentIndex = nextIndex;
+      if (currentIndex >= items.length) return;
+      nextIndex += 1;
+      try {
+        await worker(items[currentIndex], currentIndex);
+      } catch (err) {
+        if (!hasError) {
+          hasError = true;
+          firstError = err;
+        }
+        return;
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: limit }, () => runWorker()));
+  if (hasError) {
+    throw firstError;
+  }
+}
+

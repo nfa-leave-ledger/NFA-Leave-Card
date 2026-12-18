@@ -2,8 +2,6 @@ import {
   collection,
   deleteDoc,
   doc,
-  getDoc,
-  getDocs,
   limit,
   query,
   serverTimestamp,
@@ -13,7 +11,13 @@ import {
 import { createDefaultWorkbookSheets, makeDefaultCustomColumns } from '../data/seedWorkbook';
 import type { CustomSheetColumn, WorkbookSheet, WorkbookSheetType } from '../types/workbook';
 import { OperationType, db, handleFirestoreError } from './firebase';
+import {
+  executeFirestoreWrite,
+  getDocOfflineSafe,
+  getDocsOfflineSafe,
+} from './firestoreLedger';
 import { clampBoundedString, sanitizeFirestoreId, toIsoString } from './firestorePayloads';
+import { isEffectiveOffline, isOfflineFirestoreError } from './offlineMode';
 
 const COLLECTION_NAME = 'workbookSheets';
 const VALID_SHEET_TYPES = new Set<WorkbookSheetType>([
@@ -122,7 +126,7 @@ export async function loadWorkbookSheetsFromFirestore(): Promise<WorkbookSheet[]
 
   try {
     const q = query(collection(db, COLLECTION_NAME), limit(50));
-    const snap = await getDocs(q);
+    const snap = await getDocsOfflineSafe(q);
     for (const docSnap of snap.docs) {
       const data = docSnap.data() as Record<string, unknown>;
       const sheetType = data.sheetType as WorkbookSheetType;
@@ -174,7 +178,9 @@ export async function loadWorkbookSheetsFromFirestore(): Promise<WorkbookSheet[]
       byId.set(docSnap.id, merged);
     }
   } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, COLLECTION_NAME);
+    if (!isEffectiveOffline() && !isOfflineFirestoreError(error)) {
+      handleFirestoreError(error, OperationType.LIST, COLLECTION_NAME);
+    }
   }
 
   return Array.from(byId.values());
@@ -188,24 +194,30 @@ export async function saveWorkbookSheetToFirestore(
   const path = `${COLLECTION_NAME}/${fields.sheetId}`;
   const ref = doc(db, COLLECTION_NAME, fields.sheetId);
 
-  let exists = false;
+  let exists = Boolean(sheet.updatedAt);
   try {
-    const snap = await getDoc(ref);
+    const snap = await getDocOfflineSafe(ref);
     exists = snap.exists();
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
+    if (!isEffectiveOffline() && !isOfflineFirestoreError(error)) {
+      handleFirestoreError(error, OperationType.GET, path);
+    }
   }
 
-  try {
-    if (!exists) {
-      await setDoc(ref, {
+  if (!exists) {
+    await executeFirestoreWrite(
+      setDoc(ref, {
         ...fields,
         createdByUid: fields.updatedByUid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      });
-    } else {
-      await updateDoc(ref, {
+      }),
+      OperationType.CREATE,
+      path,
+    );
+  } else {
+    await executeFirestoreWrite(
+      updateDoc(ref, {
         tabLabel: fields.tabLabel,
         title: fields.title,
         subtitle: fields.subtitle,
@@ -217,10 +229,10 @@ export async function saveWorkbookSheetToFirestore(
         footerNotes: fields.footerNotes,
         updatedByUid: fields.updatedByUid,
         updatedAt: serverTimestamp(),
-      });
-    }
-  } catch (error) {
-    handleFirestoreError(error, exists ? OperationType.UPDATE : OperationType.CREATE, path);
+      }),
+      OperationType.UPDATE,
+      path,
+    );
   }
 
   return {
@@ -233,9 +245,9 @@ export async function saveWorkbookSheetToFirestore(
 export async function deleteWorkbookSheetFromFirestore(sheetId: string): Promise<void> {
   const safeId = sanitizeFirestoreId(sheetId, 'sheet');
   const path = `${COLLECTION_NAME}/${safeId}`;
-  try {
-    await deleteDoc(doc(db, COLLECTION_NAME, safeId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
+  await executeFirestoreWrite(
+    deleteDoc(doc(db, COLLECTION_NAME, safeId)),
+    OperationType.DELETE,
+    path,
+  );
 }

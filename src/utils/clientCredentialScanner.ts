@@ -1,6 +1,7 @@
 import type { ScanTargetMode, ScannedCredentialFields } from './credentialScanner';
 import type { ScannedLeaveCardPageResult } from './leaveCardScanner';
 import type { VideoCropRect } from './cameraCrop';
+import { formatOfflineActionError, isEffectiveOffline } from './offlineMode';
 
 const MAX_SCAN_DIMENSION_PX = 1600;
 const MAX_FULL_CARD_DIMENSION_PX = 2600;
@@ -382,8 +383,8 @@ export async function scanCredentialsFromImage(params: {
     return runBrowserOcrFallback(params);
   }
 
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    throw new Error('You appear to be offline. Connect to the internet to scan an image.');
+  if (isEffectiveOffline()) {
+    throw new Error(formatOfflineActionError('Scanning an image requires a live connection.'));
   }
 
   const endpoint = resolveScanEndpointUrl();
@@ -506,8 +507,8 @@ export async function scanLeaveCardPageFromImage(params: {
       'Full leave card scanning reads dense handwritten tables and requires the live published app server. Open the live published app link (or configure VITE_API_BASE_URL to point to it).',
     );
   }
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    throw new Error('You appear to be offline. Connect to the internet to scan leave cards.');
+  if (isEffectiveOffline()) {
+    throw new Error(formatOfflineActionError('Scanning leave cards requires a live connection.'));
   }
   if (!params.idToken.trim()) {
     throw new Error('Please sign in as an administrator to scan a full leave card.');

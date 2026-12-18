@@ -1,10 +1,12 @@
 import { useEffect } from 'react';
-import { LogOut, X } from 'lucide-react';
+import { AlertTriangle, LogOut, X } from 'lucide-react';
 
-interface SignOutConfirmModalProps {
+export interface SignOutConfirmModalProps {
   isOpen: boolean;
   userEmail?: string | null;
   isSigningOut?: boolean;
+  pendingWriteCount?: number;
+  isOnline?: boolean;
   onCancel: () => void;
   onConfirm: () => void;
 }
@@ -13,6 +15,8 @@ export function SignOutConfirmModal({
   isOpen,
   userEmail,
   isSigningOut = false,
+  pendingWriteCount = 0,
+  isOnline = true,
   onCancel,
   onConfirm,
 }: SignOutConfirmModalProps) {
@@ -64,12 +68,42 @@ export function SignOutConfirmModal({
           </button>
         </div>
 
-        <div className="px-5 py-4 space-y-2">
+        <div className="px-5 py-4 space-y-2.5">
           {userEmail && (
             <p className="text-xs text-slate-600 leading-relaxed">
               Signed in as{' '}
               <span className="font-semibold text-slate-800 break-all">{userEmail}</span>
             </p>
+          )}
+          {pendingWriteCount > 0 && (
+            <div
+              role="alert"
+              data-testid="signout-pending-warning"
+              className="flex items-start gap-2 p-2.5 rounded-md bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed"
+            >
+              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>
+                You have{' '}
+                <strong className="font-semibold">
+                  {pendingWriteCount} unsynced offline {pendingWriteCount === 1 ? 'change' : 'changes'}
+                </strong>{' '}
+                saved on this device. Go online and let them sync before logging out, or sign back
+                in with this same account later to upload them.
+              </span>
+            </div>
+          )}
+          {!isOnline && pendingWriteCount === 0 && (
+            <div
+              role="status"
+              data-testid="signout-offline-warning"
+              className="flex items-start gap-2 p-2.5 rounded-md bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed"
+            >
+              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>
+                You are currently offline. You will need an internet connection to log back in
+                after signing out.
+              </span>
+            </div>
           )}
           <p className="text-xs text-slate-500 leading-relaxed">
             You will need to sign in again to view or manage leave cards.

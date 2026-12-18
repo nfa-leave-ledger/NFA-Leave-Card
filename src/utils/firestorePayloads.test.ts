@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   BLUEPRINT_LIMITS,
+  IMPORT_BATCH_CHUNK_LIMIT,
+  IMPORT_BATCH_MAX_CONCURRENCY,
   PRIMARY_ADMIN_EMAIL,
   buildAdminCreateFields,
   buildEmployeeCreateFields,
@@ -21,8 +23,10 @@ import {
   mapStoredDocsToEmployees,
   mapStoredUserAccount,
   resolveUserAccessRole,
+  runBoundedConcurrentTasks,
   sanitizeFirestoreId,
   sortLeaveEntriesChronologically,
+  splitIntoBatches,
 } from './firestorePayloads';
 
 test('emailToAdminDocId produces deterministic Firestore-safe IDs without collisions', () => {
@@ -573,4 +577,43 @@ test('blank position/year/period stay blank and all 12 literal entry fields roun
   assert.equal(restored.slDeductionText, '0');
   assert.equal(restored.isScannedLiteral, true);
 });
+
+test('splitIntoBatches keeps Firestore write chunks within 500-op ceiling and preserves order', () => {
+  assert.ok(IMPORT_BATCH_CHUNK_LIMIT > 0 && IMPORT_BATCH_CHUNK_LIMIT <= 500);
+  assert.ok(IMPORT_BATCH_MAX_CONCURRENCY >= 1 && IMPORT_BATCH_MAX_CONCURRENCY <= 5);
+  assert.deepEqual(splitIntoBatches([], 450), []);
+  assert.deepEqual(splitIntoBatches([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]]);
+  assert.deepEqual(splitIntoBatches([1, 2, 3], 0), [[1], [2], [3]]);
+});
+
+test('runBoundedConcurrentTasks caps parallelism and stops launching new tasks on error', async () => {
+  await runBoundedConcurrentTasks([], 3, async () => {
+    assert.fail('should not run');
+  });
+
+  let active = 0;
+  let peak = 0;
+  const seen: number[] = [];
+  await runBoundedConcurrentTasks([0, 1, 2, 3, 4, 5], 2, async (item) => {
+    active += 1;
+    peak = Math.max(peak, active);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    seen.push(item);
+    active -= 1;
+  });
+  assert.equal(peak, 2);
+  assert.deepEqual(seen.sort((a, b) => a - b), [0, 1, 2, 3, 4, 5]);
+
+  const started: number[] = [];
+  await assert.rejects(
+    () =>
+      runBoundedConcurrentTasks([0, 1, 2, 3, 4], 1, async (item) => {
+        started.push(item);
+        if (item === 1) throw new Error('boom');
+      }),
+    /boom/,
+  );
+  assert.deepEqual(started, [0, 1]);
+});
+
 

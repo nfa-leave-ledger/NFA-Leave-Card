@@ -19,6 +19,7 @@ import {
 import { waitForPendingWrites } from 'firebase/firestore';
 import {
   CheckCircle2,
+  Download,
   Eye,
   FileSpreadsheet,
   LogOut,
@@ -46,6 +47,7 @@ import { LeaveLedgerTable } from './components/LeaveLedgerTable';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { NfaLogo } from './components/NfaLogo';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { OfflineModeToggle } from './components/OfflineModeToggle';
 import { OfficialLeaveCardSheet } from './components/OfficialLeaveCardSheet';
 import { PrintLeaveCardModal } from './components/PrintLeaveCardModal';
 import {
@@ -59,7 +61,8 @@ import { SignOutConfirmModal } from './components/SignOutConfirmModal';
 import { UnauthorizedAccessView } from './components/UnauthorizedAccessView';
 import { WorkbookWorkspace } from './components/workbook/WorkbookWorkspace';
 import { createDefaultWorkbookSheets } from './data/seedWorkbook';
-import { useOnlineStatus } from './hooks/useOnlineStatus';
+import { useOfflineMode } from './hooks/useOnlineStatus';
+import { usePwaInstallPrompt } from './hooks/usePwaInstallPrompt';
 import type {
   ActiveView,
   AdminRecord,
@@ -76,7 +79,13 @@ import {
   formatFirebaseAuthError,
   normalizeAuthEmail,
 } from './utils/authHelpers';
-import { auth, db, googleProvider } from './utils/firebase';
+import {
+  applyFirestoreNetworkMode,
+  auth,
+  db,
+  googleProvider,
+  setAppOfflineMode,
+} from './utils/firebase';
 import {
   findEmployeeCandidatesByNameInFirestore,
   loadEmployeeCardsByIdsInFirestore,
@@ -98,6 +107,7 @@ import {
   updateEntryInFirestore,
   updateUserProfileInFirestore,
 } from './utils/firestoreLedger';
+import type { LeaveCardImportProgress } from './utils/firestorePayloads';
 import type { EmployeeNameSession } from './utils/employeeNameAuth';
 import {
   OPEN_EMPLOYEE_QR_EVENT,
@@ -107,6 +117,14 @@ import {
 } from './utils/employeeQrCode';
 import { maskEmailAddress, normalizeEmail } from './utils/firestorePayloads';
 import { getSafeAvatarSrc } from './utils/profileHelpers';
+import {
+  OFFLINE_STATE_CHANGED_EVENT,
+  clearCachedAdminSession,
+  clearPendingOfflineWrites,
+  getPendingOfflineWriteCount,
+  isEffectiveOffline,
+  saveCachedAdminSession,
+} from './utils/offlineMode';
 import {
   OPEN_REMOTE_SCAN_EVENT,
   hasMalformedRemoteScanParam,
@@ -281,8 +299,18 @@ function NfaLeaveCardApp({
   const [dbError, setDbError] = useState<string | null>(null);
   const [fatalError, setFatalError] = useState<Error | null>(null);
 
-  const isOnline = useOnlineStatus();
+  const {
+    isOnline,
+    isBrowserOnline,
+    isManualOffline,
+    pendingWriteCount,
+    setManualOffline,
+    toggleManualOffline,
+  } = useOfflineMode();
+  const { canInstall: canInstallPwa, promptInstall: promptInstallPwa } = usePwaInstallPrompt();
   const wasOfflineRef = useRef(!isOnline);
+  const isSyncingOfflineRef = useRef(false);
+  const hasAttemptedStartupSyncRef = useRef(false);
   const hasAutoRoutedDashboardRef = useRef(false);
   const skipNextNameSessionFetchRef = useRef(false);
 
@@ -324,6 +352,13 @@ function NfaLeaveCardApp({
   const [isSavingWorkbook, setIsSavingWorkbook] = useState(false);
   const [workbookError, setWorkbookError] = useState<string | null>(null);
   const [workbookStatus, setWorkbookStatus] = useState<string | null>(null);
+
+  const hasLoadedWorkbookRef = useRef(hasLoadedWorkbook);
+  hasLoadedWorkbookRef.current = hasLoadedWorkbook;
+  const dirtySheetIdsRef = useRef(dirtySheetIds);
+  dirtySheetIdsRef.current = dirtySheetIds;
+  const userRoleRef = useRef(userRole);
+  userRoleRef.current = userRole;
 
   if (fatalError) {
     throw fatalError;
@@ -464,6 +499,7 @@ function NfaLeaveCardApp({
       const pending = loadPendingEmployeeVerification();
       const signedInEmail = normalizeEmail(signedInUser.email);
       if (
+        !isEffectiveOffline() &&
         pending &&
         signedInUser.emailVerified &&
         (pending.allowAnyGoogleEmail ||
@@ -520,21 +556,41 @@ function NfaLeaveCardApp({
           hasAutoRoutedDashboardRef.current = true;
           setActiveView('dashboard');
         }
-        const profileEmails = [
-          ...session.admins.map((a) => a.email),
-          ...session.employees.map((e) => e.employeeEmail || ''),
-        ].filter(Boolean);
-        if (profileEmails.length > 0) {
-          void fetchProfilesForEmails(profileEmails)
-            .then((profilesMap) => {
-              setLinkedProfilesByEmail((prev) => ({
-                ...prev,
-                ...profilesMap,
-              }));
-            })
-            .catch(() => {
-              // Ignore transient profile directory lookup failures
-            });
+        if (isEffectiveOffline() && session.employees.length === 0) {
+          setDbError(
+            'You are currently offline and no cached leave cards were found on this device yet. Connect to the internet once while signed in to cache them for offline editing.',
+          );
+        }
+        if (!isEffectiveOffline()) {
+          const profileEmails = [
+            ...session.admins.map((a) => a.email),
+            ...session.employees.map((e) => e.employeeEmail || ''),
+          ].filter(Boolean);
+          if (profileEmails.length > 0) {
+            void fetchProfilesForEmails(profileEmails)
+              .then((profilesMap) => {
+                setLinkedProfilesByEmail((prev) => ({
+                  ...prev,
+                  ...profilesMap,
+                }));
+              })
+              .catch(() => {
+                // Ignore transient profile directory lookup failures
+              });
+          }
+          // Warm-cache workbook sheets silently so the Sheets tab is ready offline too
+          if (!hasLoadedWorkbookRef.current) {
+            void loadWorkbookSheetsFromFirestore()
+              .then((loadedSheets) => {
+                setWorkbookSheets((prev) =>
+                  dirtySheetIdsRef.current.length > 0 ? prev : loadedSheets,
+                );
+                setHasLoadedWorkbook(true);
+              })
+              .catch(() => {
+                // Ignore background warm-cache failures; Sheets tab will load on demand
+              });
+          }
         }
       } else {
         hasAutoRoutedDashboardRef.current = false;
@@ -622,6 +678,92 @@ function NfaLeaveCardApp({
     void loadReadOnlyEmployeeSession(employeeNameSession);
   }, [authReady, user, employeeNameSession, pendingEmployeeQrId, loadReadOnlyEmployeeSession]);
 
+  const waitForPendingWritesWithTimeout = useCallback(async (timeoutMs = 20_000): Promise<boolean> => {
+    let timerId: number | undefined;
+    let onOffline: (() => void) | null = null;
+    try {
+      const outcome = await Promise.race([
+        waitForPendingWrites(db).then(() => 'synced' as const),
+        new Promise<'timeout'>((resolve) => {
+          timerId = window.setTimeout(() => resolve('timeout'), timeoutMs);
+        }),
+        new Promise<'offline'>((resolve) => {
+          onOffline = () => {
+            if (isEffectiveOffline()) resolve('offline');
+          };
+          window.addEventListener('offline', onOffline);
+          window.addEventListener(OFFLINE_STATE_CHANGED_EVENT, onOffline);
+        }),
+      ]);
+      return outcome === 'synced';
+    } finally {
+      if (timerId !== undefined) window.clearTimeout(timerId);
+      if (onOffline) {
+        window.removeEventListener('offline', onOffline);
+        window.removeEventListener(OFFLINE_STATE_CHANGED_EVENT, onOffline);
+      }
+    }
+  }, []);
+
+  const runOfflineSync = useCallback(
+    async (options?: { showSuccessNotice?: boolean; reloadData?: boolean }) => {
+      if (isSyncingOfflineRef.current || isEffectiveOffline()) return;
+      const canSyncAdminOrVerified = Boolean(authReady && user && isEmailVerified);
+      const canSyncNameSession = Boolean(authReady && !user && employeeNameSession);
+      if (!canSyncAdminOrVerified && !canSyncNameSession) return;
+
+      isSyncingOfflineRef.current = true;
+      setIsSyncingOffline(true);
+      const hadPending = getPendingOfflineWriteCount() > 0;
+      const shouldReload = options?.reloadData !== false;
+
+      try {
+        await applyFirestoreNetworkMode(false);
+        const synced = await waitForPendingWritesWithTimeout(20_000);
+        if (!synced) {
+          return;
+        }
+        clearPendingOfflineWrites();
+        if (shouldReload) {
+          if (user && isEmailVerified) {
+            await loadAccountAndEmployees(user);
+            if (
+              hasLoadedWorkbookRef.current &&
+              userRoleRef.current === 'admin' &&
+              dirtySheetIdsRef.current.length === 0
+            ) {
+              try {
+                const refreshedSheets = await loadWorkbookSheetsFromFirestore();
+                setWorkbookSheets(refreshedSheets);
+              } catch {
+                // Keep cached workbook sheets if refresh fails transiently
+              }
+            }
+          } else if (employeeNameSession) {
+            await loadReadOnlyEmployeeSession(employeeNameSession);
+          }
+        }
+        if (hadPending || options?.showSuccessNotice) {
+          setProfileNotice('Back online — offline changes have been synced.');
+        }
+      } catch {
+        // Keep current cached view; user can retry with Sync Now
+      } finally {
+        isSyncingOfflineRef.current = false;
+        setIsSyncingOffline(false);
+      }
+    },
+    [
+      authReady,
+      user,
+      isEmailVerified,
+      employeeNameSession,
+      loadAccountAndEmployees,
+      loadReadOnlyEmployeeSession,
+      waitForPendingWritesWithTimeout,
+    ],
+  );
+
   useEffect(() => {
     if (!isOnline) {
       wasOfflineRef.current = true;
@@ -630,46 +772,21 @@ function NfaLeaveCardApp({
 
     const canSyncAdminOrVerified = Boolean(authReady && user && isEmailVerified);
     const canSyncNameSession = Boolean(authReady && !user && employeeNameSession);
-    if (!wasOfflineRef.current || (!canSyncAdminOrVerified && !canSyncNameSession)) {
+    if (!canSyncAdminOrVerified && !canSyncNameSession) {
+      return;
+    }
+
+    const cameBackOnline = wasOfflineRef.current;
+    const hasStartupPending =
+      !hasAttemptedStartupSyncRef.current && getPendingOfflineWriteCount() > 0;
+    if (!cameBackOnline && !hasStartupPending) {
       return;
     }
 
     wasOfflineRef.current = false;
-    let cancelled = false;
-
-    const syncAfterReconnect = async () => {
-      setIsSyncingOffline(true);
-      try {
-        await waitForPendingWrites(db);
-        if (!cancelled) {
-          if (user && isEmailVerified) {
-            await loadAccountAndEmployees(user);
-          } else if (employeeNameSession) {
-            await loadReadOnlyEmployeeSession(employeeNameSession);
-          }
-        }
-      } catch {
-        // Keep current cached view; user can retry if network dropped again
-      } finally {
-        if (!cancelled) {
-          setIsSyncingOffline(false);
-        }
-      }
-    };
-
-    void syncAfterReconnect();
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    isOnline,
-    authReady,
-    user,
-    isEmailVerified,
-    employeeNameSession,
-    loadAccountAndEmployees,
-    loadReadOnlyEmployeeSession,
-  ]);
+    hasAttemptedStartupSyncRef.current = true;
+    void runOfflineSync({ reloadData: cameBackOnline });
+  }, [isOnline, authReady, user, isEmailVerified, employeeNameSession, runOfflineSync]);
 
   useEffect(() => {
     saveSelectedEmployeeId(selectedEmployeeId);
@@ -918,6 +1035,10 @@ function NfaLeaveCardApp({
       setWorkbookError(null);
       setWorkbookStatus(null);
       setDbError(null);
+      clearCachedAdminSession();
+      if (isManualOffline) {
+        await setAppOfflineMode(false);
+      }
       if (auth.currentUser) {
         await signOut(auth);
       }
@@ -1068,7 +1189,11 @@ function NfaLeaveCardApp({
           prev.map((item) => (item.sheetId === saved.sheetId ? saved : item)),
         );
         setDirtySheetIds((prev) => prev.filter((id) => id !== saved.sheetId));
-        setWorkbookStatus(`Saved "${saved.tabLabel}" to Firestore.`);
+        setWorkbookStatus(
+          isEffectiveOffline()
+            ? `Saved "${saved.tabLabel}" on this device — will sync when online.`
+            : `Saved "${saved.tabLabel}" to Firestore.`,
+        );
       } catch (error) {
         setWorkbookError(parseReadableError(error, `Could not save "${sheet.tabLabel}".`));
       } finally {
@@ -1093,7 +1218,11 @@ function NfaLeaveCardApp({
       prev.includes(newSheet.sheetId) ? prev : [...prev, newSheet.sheetId],
     );
     setWorkbookError(null);
-    setWorkbookStatus(`Added "${newSheet.tabLabel}". Click Save Sheet to save to Firestore.`);
+    setWorkbookStatus(
+      isEffectiveOffline()
+        ? `Added "${newSheet.tabLabel}". Click Save Sheet to keep it on this device.`
+        : `Added "${newSheet.tabLabel}". Click Save Sheet to save to Firestore.`,
+    );
   }, []);
 
   const handleDeleteWorkbookSheet = useCallback(
@@ -1115,7 +1244,11 @@ function NfaLeaveCardApp({
       }
       setWorkbookSheets((prev) => prev.filter((s) => s.sheetId !== sheetId));
       setDirtySheetIds((prev) => prev.filter((id) => id !== sheetId));
-      setWorkbookStatus(`Deleted "${target.tabLabel}".`);
+      setWorkbookStatus(
+        target.updatedAt && isEffectiveOffline()
+          ? `Deleted "${target.tabLabel}" on this device — will sync when online.`
+          : `Deleted "${target.tabLabel}".`,
+      );
       return true;
     },
     [workbookSheets, isAdmin, user],
@@ -1287,7 +1420,10 @@ function NfaLeaveCardApp({
     setFullCardScannerState({ open: true, targetEmployee });
   };
 
-  const handleImportScannedLeaveCard = async (payload: FullLeaveCardImportPayload) => {
+  const handleImportScannedLeaveCard = async (
+    payload: FullLeaveCardImportPayload,
+    onProgress?: (progress: LeaveCardImportProgress) => void,
+  ) => {
     if (!user || !isAdmin) {
       throw new Error('Administrator access is required to import a scanned leave card.');
     }
@@ -1309,6 +1445,7 @@ function NfaLeaveCardApp({
         openingVlBalance: payload.openingVlBalance,
         openingSlBalance: payload.openingSlBalance,
         entries: payload.entries,
+        onProgress,
       });
 
       setEmployees((prev) => {
@@ -1319,19 +1456,22 @@ function NfaLeaveCardApp({
       setActiveView('card');
 
       const rowWord = result.importedCount === 1 ? 'row' : 'rows';
+      const offlineSuffix = isEffectiveOffline()
+        ? ' Saved on this device — will sync when online.'
+        : '';
       if (payload.mode === 'create') {
         setProfileNotice(
-          `Created ${result.employee.name}'s leave card and imported ${result.importedCount} ${rowWord}.`,
+          `Created ${result.employee.name}'s leave card and imported ${result.importedCount} ${rowWord}.${offlineSuffix}`,
         );
       } else if (payload.mode === 'append') {
         setProfileNotice(
-          `Appended ${result.importedCount} ${rowWord} to ${result.employee.name}'s leave card.`,
+          `Appended ${result.importedCount} ${rowWord} to ${result.employee.name}'s leave card.${offlineSuffix}`,
         );
       } else {
         setProfileNotice(
           `Replaced ${result.employee.name}'s leave card with ${result.importedCount} ${rowWord}${
             result.deletedCount > 0 ? ` (${result.deletedCount} previous removed)` : ''
-          }.`,
+          }.${offlineSuffix}`,
         );
       }
       setFullCardScannerState({ open: false, targetEmployee: null });
@@ -1518,6 +1658,12 @@ function NfaLeaveCardApp({
     try {
       const updated = await addAdminInFirestore(user, targetEmail, displayName, makePrimary);
       setAdmins(updated);
+      saveCachedAdminSession({
+        uid: user.uid,
+        email: normalizeEmail(user.email),
+        isAdmin: true,
+        admins: updated,
+      });
     } finally {
       setIsSaving(false);
     }
@@ -1529,6 +1675,12 @@ function NfaLeaveCardApp({
     try {
       const updated = await transferPrimaryAdminInFirestore(user, targetEmail, displayName);
       setAdmins(updated);
+      saveCachedAdminSession({
+        uid: user.uid,
+        email: normalizeEmail(user.email),
+        isAdmin: true,
+        admins: updated,
+      });
     } finally {
       setIsSaving(false);
     }
@@ -1540,6 +1692,12 @@ function NfaLeaveCardApp({
     try {
       const updated = await removeAdminInFirestore(targetEmail);
       setAdmins(updated);
+      saveCachedAdminSession({
+        uid: user.uid,
+        email: normalizeEmail(user.email),
+        isAdmin: true,
+        admins: updated,
+      });
     } finally {
       setIsSaving(false);
     }
@@ -1937,6 +2095,8 @@ function NfaLeaveCardApp({
           isOpen={isSignOutModalOpen}
           userEmail={user.email}
           isSigningOut={isSigningOut}
+          pendingWriteCount={pendingWriteCount}
+          isOnline={isOnline}
           onCancel={() => setIsSignOutModalOpen(false)}
           onConfirm={() => void handleConfirmSignOut()}
         />
@@ -1958,6 +2118,8 @@ function NfaLeaveCardApp({
           isOpen={isSignOutModalOpen}
           userEmail={user.email}
           isSigningOut={isSigningOut}
+          pendingWriteCount={pendingWriteCount}
+          isOnline={isOnline}
           onCancel={() => setIsSignOutModalOpen(false)}
           onConfirm={() => void handleConfirmSignOut()}
         />
@@ -1995,7 +2157,7 @@ function NfaLeaveCardApp({
     <div className="min-h-screen w-full max-w-full overflow-x-clip flex flex-col bg-[#F4F6F9] text-slate-900 print:block print:min-h-0 print:overflow-visible print:bg-white">
       {mapsQuotaBanner}
       {/* Top Bar: compact sticky header on mobile, strict 3-zone contract on desktop */}
-      <header className="no-print sticky top-0 z-30 h-12 px-3 sm:px-6 bg-white/95 backdrop-blur-md border-b border-slate-200 flex items-center justify-between gap-2 md:static md:h-14 md:gap-6 md:bg-white shrink-0">
+      <header className="no-print sticky top-0 z-30 h-12 px-3 sm:px-4 xl:px-6 bg-white/95 backdrop-blur-md border-b border-slate-200 flex items-center justify-between gap-2 md:static md:h-14 md:gap-3 xl:gap-6 md:bg-white shrink-0">
         {/* Zone 1: Brand wordmark */}
         <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
           <a
@@ -2014,7 +2176,7 @@ function NfaLeaveCardApp({
         {/* Zone 2: Concise single-line navigation (desktop/tablet; moved to bottom nav on mobile) */}
         <nav
           aria-label="Primary"
-          className="hidden md:flex items-center gap-4 text-sm font-medium shrink-0"
+          className="hidden md:flex items-center gap-1 lg:gap-2.5 xl:gap-4 text-xs lg:text-sm font-medium shrink-0"
         >
           {isAdmin && (
             <button
@@ -2071,19 +2233,42 @@ function NfaLeaveCardApp({
         </nav>
 
         {/* Zone 3: Primary Actions + Signed-in Personal Account */}
-        <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+          {canInstallPwa && (
+            <button
+              type="button"
+              onClick={() => void promptInstallPwa()}
+              aria-label="Install app for offline use"
+              title="Install app on this device for offline access"
+              data-testid="pwa-install-button"
+              className="hidden sm:inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#1E3A5F] bg-white border border-slate-300 rounded-md hover:bg-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span className="hidden xl:inline">Install</span>
+            </button>
+          )}
           {isAdmin && (
-            <div className="hidden md:flex items-center gap-2 shrink-0">
+            <OfflineModeToggle
+              isBrowserOnline={isBrowserOnline}
+              isManualOffline={isManualOffline}
+              pendingWriteCount={pendingWriteCount}
+              isSyncing={isSyncingOffline}
+              disabled={isDbLoading}
+              onToggle={() => void toggleManualOffline()}
+            />
+          )}
+          {isAdmin && (
+            <div className="hidden md:flex items-center gap-1.5 xl:gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => setIsAdminSettingsModalOpen(true)}
                 disabled={isDbLoading}
                 aria-label="Admin Settings"
                 title="Admin Settings"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 hover:text-slate-900 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-2 xl:px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 hover:text-slate-900 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Settings className="w-3.5 h-3.5 text-[#1E3A5F]" aria-hidden="true" />
-                <span className="hidden lg:inline">Settings</span>
+                <span className="hidden xl:inline">Settings</span>
               </button>
 
               <button
@@ -2091,10 +2276,11 @@ function NfaLeaveCardApp({
                 onClick={() => setIsAdminModalOpen(true)}
                 disabled={isDbLoading}
                 aria-label="Manage Admins"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 hover:text-slate-900 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                title="Manage Admins"
+                className="inline-flex items-center gap-1.5 px-2 xl:px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 hover:text-slate-900 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <ShieldCheck className="w-3.5 h-3.5 text-[#1E3A5F]" aria-hidden="true" />
-                <span>Admins</span>
+                <span className="hidden xl:inline">Admins</span>
               </button>
 
               {(activeView === 'card' || activeView === 'dashboard') && (
@@ -2103,11 +2289,11 @@ function NfaLeaveCardApp({
                   onClick={handleOpenCreateEmployee}
                   disabled={isSaving || isDbLoading}
                   aria-label="Add Employee"
-                  className="inline-flex items-center gap-1.5 px-2.5 lg:px-3.5 py-1.5 text-xs font-semibold text-white bg-[#1E3A5F] rounded-md hover:bg-[#294973] active:bg-[#162D4A] disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-2.5 xl:px-3.5 py-1.5 text-xs font-semibold text-white bg-[#1E3A5F] rounded-md hover:bg-[#294973] active:bg-[#162D4A] disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span className="hidden lg:inline">Add Employee</span>
-                  <span className="lg:hidden">Add</span>
+                  <span className="hidden xl:inline">Add Employee</span>
+                  <span className="xl:hidden">Add</span>
                 </button>
               )}
             </div>
@@ -2162,7 +2348,7 @@ function NfaLeaveCardApp({
               )}
               <span
                 title={resolvedProfile.email || resolvedProfile.displayName}
-                className="hidden lg:inline max-w-[140px] truncate text-xs font-medium text-slate-700"
+                className="hidden xl:inline max-w-[140px] truncate text-xs font-medium text-slate-700"
               >
                 {resolvedProfile.displayName}
               </span>
@@ -2176,7 +2362,7 @@ function NfaLeaveCardApp({
               className="inline-flex items-center justify-center gap-1 min-h-[36px] min-w-[36px] md:min-h-0 md:min-w-0 px-2 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded-md hover:bg-slate-100 hover:text-slate-900 whitespace-nowrap cursor-pointer"
             >
               <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
-              <span className="hidden lg:inline">Sign out</span>
+              <span className="hidden xl:inline">Sign out</span>
             </button>
           </div>
         </div>
@@ -2505,6 +2691,8 @@ function NfaLeaveCardApp({
         isOpen={isSignOutModalOpen}
         userEmail={activeAccountLabel}
         isSigningOut={isSigningOut}
+        pendingWriteCount={isAdmin ? pendingWriteCount : 0}
+        isOnline={isOnline}
         onCancel={() => setIsSignOutModalOpen(false)}
         onConfirm={() => void handleConfirmSignOut()}
       />
@@ -2519,7 +2707,16 @@ function NfaLeaveCardApp({
         onOpenAdmins={() => setIsAdminModalOpen(true)}
       />
 
-      <OfflineIndicator isSyncing={isSyncingOffline} />
+      <OfflineIndicator
+        isSyncing={isSyncingOffline}
+        isManualOffline={isManualOffline}
+        isBrowserOnline={isBrowserOnline}
+        pendingWriteCount={pendingWriteCount}
+        onGoOnline={() => void setManualOffline(false)}
+        onSyncNow={
+          isAdmin ? () => void runOfflineSync({ showSuccessNotice: true }) : undefined
+        }
+      />
     </div>
   );
 }

@@ -4,7 +4,9 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromCache,
   getDocs,
+  getDocsFromCache,
   limit,
   query,
   serverTimestamp,
@@ -12,6 +14,11 @@ import {
   updateDoc,
   where,
   writeBatch,
+  type DocumentData,
+  type DocumentReference,
+  type DocumentSnapshot,
+  type Query,
+  type QuerySnapshot,
 } from 'firebase/firestore';
 import { SEED_EMPLOYEES } from '../data/seedEmployees';
 import type {
@@ -26,7 +33,10 @@ import { matchEmployeesByName } from './employeeNameAuth';
 import {
   type EmployeeInputPayload,
   type EntryInputPayload,
+  type LeaveCardImportProgress,
   BLUEPRINT_LIMITS,
+  IMPORT_BATCH_CHUNK_LIMIT,
+  IMPORT_BATCH_MAX_CONCURRENCY,
   PRIMARY_ADMIN_EMAIL,
   buildAdminCreateFields,
   buildEmployeeCreateFields,
@@ -47,8 +57,10 @@ import {
   maskEmailAddress,
   normalizeEmail,
   resolveUserAccessRole,
+  runBoundedConcurrentTasks,
   sanitizeFirestoreId,
   sortLeaveEntriesChronologically,
+  splitIntoBatches,
 } from './firestorePayloads';
 import {
   type FullCardImportMode,
@@ -61,6 +73,16 @@ import {
   normalizeEmployeeMatchKey,
   planRosterSyncOperations,
 } from './rosterSync';
+import {
+  OFFLINE_STATE_CHANGED_EVENT,
+  clearCachedAdminSession,
+  formatOfflineActionError,
+  incrementPendingOfflineWrites,
+  isEffectiveOffline,
+  isOfflineFirestoreError,
+  loadCachedAdminSession,
+  saveCachedAdminSession,
+} from './offlineMode';
 import { normalizeSectionCode } from './sections';
 
 function createDocId(prefix: string): string {
@@ -73,31 +95,71 @@ function createDocId(prefix: string): string {
   );
 }
 
-function isBrowserOffline(): boolean {
-  return typeof navigator !== 'undefined' && navigator.onLine === false;
+export async function getDocOfflineSafe<T = DocumentData>(
+  ref: DocumentReference<T>,
+): Promise<DocumentSnapshot<T>> {
+  if (isEffectiveOffline()) {
+    return getDocFromCache(ref);
+  }
+  try {
+    return await getDoc(ref);
+  } catch (error) {
+    if (isOfflineFirestoreError(error)) {
+      return getDocFromCache(ref);
+    }
+    throw error;
+  }
 }
 
-async function executeFirestoreWrite(
+export async function getDocsOfflineSafe<T = DocumentData>(
+  q: Query<T>,
+): Promise<QuerySnapshot<T>> {
+  if (isEffectiveOffline()) {
+    return getDocsFromCache(q);
+  }
+  try {
+    return await getDocs(q);
+  } catch (error) {
+    if (isOfflineFirestoreError(error)) {
+      return getDocsFromCache(q);
+    }
+    throw error;
+  }
+}
+
+export async function executeFirestoreWrite(
   writePromise: Promise<void>,
   operationType: OperationType,
   path: string,
+  options?: { countAsPending?: boolean },
 ): Promise<void> {
-  if (isBrowserOffline()) {
+  const shouldCount = options?.countAsPending !== false;
+  const markQueued = () => {
+    if (shouldCount) {
+      incrementPendingOfflineWrites(1);
+    }
     void writePromise.catch((error) => {
       console.warn(`Queued offline Firestore write (${operationType} ${path}):`, error);
     });
+  };
+
+  if (isEffectiveOffline()) {
+    markQueued();
     return;
   }
 
   let offlineResolve: (() => void) | null = null;
   const onOffline = () => {
-    offlineResolve?.();
+    if (isEffectiveOffline()) {
+      offlineResolve?.();
+    }
   };
 
   const offlinePromise = new Promise<'offline'>((resolve) => {
     offlineResolve = () => resolve('offline');
     if (typeof window !== 'undefined') {
-      window.addEventListener('offline', onOffline, { once: true });
+      window.addEventListener('offline', onOffline);
+      window.addEventListener(OFFLINE_STATE_CHANGED_EVENT, onOffline);
     }
   });
 
@@ -107,15 +169,14 @@ async function executeFirestoreWrite(
       offlinePromise,
     ]);
     if (outcome === 'offline') {
-      void writePromise.catch((error) => {
-        console.warn(`Queued offline Firestore write (${operationType} ${path}):`, error);
-      });
+      markQueued();
     }
   } catch (error) {
     handleFirestoreError(error, operationType, path);
   } finally {
     if (typeof window !== 'undefined') {
       window.removeEventListener('offline', onOffline);
+      window.removeEventListener(OFFLINE_STATE_CHANGED_EVENT, onOffline);
     }
   }
 }
@@ -124,9 +185,9 @@ export async function syncUserAccountOnLogin(user: User): Promise<UserProfile> {
   const userPath = `users/${user.uid}`;
   const userRef = doc(db, 'users', user.uid);
 
-  if (isBrowserOffline()) {
+  if (isEffectiveOffline()) {
     try {
-      const cachedSnap = await getDoc(userRef);
+      const cachedSnap = await getDocFromCache(userRef);
       return mapStoredUserAccount(
         user,
         cachedSnap.exists() ? (cachedSnap.data() as Record<string, unknown>) : null,
@@ -138,9 +199,11 @@ export async function syncUserAccountOnLogin(user: User): Promise<UserProfile> {
 
   let existingSnap;
   try {
-    existingSnap = await getDoc(userRef);
+    existingSnap = await getDocOfflineSafe(userRef);
   } catch (error) {
-    if (isBrowserOffline()) return mapStoredUserAccount(user);
+    if (isEffectiveOffline() || isOfflineFirestoreError(error)) {
+      return mapStoredUserAccount(user);
+    }
     handleFirestoreError(error, OperationType.GET, userPath);
   }
 
@@ -160,6 +223,7 @@ export async function syncUserAccountOnLogin(user: User): Promise<UserProfile> {
       }),
       OperationType.CREATE,
       userPath,
+      { countAsPending: false },
     );
     const createdProfile = mapStoredUserAccount(user);
     await syncUserProfileDirectoryEntry(createdProfile);
@@ -183,6 +247,7 @@ export async function syncUserAccountOnLogin(user: User): Promise<UserProfile> {
     }),
     OperationType.UPDATE,
     userPath,
+    { countAsPending: false },
   );
   const resolvedProfile = mapStoredUserAccount(user, {
     ...storedData,
@@ -194,6 +259,9 @@ export async function syncUserAccountOnLogin(user: User): Promise<UserProfile> {
 }
 
 async function syncUserProfileDirectoryEntry(profile: UserProfile): Promise<void> {
+  if (isEffectiveOffline()) {
+    return;
+  }
   const normalizedEmail = normalizeEmail(profile.email);
   if (!isValidEmailAddress(normalizedEmail)) {
     return;
@@ -206,7 +274,7 @@ async function syncUserProfileDirectoryEntry(profile: UserProfile): Promise<void
 
   let existingDir = null;
   try {
-    existingDir = await getDoc(directoryRef);
+    existingDir = await getDocOfflineSafe(directoryRef);
   } catch {
     return;
   }
@@ -220,6 +288,7 @@ async function syncUserProfileDirectoryEntry(profile: UserProfile): Promise<void
         }),
         OperationType.CREATE,
         directoryPath,
+        { countAsPending: false },
       );
       return;
     }
@@ -239,6 +308,7 @@ async function syncUserProfileDirectoryEntry(profile: UserProfile): Promise<void
       }),
       OperationType.UPDATE,
       directoryPath,
+      { countAsPending: false },
     );
   } catch (error) {
     // Secondary profile directory mirror should not block sign-in or profile edits
@@ -257,7 +327,7 @@ export async function fetchLinkedUserProfileByEmail(
   const profileId = emailToAdminDocId(normalizedEmail);
   const directoryPath = `userProfiles/${profileId}`;
   try {
-    const snap = await getDoc(doc(db, 'userProfiles', profileId));
+    const snap = await getDocOfflineSafe(doc(db, 'userProfiles', profileId));
     if (!snap.exists()) {
       return null;
     }
@@ -272,7 +342,7 @@ export async function fetchLinkedUserProfileByEmail(
       data,
     );
   } catch (error) {
-    if (isBrowserOffline()) {
+    if (isEffectiveOffline() || isOfflineFirestoreError(error)) {
       return null;
     }
     const rawMessage = error instanceof Error ? error.message : String(error);
@@ -317,7 +387,11 @@ export async function updateUserProfileInFirestore(
   const userRef = doc(db, 'users', user.uid);
   const sanitized = buildUserProfileUpdateFields(input);
 
-  if (sanitized.displayName && sanitized.displayName !== (user.displayName ?? '').trim()) {
+  if (
+    !isEffectiveOffline() &&
+    sanitized.displayName &&
+    sanitized.displayName !== (user.displayName ?? '').trim()
+  ) {
     try {
       await updateProfile(user, { displayName: sanitized.displayName });
     } catch {
@@ -327,9 +401,9 @@ export async function updateUserProfileInFirestore(
 
   let existingSnap = null;
   try {
-    existingSnap = await getDoc(userRef);
+    existingSnap = await getDocOfflineSafe(userRef);
   } catch (error) {
-    if (!isBrowserOffline()) {
+    if (!isEffectiveOffline() && !isOfflineFirestoreError(error)) {
       handleFirestoreError(error, OperationType.GET, userPath);
     }
   }
@@ -385,7 +459,7 @@ export async function updateUserProfileInFirestore(
     const adminId = emailToAdminDocId(normalizedEmail);
     const adminRef = doc(db, 'admins', adminId);
     try {
-      const adminSnap = await getDoc(adminRef);
+      const adminSnap = await getDocOfflineSafe(adminRef);
       if (adminSnap.exists()) {
         await executeFirestoreWrite(
           updateDoc(adminRef, {
@@ -394,6 +468,7 @@ export async function updateUserProfileInFirestore(
           }),
           OperationType.UPDATE,
           `admins/${adminId}`,
+          { countAsPending: false },
         );
       }
     } catch {
@@ -404,10 +479,10 @@ export async function updateUserProfileInFirestore(
   return updatedProfile;
 }
 
-async function fetchActivePrimaryAdminEmail(): Promise<string> {
+async function fetchActivePrimaryAdminEmail(fallbackEmail?: string): Promise<string> {
   const configPath = 'appConfig/primaryAdmin';
   try {
-    const configSnap = await getDoc(doc(db, 'appConfig', 'primaryAdmin'));
+    const configSnap = await getDocOfflineSafe(doc(db, 'appConfig', 'primaryAdmin'));
     if (configSnap.exists()) {
       const configuredEmail = normalizeEmail(
         typeof configSnap.data()?.email === 'string' ? configSnap.data().email : '',
@@ -416,28 +491,37 @@ async function fetchActivePrimaryAdminEmail(): Promise<string> {
     }
     return PRIMARY_ADMIN_EMAIL;
   } catch (error) {
+    if (isEffectiveOffline() || isOfflineFirestoreError(error)) {
+      return fallbackEmail || PRIMARY_ADMIN_EMAIL;
+    }
     handleFirestoreError(error, OperationType.GET, configPath);
   }
 }
 
-async function checkIsListedAdmin(email: string): Promise<boolean> {
+async function checkIsListedAdmin(email: string, uid?: string): Promise<boolean> {
   const normalized = normalizeEmail(email);
   if (!normalized) return false;
 
   const adminId = emailToAdminDocId(normalized);
   const adminPath = `admins/${adminId}`;
+  let hadOfflineMiss = false;
+
   try {
-    const snap = await getDoc(doc(db, 'admins', adminId));
+    const snap = await getDocOfflineSafe(doc(db, 'admins', adminId));
     if (snap.exists()) {
       return true;
     }
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, adminPath);
+    if (isEffectiveOffline() || isOfflineFirestoreError(error)) {
+      hadOfflineMiss = true;
+    } else {
+      handleFirestoreError(error, OperationType.GET, adminPath);
+    }
   }
 
   // Fallback for active Primary Admin (either bootstrapped email or configured in /appConfig/primaryAdmin)
   try {
-    const configSnap = await getDoc(doc(db, 'appConfig', 'primaryAdmin'));
+    const configSnap = await getDocOfflineSafe(doc(db, 'appConfig', 'primaryAdmin'));
     if (configSnap.exists()) {
       const configuredEmail = normalizeEmail(
         typeof configSnap.data()?.email === 'string' ? configSnap.data().email : '',
@@ -445,10 +529,25 @@ async function checkIsListedAdmin(email: string): Promise<boolean> {
       return configuredEmail === normalized;
     }
     return normalized === PRIMARY_ADMIN_EMAIL;
-  } catch {
-    // Non-admins receive PERMISSION_DENIED on /appConfig/primaryAdmin
-    return false;
+  } catch (error) {
+    if (isEffectiveOffline() || isOfflineFirestoreError(error)) {
+      hadOfflineMiss = true;
+    } else {
+      // Non-admins receive PERMISSION_DENIED on /appConfig/primaryAdmin
+      return false;
+    }
   }
+
+  if (hadOfflineMiss) {
+    // Firestore security rules still enforce real admin authorization on every sync.
+    const cachedSession = loadCachedAdminSession(uid, normalized);
+    if (cachedSession?.isAdmin) {
+      return true;
+    }
+    return normalized === PRIMARY_ADMIN_EMAIL;
+  }
+
+  return false;
 }
 
 async function fetchEntriesForEmployees(
@@ -459,7 +558,7 @@ async function fetchEntriesForEmployees(
       const entriesPath = `employees/${id}/entries`;
       try {
         const entriesQuery = query(collection(db, 'employees', id, 'entries'), limit(1500));
-        const entriesSnap = await getDocs(entriesQuery);
+        const entriesSnap = await getDocsOfflineSafe(entriesQuery);
         return [
           id,
           entriesSnap.docs.map((entrySnap) => ({
@@ -468,6 +567,9 @@ async function fetchEntriesForEmployees(
           })),
         ] as const;
       } catch (error) {
+        if (isEffectiveOffline() || isOfflineFirestoreError(error)) {
+          return [id, []] as const;
+        }
         handleFirestoreError(error, OperationType.LIST, entriesPath);
       }
     }),
@@ -575,7 +677,7 @@ async function getRosterSyncStatusInFirestore(): Promise<{
   upToDate: boolean;
 }> {
   try {
-    const snap = await getDoc(doc(db, 'appConfig', 'rosterSync'));
+    const snap = await getDocOfflineSafe(doc(db, 'appConfig', 'rosterSync'));
     if (!snap.exists()) {
       return { exists: false, upToDate: false };
     }
@@ -593,7 +695,7 @@ async function syncOfficialRosterIfNeeded(
   adminUid: string,
   existingEmployeeDocs: Array<{ id: string; data: Record<string, unknown> }>,
 ): Promise<Array<{ id: string; data: Record<string, unknown> }>> {
-  if (isBrowserOffline()) {
+  if (isEffectiveOffline()) {
     return existingEmployeeDocs;
   }
 
@@ -666,10 +768,12 @@ async function syncOfficialRosterIfNeeded(
     batch.set(rosterSyncRef, syncPayload);
   }
 
-  await executeFirestoreWrite(batch.commit(), OperationType.WRITE, 'employees');
+  await executeFirestoreWrite(batch.commit(), OperationType.WRITE, 'employees', {
+    countAsPending: false,
+  });
 
   try {
-    const refreshedSnap = await getDocs(query(collection(db, 'employees'), limit(100)));
+    const refreshedSnap = await getDocsOfflineSafe(query(collection(db, 'employees'), limit(100)));
     return refreshedSnap.docs.map((docSnap) => ({
       id: docSnap.id,
       data: docSnap.data() as Record<string, unknown>,
@@ -685,20 +789,20 @@ export async function loadSessionAccessAndEmployees(user: User): Promise<{
   admins: AdminRecord[];
 }> {
   const email = normalizeEmail(user.email);
-  const isAdmin = await checkIsListedAdmin(email);
+  const isAdmin = await checkIsListedAdmin(email, user.uid);
 
   if (isAdmin) {
     let empSnap;
     try {
-      empSnap = await getDocs(query(collection(db, 'employees'), limit(100)));
+      empSnap = await getDocsOfflineSafe(query(collection(db, 'employees'), limit(100)));
     } catch (error) {
       handleFirestoreError(error, OperationType.LIST, 'employees');
     }
 
-    if (empSnap.empty) {
+    if (empSnap.empty && !isEffectiveOffline()) {
       await migrateLegacyUserEmployeesIfAny(user.uid);
       try {
-        empSnap = await getDocs(query(collection(db, 'employees'), limit(100)));
+        empSnap = await getDocsOfflineSafe(query(collection(db, 'employees'), limit(100)));
       } catch (error) {
         handleFirestoreError(error, OperationType.LIST, 'employees');
       }
@@ -711,12 +815,24 @@ export async function loadSessionAccessAndEmployees(user: User): Promise<{
     const syncedEmployeeDocs = await syncOfficialRosterIfNeeded(user.uid, initialEmployeeDocs);
     const employees = await fetchEntriesForEmployees(syncedEmployeeDocs);
 
-    const admins = await fetchAdminsList();
+    const admins = await fetchAdminsList(user.uid, email);
+    if (!isEffectiveOffline()) {
+      saveCachedAdminSession({
+        uid: user.uid,
+        email,
+        isAdmin: true,
+        admins,
+      });
+    }
     return {
       role: 'admin',
       employees,
       admins,
     };
+  }
+
+  if (!isEffectiveOffline()) {
+    clearCachedAdminSession();
   }
 
   let matchedEmpSnap;
@@ -726,7 +842,7 @@ export async function loadSessionAccessAndEmployees(user: User): Promise<{
       where('employeeEmail', '==', email),
       limit(10),
     );
-    matchedEmpSnap = await getDocs(selfQuery);
+    matchedEmpSnap = await getDocsOfflineSafe(selfQuery);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'employees');
   }
@@ -751,11 +867,13 @@ export async function loadSessionAccessAndEmployees(user: User): Promise<{
   }
 
   const employees = await fetchEntriesForEmployees(matchedDocs);
-  for (const emp of employees) {
-    if (emp.employeeUid !== user.uid) {
-      void linkVerifiedEmployeeEmailInFirestore(user, emp.id).catch(() => {
-        // Non-blocking UID stamp
-      });
+  if (!isEffectiveOffline()) {
+    for (const emp of employees) {
+      if (emp.employeeUid !== user.uid) {
+        void linkVerifiedEmployeeEmailInFirestore(user, emp.id).catch(() => {
+          // Non-blocking UID stamp
+        });
+      }
     }
   }
   return {
@@ -858,7 +976,7 @@ export async function findEmployeeCandidatesByNameInFirestore(
   let syncStatus = { exists: false, upToDate: false };
   try {
     [empSnap, syncStatus] = await Promise.all([
-      getDocs(query(collection(db, 'employees'), limit(100))),
+      getDocsOfflineSafe(query(collection(db, 'employees'), limit(100))),
       getRosterSyncStatusInFirestore(),
     ]);
   } catch (error) {
@@ -926,7 +1044,7 @@ export async function loadEmployeeCardsByIdsInFirestore(
       uniqueIds.map(async (id) => {
         const empPath = `employees/${id}`;
         try {
-          const snap = await getDoc(doc(db, 'employees', id));
+          const snap = await getDocOfflineSafe(doc(db, 'employees', id));
           if (!snap.exists()) return { id, docData: null as { id: string; data: Record<string, unknown> } | null };
           return {
             id,
@@ -975,18 +1093,32 @@ export async function loadEmployeeCardsByIdsInFirestore(
   return [...loadedFromFirestore, ...fallbackCards];
 }
 
-export async function fetchAdminsList(): Promise<AdminRecord[]> {
+export async function fetchAdminsList(
+  fallbackUid?: string,
+  fallbackEmail?: string,
+): Promise<AdminRecord[]> {
+  const cachedSession = loadCachedAdminSession(fallbackUid, fallbackEmail);
+  const cachedPrimary = cachedSession?.admins.find((a) => a.isPrimary)?.email;
   try {
     const [adminsSnap, activePrimaryEmail] = await Promise.all([
-      getDocs(query(collection(db, 'admins'), limit(100))),
-      fetchActivePrimaryAdminEmail(),
+      getDocsOfflineSafe(query(collection(db, 'admins'), limit(100))),
+      fetchActivePrimaryAdminEmail(cachedPrimary),
     ]);
     const adminDocs = adminsSnap.docs.map((d) => ({
       id: d.id,
       data: d.data() as Record<string, unknown>,
     }));
+    if (isEffectiveOffline() && adminDocs.length === 0 && cachedSession && cachedSession.admins.length > 0) {
+      return cachedSession.admins;
+    }
     return mapStoredDocsToAdmins(adminDocs, activePrimaryEmail);
   } catch (error) {
+    if (isEffectiveOffline() || isOfflineFirestoreError(error)) {
+      if (cachedSession && cachedSession.admins.length > 0) {
+        return cachedSession.admins;
+      }
+      return mapStoredDocsToAdmins([], cachedPrimary || PRIMARY_ADMIN_EMAIL);
+    }
     handleFirestoreError(error, OperationType.LIST, 'admins');
   }
 }
@@ -1081,8 +1213,8 @@ export async function addAdminInFirestore(
   displayName = '',
   makePrimary = false,
 ): Promise<AdminRecord[]> {
-  if (isBrowserOffline()) {
-    throw new Error('Managing administrator access requires an internet connection.');
+  if (isEffectiveOffline()) {
+    throw new Error(formatOfflineActionError('Managing administrator access requires a live connection.'));
   }
   const normalized = normalizeEmail(targetEmail);
   if (!isValidEmailAddress(normalized)) {
@@ -1144,8 +1276,10 @@ export async function transferPrimaryAdminInFirestore(
   targetEmail: string,
   targetDisplayName = '',
 ): Promise<AdminRecord[]> {
-  if (isBrowserOffline()) {
-    throw new Error('Transferring primary administrator access requires an internet connection.');
+  if (isEffectiveOffline()) {
+    throw new Error(
+      formatOfflineActionError('Transferring primary administrator access requires a live connection.'),
+    );
   }
   const normalized = normalizeEmail(targetEmail);
   if (!isValidEmailAddress(normalized)) {
@@ -1166,8 +1300,8 @@ export async function transferPrimaryAdminInFirestore(
 }
 
 export async function removeAdminInFirestore(targetEmail: string): Promise<AdminRecord[]> {
-  if (isBrowserOffline()) {
-    throw new Error('Removing an administrator requires an internet connection.');
+  if (isEffectiveOffline()) {
+    throw new Error(formatOfflineActionError('Removing an administrator requires a live connection.'));
   }
   const normalized = normalizeEmail(targetEmail);
   const activePrimaryEmail = await fetchActivePrimaryAdminEmail();
@@ -1264,14 +1398,17 @@ export async function deleteEmployeeWithEntriesInFirestore(employeeId: string): 
   const entriesPath = `employees/${employeeId}/entries`;
   const employeePath = `employees/${employeeId}`;
 
-  let entriesSnap;
+  let entryRefs: Array<ReturnType<typeof doc>> = [];
   try {
-    entriesSnap = await getDocs(query(collection(db, 'employees', employeeId, 'entries'), limit(1500)));
+    const entriesSnap = await getDocsOfflineSafe(
+      query(collection(db, 'employees', employeeId, 'entries'), limit(1500)),
+    );
+    entryRefs = entriesSnap.docs.map((d) => d.ref);
   } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, entriesPath);
+    if (!isEffectiveOffline() && !isOfflineFirestoreError(error)) {
+      handleFirestoreError(error, OperationType.LIST, entriesPath);
+    }
   }
-
-  const entryRefs = entriesSnap.docs.map((d) => d.ref);
   const BATCH_LIMIT = 450;
 
   for (let i = 0; i < entryRefs.length; i += BATCH_LIMIT) {
@@ -1453,6 +1590,7 @@ export interface ImportScannedLeaveCardParams {
   openingVlBalance?: number;
   openingSlBalance?: number;
   entries: EntryInputPayload[];
+  onProgress?: (progress: LeaveCardImportProgress) => void;
 }
 
 export async function importScannedLeaveCardInFirestore(
@@ -1489,14 +1627,16 @@ export async function importScannedLeaveCardInFirestore(
     if (!existingEmployee) {
       throw new Error('Select an existing employee card to replace.');
     }
-    if (isBrowserOffline()) {
-      throw new Error('Replacing an existing leave card requires an internet connection.');
+    if (isEffectiveOffline()) {
+      throw new Error(
+        formatOfflineActionError('Replacing an existing leave card requires a live connection.'),
+      );
     }
   }
 
   const batchStamp = createScanBatchStamp();
   const nowIso = new Date().toISOString();
-  const CHUNK_LIMIT = 400;
+  const { onProgress } = params;
 
   type BatchOp = (batch: ReturnType<typeof writeBatch>) => void;
   const ops: BatchOp[] = [];
@@ -1616,6 +1756,13 @@ export async function importScannedLeaveCardInFirestore(
     }
 
     if (mode === 'replace') {
+      onProgress?.({
+        phase: 'loading_existing',
+        completedOps: 0,
+        totalOps: ops.length + entries.length,
+        completedBatches: 0,
+        totalBatches: 0,
+      });
       const entriesPath = `employees/${targetEmployeeId}/entries`;
       let existingSnap;
       try {
@@ -1676,13 +1823,48 @@ export async function importScannedLeaveCardInFirestore(
   }
 
   const targetPath = `employees/${targetEmployeeId}`;
-  for (let i = 0; i < ops.length; i += CHUNK_LIMIT) {
+  const chunks = splitIntoBatches(ops, IMPORT_BATCH_CHUNK_LIMIT);
+  const totalOps = ops.length;
+  const totalBatches = chunks.length;
+  let completedOps = 0;
+  let completedBatches = 0;
+
+  onProgress?.({
+    phase: 'saving',
+    completedOps: 0,
+    totalOps,
+    completedBatches: 0,
+    totalBatches,
+  });
+
+  const commitChunk = async (slice: BatchOp[]) => {
     const batch = writeBatch(db);
-    const slice = ops.slice(i, i + CHUNK_LIMIT);
     for (const apply of slice) {
       apply(batch);
     }
     await executeFirestoreWrite(batch.commit(), OperationType.WRITE, targetPath);
+    completedOps += slice.length;
+    completedBatches += 1;
+    onProgress?.({
+      phase: 'saving',
+      completedOps,
+      totalOps,
+      completedBatches,
+      totalBatches,
+    });
+  };
+
+  if (chunks.length > 0) {
+    if (mode === 'create') {
+      // Commit the first batch alone so the parent employee card exists before subsequent
+      // batches run their exists(/employees/{employeeId}) security-rule check.
+      await commitChunk(chunks[0]);
+      if (chunks.length > 1) {
+        await runBoundedConcurrentTasks(chunks.slice(1), IMPORT_BATCH_MAX_CONCURRENCY, commitChunk);
+      }
+    } else {
+      await runBoundedConcurrentTasks(chunks, IMPORT_BATCH_MAX_CONCURRENCY, commitChunk);
+    }
   }
 
   const combinedEntries =

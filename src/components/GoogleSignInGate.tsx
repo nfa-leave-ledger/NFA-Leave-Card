@@ -16,7 +16,7 @@ import {
   UserRound,
   WifiOff,
 } from 'lucide-react';
-import { useOnlineStatus } from '../hooks/useOnlineStatus';
+import { useOfflineMode } from '../hooks/useOnlineStatus';
 import type { Employee } from '../types/leave';
 import {
   validatePasswordResetInput,
@@ -81,7 +81,7 @@ export function GoogleSignInGate({
   const [scanNotice, setScanNotice] = useState<string | null>(null);
   const [scannerTarget, setScannerTarget] = useState<'employee-lookup' | 'admin-auth' | null>(null);
 
-  const isOnline = useOnlineStatus();
+  const { isOnline, isBrowserOnline, isManualOffline, setManualOffline } = useOfflineMode();
 
   const switchPortal = (nextPortal: RolePortal) => {
     setPortal(nextPortal);
@@ -260,12 +260,26 @@ export function GoogleSignInGate({
           {!isOnline && (
             <div
               role="status"
-              className="flex items-start gap-2 p-3 rounded-md bg-amber-50 border border-amber-200 text-xs text-amber-800 leading-relaxed"
+              data-testid="signin-offline-alert"
+              className="flex items-start justify-between gap-2.5 p-3 rounded-md bg-amber-50 border border-amber-200 text-xs text-amber-800 leading-relaxed"
             >
-              <WifiOff className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" aria-hidden="true" />
-              <span>
-                You are currently offline. Connect to the internet once to load leave cards and cache them for offline viewing.
-              </span>
+              <div className="flex items-start gap-2 min-w-0">
+                <WifiOff className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" aria-hidden="true" />
+                <span>
+                  {isManualOffline && isBrowserOnline
+                    ? 'Offline mode is currently enabled. Switch back to Online mode to sign in or look up a leave card.'
+                    : 'You are currently offline. Sign in once while connected to the internet so your leave cards and sheets stay cached for offline editing on this device.'}
+                </span>
+              </div>
+              {isManualOffline && isBrowserOnline && (
+                <button
+                  type="button"
+                  onClick={() => void setManualOffline(false)}
+                  className="shrink-0 px-2.5 py-1 text-[11px] font-semibold bg-amber-700 text-white rounded hover:bg-amber-800 transition-colors cursor-pointer"
+                >
+                  Go Online
+                </button>
+              )}
             </div>
           )}
 
