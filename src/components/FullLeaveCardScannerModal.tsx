@@ -51,11 +51,14 @@ import {
 import {
   MAX_SCANNED_PAGES,
   MAX_SCAN_NUMERIC_VALUE,
+  extractValidYear,
   findMatchingEmployeeForScan,
+  formatNonDeductibleBadgeLabel,
   mergeScannedLeaveCardPages,
   parseHandwrittenLeaveNumber,
   parseSignedHandwrittenBalance,
   reconcileScannedLeaveRows,
+  replaceScannedPageRows,
   validateLeaveCardImport,
   type FullCardImportMode,
   type ReconciledScannedRow,
@@ -219,6 +222,8 @@ export function FullLeaveCardScannerModal({
   const [missingNameError, setMissingNameError] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [isImporting, setIsImporting] = useState(false);
+  const [rescanningPageNumber, setRescanningPageNumber] = useState<number | null>(null);
+  const [rescanError, setRescanError] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraFallbackInputRef = useRef<HTMLInputElement | null>(null);
@@ -299,6 +304,8 @@ export function FullLeaveCardScannerModal({
     setMissingNameError(false);
     setImportError(null);
     setIsImporting(false);
+    setRescanningPageNumber(null);
+    setRescanError(null);
   }, [isOpen, initialTargetEmployee, nextCardNumber, stopCameraStream]);
 
   useEffect(() => {
@@ -318,13 +325,13 @@ export function FullLeaveCardScannerModal({
         setIsCameraOpen(false);
         return;
       }
-      if (!isScanning && !isImporting) {
+      if (!isScanning && !isImporting && rescanningPageNumber === null) {
         onClose();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, isCameraOpen, isScanning, isImporting, onClose, stopCameraStream]);
+  }, [isOpen, isCameraOpen, isScanning, isImporting, rescanningPageNumber, onClose, stopCameraStream]);
 
   const startCamera = useCallback(
     async (requestedFacing: 'environment' | 'user') => {
@@ -614,6 +621,8 @@ export function FullLeaveCardScannerModal({
       setValidationErrors([]);
       setMissingNameError(false);
       setImportError(null);
+      setRescanningPageNumber(null);
+      setRescanError(null);
       setStage('review');
     },
     [initialTargetEmployee, initialTargetSummary, nextCardNumber],
@@ -847,6 +856,94 @@ export function FullLeaveCardScannerModal({
   const activePhotoPage = pages[activePhotoPageNumber - 1] ?? pages[0] ?? null;
   const donePagesCount = pages.filter((p) => p.status === 'done' && p.result).length;
   const failedPagesCount = pages.filter((p) => p.status === 'error').length;
+
+  const handleRescanActivePage = async () => {
+    const targetPage = activePhotoPage;
+    if (!targetPage || isScanning || isImporting || rotatingPageId || rescanningPageNumber !== null) {
+      return;
+    }
+    if (staticHostBlocked) {
+      setRescanError(
+        'Full leave card scanning requires the live published app server.',
+      );
+      return;
+    }
+
+    const pageIdx = pages.findIndex((p) => p.id === targetPage.id);
+    if (pageIdx === -1) return;
+    const pageNumber = pageIdx + 1;
+
+    setRescanningPageNumber(pageNumber);
+    setRescanError(null);
+    setImportError(null);
+
+    const controller = new AbortController();
+    scanAbortRef.current = controller;
+
+    try {
+      const idToken = await getIdToken();
+      if (!idToken.trim()) {
+        throw new Error('Could not read your sign-in token. Please sign in again.');
+      }
+
+      const fallbackYear =
+        initialTargetEmployee && initialTargetEmployee.entries.length > 0
+          ? initialTargetEmployee.entries[initialTargetEmployee.entries.length - 1].year
+          : '';
+      let previousYear = extractValidYear(fallbackYear);
+      for (const row of rows) {
+        if (row.pageNumber < pageNumber) {
+          const yr = extractValidYear(row.year);
+          if (yr) previousYear = yr;
+        }
+      }
+
+      const response = await scanLeaveCardPageFromImage({
+        imageDataUrl: targetPage.imageDataUrl,
+        mimeType: targetPage.mimeType,
+        idToken,
+        pageNumber,
+        previousYear: previousYear || undefined,
+        signal: controller.signal,
+      });
+
+      if (controller.signal.aborted) return;
+
+      const scannedPage: ScannedLeaveCardPageResult = {
+        ...response.page,
+        pageNumber,
+      };
+
+      setPages((prev) =>
+        prev.map((pg) =>
+          pg.id === targetPage.id
+            ? { ...pg, status: 'done', result: scannedPage, error: '' }
+            : pg,
+        ),
+      );
+      setRows((prev) =>
+        replaceScannedPageRows(prev, pageNumber, scannedPage.rows, fallbackYear),
+      );
+      if (
+        scannedPage.rows.some((r) =>
+          Boolean(r.vlWopay || r.vlRemarks || r.slWopay || r.slRemarks),
+        )
+      ) {
+        setShowExtraCols(true);
+      }
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setRescanError(
+          err instanceof Error ? err.message : `Failed to re-scan page ${pageNumber}.`,
+        );
+      }
+    } finally {
+      if (scanAbortRef.current === controller) {
+        scanAbortRef.current = null;
+      }
+      setRescanningPageNumber(null);
+    }
+  };
 
   const updateRow = (rowId: string, updater: (prev: ScannedLeaveCardRow) => ScannedLeaveCardRow) => {
     setRows((prev) => prev.map((r) => (r.id === rowId ? updater(r) : r)));
@@ -1750,6 +1847,7 @@ export function FullLeaveCardScannerModal({
                           onClick={() => {
                             setActivePhotoPageNumber(num);
                             setZoomIndex(0);
+                            setRescanError(null);
                           }}
                           className={`px-2 py-1 text-[11px] font-semibold rounded-md border whitespace-nowrap cursor-pointer ${
                             isCurrent
@@ -1795,18 +1893,62 @@ export function FullLeaveCardScannerModal({
                       <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
                     </button>
                     {activePhotoPage && (
-                      <button
-                        type="button"
-                        onClick={() => void handleRotatePage(activePhotoPage.id)}
-                        disabled={rotatingPageId === activePhotoPage.id}
-                        aria-label="Rotate current photo clockwise"
-                        className="p-1 text-slate-700 border border-slate-200 rounded hover:bg-slate-100 disabled:opacity-35 cursor-pointer"
-                      >
-                        <RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void handleRotatePage(activePhotoPage.id)}
+                          disabled={
+                            rotatingPageId === activePhotoPage.id ||
+                            rescanningPageNumber === activePhotoPageNumber ||
+                            isImporting
+                          }
+                          aria-label="Rotate current photo clockwise"
+                          className="p-1 text-slate-700 border border-slate-200 rounded hover:bg-slate-100 disabled:opacity-35 cursor-pointer"
+                        >
+                          <RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleRescanActivePage()}
+                          disabled={
+                            rescanningPageNumber !== null ||
+                            rotatingPageId !== null ||
+                            isScanning ||
+                            isImporting ||
+                            staticHostBlocked
+                          }
+                          aria-label="Re-scan current page photo"
+                          data-testid="rescan-active-page-button"
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#1E3A5F] bg-slate-50 border border-slate-200 rounded hover:bg-slate-100 disabled:opacity-45 whitespace-nowrap cursor-pointer"
+                        >
+                          {rescanningPageNumber === activePhotoPageNumber ? (
+                            <>
+                              <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                              <span>Scanning...</span>
+                            </>
+                          ) : (
+                            <>
+                              <RefreshCw className="w-3 h-3" aria-hidden="true" />
+                              <span>Re-scan</span>
+                            </>
+                          )}
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>
+
+                {rescanError && (
+                  <div
+                    role="alert"
+                    className="px-3 py-1.5 bg-red-50 border-b border-red-200 text-[11px] text-red-700 flex items-center gap-1.5 shrink-0"
+                  >
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span className="truncate" title={rescanError}>
+                      {rescanError}
+                    </span>
+                  </div>
+                )}
 
                 <div className="flex-1 overflow-auto p-2.5">
                   {activePhotoPage ? (
@@ -2549,7 +2691,7 @@ export function FullLeaveCardScannerModal({
                                         particulars: e.target.value.slice(0, 300),
                                       }))
                                     }
-                                    className="w-full min-w-[104px] px-1 py-1 text-[11px] text-slate-800 rounded border border-transparent bg-transparent hover:border-slate-300 focus:bg-white focus:border-[#1E3A5F] focus:outline-none disabled:opacity-40"
+                                    className="w-full min-w-[130px] px-1 py-1 text-[11px] text-slate-800 rounded border border-transparent bg-transparent hover:border-slate-300 focus:bg-white focus:border-[#1E3A5F] focus:outline-none disabled:opacity-40"
                                   />
                                   {row.note && (
                                     <p
@@ -2773,25 +2915,34 @@ export function FullLeaveCardScannerModal({
                                   {row.rowStatus === 'excluded' ? (
                                     <span className="text-[10px] text-slate-400">Skipped</span>
                                   ) : row.needsReview ? (
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        updateRow(row.id, (prev) => ({
-                                          ...prev,
-                                          needsReview: false,
-                                        }));
-                                      }}
-                                      title={
-                                        row.note
-                                          ? `${row.note} — click to clear faint mark`
-                                          : 'Faint handwriting — click to clear mark'
-                                      }
-                                      aria-label={`Clear faint mark on row ${rowNum}`}
-                                      className="inline-flex items-center px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 bg-amber-100 border border-amber-300 rounded hover:bg-emerald-100 hover:text-emerald-800 hover:border-emerald-300 cursor-pointer"
-                                    >
-                                      Faint
-                                    </button>
+                                    (() => {
+                                      const isAlignmentFlag = /alignment|merged|row|Particulars/i.test(
+                                        row.note,
+                                      );
+                                      const label = isAlignmentFlag ? 'Check' : 'Faint';
+                                      return (
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            updateRow(row.id, (prev) => ({
+                                              ...prev,
+                                              needsReview: false,
+                                              note: isAlignmentFlag ? '' : prev.note,
+                                            }));
+                                          }}
+                                          title={
+                                            row.note
+                                              ? `${row.note} — click to clear`
+                                              : 'Faint handwriting — click to clear mark'
+                                          }
+                                          aria-label={`Clear ${label.toLowerCase()} mark on row ${rowNum}`}
+                                          className="inline-flex items-center px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 bg-amber-100 border border-amber-300 rounded hover:bg-emerald-100 hover:text-emerald-800 hover:border-emerald-300 cursor-pointer"
+                                        >
+                                          {label}
+                                        </button>
+                                      );
+                                    })()
                                   ) : row.rowKind === 'brought_forward' ? (
                                     <span className="text-[10px] font-semibold text-[#1E3A5F] bg-[#1E3A5F]/10 px-1.5 py-0.5 rounded">
                                       BF
@@ -2806,7 +2957,7 @@ export function FullLeaveCardScannerModal({
                                     </span>
                                   ) : row.isNonDeductible ? (
                                     <span className="text-[10px] font-medium text-sky-800 bg-sky-50 px-1.5 py-0.5 rounded">
-                                      SPCL
+                                      {formatNonDeductibleBadgeLabel(row.particulars)}
                                     </span>
                                   ) : (
                                     <span className="text-[10px] text-slate-300" aria-hidden="true">
@@ -2928,7 +3079,7 @@ export function FullLeaveCardScannerModal({
                 <button
                   type="button"
                   onClick={() => setStage('queue')}
-                  disabled={isImporting}
+                  disabled={isImporting || rescanningPageNumber !== null}
                   className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
@@ -2945,7 +3096,7 @@ export function FullLeaveCardScannerModal({
                 <button
                   type="button"
                   onClick={() => void handleConfirmImport()}
-                  disabled={isImporting}
+                  disabled={isImporting || rescanningPageNumber !== null}
                   data-testid="confirm-full-card-import-button"
                   className={`w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white rounded-md disabled:opacity-50 cursor-pointer ${
                     mode === 'replace'

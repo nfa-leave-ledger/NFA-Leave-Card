@@ -16,9 +16,13 @@ import {
   LEAVE_CARD_SCAN_SYSTEM_INSTRUCTION,
   MAX_SCANNED_PAGES,
   MAX_SCAN_NUMERIC_VALUE,
+  applyQualityFlagsToScannedPage,
+  assessScannedLeaveCardQuality,
+  buildLeaveCardRepairPrompt,
   buildLeaveCardScanPrompt,
   extractValidYear,
   normalizeScannedLeaveCardPage,
+  realignShiftedLeaveCardPage,
   type LeaveCardScanPromptContext,
 } from './src/utils/leaveCardScanner.ts';
 
@@ -337,7 +341,20 @@ function stripJsonCodeFences(raw: string): string {
   return fenced ? fenced[1].trim() : trimmed;
 }
 
+function readNumericErrorStatus(err: unknown): number {
+  if (!err || typeof err !== 'object') return 0;
+  const rec = err as { status?: unknown; statusCode?: unknown; cause?: unknown };
+  if (typeof rec.statusCode === 'number') return rec.statusCode;
+  if (typeof rec.status === 'number') return rec.status;
+  if (rec.cause && rec.cause !== err) return readNumericErrorStatus(rec.cause);
+  return 0;
+}
+
 function isTransientScanError(err: unknown): boolean {
+  const status = readNumericErrorStatus(err);
+  if (status === 429 || status === 500 || status === 502 || status === 503 || status === 504) {
+    return true;
+  }
   const msg = err instanceof Error ? err.message : String(err);
   const lower = msg.toLowerCase();
   return (
@@ -819,38 +836,80 @@ async function generateCredentialScan(
   throw lastError;
 }
 
+type LeaveCardScanAttempt = {
+  model: string;
+  thinkingLevel: 'high' | 'medium' | 'low';
+  resolution?: 'high';
+  timeoutMs: number;
+  backoffMs: number;
+};
+
 async function generateLeaveCardScan(
   mimeType: 'image/jpeg' | 'image/png' | 'image/webp',
   base64Data: string,
   context: LeaveCardScanPromptContext,
+  options?: { promptOverride?: string; mode?: 'initial' | 'repair' },
 ): Promise<string> {
-  const attempts: {
-    model: string;
-    thinkingLevel: 'high' | 'medium' | 'low' | 'minimal';
-    timeoutMs: number;
-  }[] = [
-    { model: GEMINI_FULL_CARD_PRIMARY_MODEL, thinkingLevel: 'low', timeoutMs: 55_000 },
-    { model: GEMINI_FULL_CARD_FALLBACK_MODEL, thinkingLevel: 'medium', timeoutMs: 35_000 },
-    { model: GEMINI_FULL_CARD_PRIMARY_MODEL, thinkingLevel: 'minimal', timeoutMs: 25_000 },
-  ];
+  const attempts: LeaveCardScanAttempt[] =
+    options?.mode === 'repair'
+      ? [
+          {
+            model: GEMINI_FULL_CARD_PRIMARY_MODEL,
+            thinkingLevel: 'medium',
+            resolution: 'high',
+            timeoutMs: 50_000,
+            backoffMs: 0,
+          },
+        ]
+      : [
+          {
+            model: GEMINI_FULL_CARD_PRIMARY_MODEL,
+            thinkingLevel: 'low',
+            resolution: 'high',
+            timeoutMs: 45_000,
+            backoffMs: 900,
+          },
+          {
+            model: GEMINI_FULL_CARD_PRIMARY_MODEL,
+            thinkingLevel: 'medium',
+            resolution: 'high',
+            timeoutMs: 55_000,
+            backoffMs: 1_800,
+          },
+          {
+            model: GEMINI_FULL_CARD_PRIMARY_MODEL,
+            thinkingLevel: 'low',
+            timeoutMs: 40_000,
+            backoffMs: 1_200,
+          },
+          {
+            model: GEMINI_FULL_CARD_FALLBACK_MODEL,
+            thinkingLevel: 'low',
+            resolution: 'high',
+            timeoutMs: 45_000,
+            backoffMs: 0,
+          },
+        ];
 
   let lastError: unknown;
-  const prompt = buildLeaveCardScanPrompt(context);
+  const prompt = options?.promptOverride ?? buildLeaveCardScanPrompt(context);
   for (let i = 0; i < attempts.length; i += 1) {
     const plan = attempts[i];
     try {
       const ai = getGeminiClient(plan.timeoutMs);
+      const imageBlock = {
+        type: 'image' as const,
+        mime_type: mimeType,
+        data: base64Data,
+        ...(plan.resolution ? { resolution: plan.resolution } : {}),
+      };
       const interaction = await withHardTimeout(
         ai.interactions.create({
           model: plan.model,
           store: false,
           system_instruction: LEAVE_CARD_SCAN_SYSTEM_INSTRUCTION,
           input: [
-            {
-              type: 'image',
-              mime_type: mimeType,
-              data: base64Data,
-            },
+            imageBlock,
             {
               type: 'text',
               text: prompt,
@@ -874,7 +933,7 @@ async function generateLeaveCardScan(
       if (!isTransientScanError(err) || isLast) {
         throw err;
       }
-      await new Promise((resolve) => setTimeout(resolve, 350));
+      await new Promise((resolve) => setTimeout(resolve, plan.backoffMs || 800));
     }
   }
   throw lastError;
@@ -1017,27 +1076,36 @@ async function startServer() {
         ? Math.max(1, Math.min(MAX_SCANNED_PAGES, Math.floor(rawPageNum)))
         : 1;
       const previousYear = extractValidYear(body.previousYear) || undefined;
-      const previousVlBalance = parseOptionalBalanceInput(body.previousVlBalance);
-      const previousSlBalance = parseOptionalBalanceInput(body.previousSlBalance);
+      // Validate optional balance fields for backwards compatibility, but omit them from
+      // the OCR prompt so a misread value on an earlier page cannot bias this page's balances.
+      parseOptionalBalanceInput(body.previousVlBalance);
+      parseOptionalBalanceInput(body.previousSlBalance);
 
-      const rawOutput = await generateLeaveCardScan(parsedImage.mimeType, parsedImage.base64Data, {
+      const promptContext: LeaveCardScanPromptContext = {
         pageNumber,
         previousYear,
-        previousVlBalance,
-        previousSlBalance,
-      });
+      };
 
-      const rawText = stripJsonCodeFences(rawOutput || '{}');
-      let parsedJson: Record<string, unknown> | null = null;
-      try {
-        const candidate = JSON.parse(rawText);
-        if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
-          parsedJson = candidate as Record<string, unknown>;
+      const parseObjectJson = (raw: string): Record<string, unknown> | null => {
+        try {
+          const candidate = JSON.parse(stripJsonCodeFences(raw || '{}'));
+          if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+            return candidate as Record<string, unknown>;
+          }
+          return null;
+        } catch {
+          return null;
         }
-      } catch {
-        parsedJson = null;
-      }
+      };
 
+      const rawOutput = await generateLeaveCardScan(
+        parsedImage.mimeType,
+        parsedImage.base64Data,
+        promptContext,
+        { mode: 'initial' },
+      );
+
+      const parsedJson = parseObjectJson(rawOutput);
       if (!parsedJson) {
         res.status(502).json({
           error: 'Could not read structured ledger rows from that page. Please try a sharper, flatter photo.',
@@ -1045,11 +1113,59 @@ async function startServer() {
         return;
       }
 
-      const rawRowCount = Array.isArray(parsedJson.rows) ? parsedJson.rows.length : 0;
-      const page = normalizeScannedLeaveCardPage(parsedJson, {
+      let rawRowCount = Array.isArray(parsedJson.rows) ? parsedJson.rows.length : 0;
+      const initialNormalized = normalizeScannedLeaveCardPage(parsedJson, {
         pageNumber,
         previousYear,
       });
+      let winningPage = realignShiftedLeaveCardPage(initialNormalized);
+      let winningQuality = assessScannedLeaveCardQuality(winningPage);
+
+      if (winningQuality.score > 0 && winningPage.rows.length > 0) {
+        try {
+          const repairPrompt = buildLeaveCardRepairPrompt(promptContext, winningPage, winningQuality);
+          const repairedRaw = await generateLeaveCardScan(
+            parsedImage.mimeType,
+            parsedImage.base64Data,
+            promptContext,
+            { promptOverride: repairPrompt, mode: 'repair' },
+          );
+          const repairedJson = parseObjectJson(repairedRaw);
+          if (repairedJson) {
+            const repairedPage = realignShiftedLeaveCardPage(
+              normalizeScannedLeaveCardPage(repairedJson, {
+                pageNumber,
+                previousYear,
+              }),
+            );
+            const repairedQuality = assessScannedLeaveCardQuality(repairedPage);
+            const orphanRowCount = new Set(
+              winningQuality.issues
+                .filter((i) => i.code === 'orphan_sl_row' || i.code === 'orphan_vl_row')
+                .map((i) => i.rowIndex),
+            ).size;
+            const minSafeRows = Math.max(
+              1,
+              Math.floor(Math.max(1, winningPage.rows.length - orphanRowCount) * 0.75),
+            );
+            if (
+              repairedPage.rows.length >= minSafeRows &&
+              repairedQuality.score < winningQuality.score
+            ) {
+              winningPage = repairedPage;
+              winningQuality = repairedQuality;
+              rawRowCount = Array.isArray(repairedJson.rows) ? repairedJson.rows.length : rawRowCount;
+            }
+          }
+        } catch (repairErr) {
+          console.warn(
+            '[api/scan-leave-card] alignment repair skipped:',
+            repairErr instanceof Error ? repairErr.message : String(repairErr),
+          );
+        }
+      }
+
+      const page = applyQualityFlagsToScannedPage(winningPage, winningQuality);
 
       res.json({
         page,

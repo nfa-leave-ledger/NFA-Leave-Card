@@ -137,7 +137,40 @@ const VALID_SECTIONS: readonly Exclude<EmployeeSectionCode, ''>[] = [
 ];
 
 const NON_DEDUCTIBLE_PATTERN =
-  /\b(?:SPCL|SPL|SPECIAL\s+PRIVILEGE|SOLO\s+PARENT|PARENTAL\s+LEAVE|PATERNITY|MATERNITY|WELLNESS\s+LEAVE|CALAMITY\s+LEAVE|EMERGENCY\s+LEAVE|VAWC|GYNA?ECOLOGICAL|STUDY\s+LEAVE|REHAB(?:ILITATION)?\s+LEAVE|ADOPTION\s+LEAVE|ANTI[\s-]?VAWC|MAGNA\s+CARTA)\b/i;
+  /\b(?:SPCL|SPL|SPECIAL\s+PRIVILEGE|WL|WELLNESS(?:\s+LEAVE)?|CTO|COMPENSATORY\s+TIME[\s-]?OFF|SOLO\s+PARENT|PARENTAL\s+LEAVE|PATERNITY|MATERNITY|CALAMITY\s+LEAVE|EMERGENCY\s+LEAVE|VAWC|GYNA?ECOLOGICAL|STUDY\s+LEAVE|REHAB(?:ILITATION)?\s+LEAVE|ADOPTION\s+LEAVE|ANTI[\s-]?VAWC|MAGNA\s+CARTA)\b/i;
+
+export type ScannedLeaveCardQualityIssueCode =
+  | 'multi_value_cell'
+  | 'merged_period'
+  | 'merged_particulars'
+  | 'orphan_sl_row'
+  | 'orphan_vl_row'
+  | 'earned_on_midmonth_leave'
+  | 'lc_missing_credits'
+  | 'lc_missing_sl'
+  | 'tardiness_in_remarks';
+
+export interface ScannedLeaveCardQualityIssue {
+  rowIndex: number;
+  code: ScannedLeaveCardQualityIssueCode;
+  weight: number;
+  message: string;
+}
+
+export interface ScannedLeaveCardQualityReport {
+  score: number;
+  issues: ScannedLeaveCardQualityIssue[];
+  flaggedRowIndices: number[];
+}
+
+const STANDALONE_MIDMONTH_LEAVE_PATTERN =
+  /\b(?:FLVL|FL\/VL|SPCL|SPL|WL|CTO|LEAVE\s+MONETIZATION|SPECIAL\s+PRIVILEGE|WELLNESS)\b/i;
+const ACCRUAL_ROW_PATTERN = /(?:^|[\s/,])(?:LC|TARDI|CREDIT)(?:$|[\s/,])/i;
+const LC_LABEL_PATTERN = /(?:^|[\s/,])LC(?:$|[\s/,])/i;
+const MERGED_PERIOD_KEYWORD_PATTERN =
+  /\b(?:LC|TARDI|CTO|FLVL|SPCL|SPL|WL|MONETIZATION)\b/i;
+const MERGED_PERIOD_MONTH_SLASH_PATTERN =
+  /\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)\.?\s+\d{1,2}\/\d{1,2}\b/i;
 
 const BROUGHT_FORWARD_PATTERN = /\b(?:BAL\.?\s*)?BROUGHT\s+FORWARD\b/i;
 const PURE_YEAR_PATTERN = /^(?:19|20)\d{2}$/;
@@ -312,6 +345,14 @@ export function isNonDeductibleLeaveParticulars(particulars: string): boolean {
   return NON_DEDUCTIBLE_PATTERN.test(particulars);
 }
 
+export function formatNonDeductibleBadgeLabel(particulars: string): string {
+  const upper = particulars.toUpperCase();
+  if (/\b(?:WL|WELLNESS)\b/.test(upper)) return 'WL';
+  if (/\bCTO\b|COMPENSATORY/.test(upper)) return 'CTO';
+  if (/\b(?:SPCL|SPL)\b|SPECIAL\s+PRIVILEGE/.test(upper)) return 'SPCL';
+  return 'N/D';
+}
+
 export function isBalanceBroughtForwardRow(period: string, particulars: string): boolean {
   return BROUGHT_FORWARD_PATTERN.test(period) || BROUGHT_FORWARD_PATTERN.test(particulars);
 }
@@ -421,8 +462,7 @@ export function normalizeScannedLeaveCardPage(
     const printedVlBalance = parseSignedHandwrittenBalance(vlBalanceRaw);
     const printedSlBalance = parseSignedHandwrittenBalance(slBalanceRaw);
 
-    const hasOtherColumnContent =
-      rawParticulars !== '' ||
+    const hasAnyNumericOrRemark =
       vlEarnedText !== '' ||
       vlDeductionText !== '' ||
       vlBalanceText !== '' ||
@@ -440,11 +480,20 @@ export function normalizeScannedLeaveCardPage(
       printedVlBalance !== null ||
       printedSlBalance !== null;
 
+    const hasOtherColumnContent = rawParticulars !== '' || hasAnyNumericOrRemark;
+    const particularsAsYear =
+      rawPeriod === '' && !hasAnyNumericOrRemark && PURE_YEAR_PATTERN.test(rawParticulars)
+        ? rawParticulars
+        : '';
+
     const isExplicitYearMarker =
       record.isYearMarker === true || rowType === 'year_marker' || rowType === 'year';
 
-    if ((isExplicitYearMarker || periodAsYear !== '') && !hasOtherColumnContent) {
-      const markerYear = explicitYear || periodAsYear;
+    if (
+      particularsAsYear !== '' ||
+      ((isExplicitYearMarker || periodAsYear !== '') && !hasOtherColumnContent)
+    ) {
+      const markerYear = explicitYear || periodAsYear || particularsAsYear;
       if (markerYear) activeYear = markerYear;
       continue;
     }
@@ -968,8 +1017,447 @@ export function validateLeaveCardImport(params: {
   };
 }
 
+function hasMultipleNumericValues(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (/^[-–—\s]*0+(?:\.0+)?[-–—\s]*$/.test(trimmed)) return false;
+  return /\d(?:\.\d+)?\)?\s+\(?\d/.test(trimmed);
+}
+
+function hasMultipleSlashDates(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  const matches = trimmed.match(/\b\d{1,2}\/\d{1,2}(?:[-–]\d{1,2})?\b/g);
+  return (matches?.length ?? 0) >= 2;
+}
+
+/**
+ * Inspects a single normalized scanned page for structural OCR alignment defects
+ * (merged ruled lines, two numbers smashed into one cell, orphan SL/VL rows, or
+ * tilted-row vertical shifts). Does NOT flag legitimate clerk arithmetic errors
+ * or blank PERIOD continuation lines.
+ */
+export function assessScannedLeaveCardQuality(
+  page: Pick<ScannedLeaveCardPageResult, 'rows'>,
+): ScannedLeaveCardQualityReport {
+  const issues: ScannedLeaveCardQualityIssue[] = [];
+  const flaggedSet = new Set<number>();
+
+  const pageHasSlCredits = page.rows.some(
+    (r) =>
+      (r.rowKind === 'entry' || r.rowKind === 'brought_forward') &&
+      ((parseHandwrittenLeaveNumber(r.slEarnedText) ?? 0) >= 1 || r.slBalanceText.trim() !== ''),
+  );
+
+  const pushIssue = (
+    rowIndex: number,
+    code: ScannedLeaveCardQualityIssueCode,
+    weight: number,
+    message: string,
+  ) => {
+    issues.push({ rowIndex, code, weight, message });
+    flaggedSet.add(rowIndex);
+  };
+
+  for (let i = 0; i < page.rows.length; i += 1) {
+    const row = page.rows[i];
+    if (row.rowKind !== 'entry') continue;
+
+    const line = i + 1;
+    const period = row.period.trim();
+    const particulars = row.particulars.trim();
+    const vlE = row.vlEarnedText.trim();
+    const vlD = row.vlDeductionText.trim();
+    const vlB = row.vlBalanceText.trim();
+    const vlWO = row.vlWopay.trim();
+    const vlR = row.vlRemarks.trim();
+    const slE = row.slEarnedText.trim();
+    const slD = row.slDeductionText.trim();
+    const slB = row.slBalanceText.trim();
+    const slWO = row.slWopay.trim();
+    const slR = row.slRemarks.trim();
+
+    const numericCells: Array<[string, string]> = [
+      ['vlEarned', vlE],
+      ['vlDeduction', vlD],
+      ['vlBalanceText', vlB],
+      ['slEarned', slE],
+      ['slDeduction', slD],
+      ['slBalanceText', slB],
+    ];
+    for (const [label, value] of numericCells) {
+      if (hasMultipleNumericValues(value)) {
+        pushIssue(
+          i,
+          'multi_value_cell',
+          5,
+          `Row ${line} has two values in ${label} ("${value}") — split merged physical lines into separate rows.`,
+        );
+      }
+    }
+
+    if (
+      hasMultipleSlashDates(period) ||
+      MERGED_PERIOD_KEYWORD_PATTERN.test(period) ||
+      MERGED_PERIOD_MONTH_SLASH_PATTERN.test(period)
+    ) {
+      pushIssue(
+        i,
+        'merged_period',
+        4,
+        `Row ${line} has merged dates or particulars text in period ("${period}") — keep each ruled line separate and keep text right of the PERIOD line in particulars.`,
+      );
+    }
+
+    const dhmMatches = particulars.match(/\b\d+-\d+-\d+\b/g);
+    if ((dhmMatches?.length ?? 0) >= 2) {
+      pushIssue(
+        i,
+        'merged_particulars',
+        4,
+        `Row ${line} combines multiple durations in particulars ("${particulars}") — split into separate ruled rows.`,
+      );
+    }
+
+    const noLeftText = !period && !particulars;
+    const noVl = !vlE && !vlD && !vlB && !vlWO && !vlR;
+    const noRemarks = !vlWO && !vlR && !slWO && !slR;
+
+    if (noLeftText && noVl && (slE || slB)) {
+      pushIssue(
+        i,
+        'orphan_sl_row',
+        4,
+        `Row ${line} has blank PERIOD/PARTICULARS/VL with only SL (${slE || '—'} / ${slB || '—'}) — place SL on the same ruled row as its matching VL entry.`,
+      );
+    } else if (noLeftText && noRemarks && (vlE || vlD || vlB)) {
+      pushIssue(
+        i,
+        'orphan_vl_row',
+        4,
+        `Row ${line} has blank PERIOD/PARTICULARS with VL values (${vlE || '—'} / ${vlD || '—'} / ${vlB || '—'}) — check if the right half shifted up or down by one ruled line.`,
+      );
+    }
+
+    const vlEarnedNum = parseHandwrittenLeaveNumber(vlE) ?? 0;
+    const slEarnedNum = parseHandwrittenLeaveNumber(slE) ?? 0;
+    const isMidMonthLeave =
+      particulars !== '' &&
+      STANDALONE_MIDMONTH_LEAVE_PATTERN.test(particulars) &&
+      !ACCRUAL_ROW_PATTERN.test(particulars);
+
+    if (isMidMonthLeave && (vlEarnedNum >= 1 || slEarnedNum >= 1)) {
+      pushIssue(
+        i,
+        'earned_on_midmonth_leave',
+        3,
+        `Row ${line} ("${particulars}") has earned credit (${vlE || '—'} VL / ${slE || '—'} SL) — verify whether an adjacent LC row's 1.25 shifted onto this line.`,
+      );
+    }
+
+    const isLcRow = particulars !== '' && LC_LABEL_PATTERN.test(particulars);
+    if (isLcRow && !vlE && !vlB && !slE && !slB) {
+      pushIssue(
+        i,
+        'lc_missing_credits',
+        3,
+        `Row ${line} ("${particulars}") is missing VL/SL credits and balances — check if its numbers shifted onto an adjacent row.`,
+      );
+    } else if (isLcRow && pageHasSlCredits && vlEarnedNum >= 1 && !slE && !slB) {
+      pushIssue(
+        i,
+        'lc_missing_sl',
+        2,
+        `Row ${line} ("${particulars}") has VL ${vlE} but blank SL — check whether SL 1.25 and balance belong on this exact ruled line.`,
+      );
+    }
+
+    if (/^\d{1,2}x$/i.test(vlR)) {
+      pushIssue(
+        i,
+        'tardiness_in_remarks',
+        2,
+        `Row ${line} placed tardiness count "${vlR}" in vlRemarks — keep tardiness counts written at the right edge of PARTICULARS inside particulars.`,
+      );
+    }
+  }
+
+  const score = issues.reduce((sum, item) => sum + item.weight, 0);
+  return {
+    score,
+    issues,
+    flaggedRowIndices: Array.from(flaggedSet).sort((a, b) => a - b),
+  };
+}
+
+export function applyQualityFlagsToScannedPage(
+  page: ScannedLeaveCardPageResult,
+  report: ScannedLeaveCardQualityReport,
+): ScannedLeaveCardPageResult {
+  if (report.flaggedRowIndices.length === 0) return page;
+  const issueByRow = new Map<number, ScannedLeaveCardQualityIssue>();
+  for (const issue of report.issues) {
+    const existing = issueByRow.get(issue.rowIndex);
+    if (!existing || issue.weight > existing.weight) {
+      issueByRow.set(issue.rowIndex, issue);
+    }
+  }
+
+  const shortNoteFor = (code: ScannedLeaveCardQualityIssueCode): string => {
+    switch (code) {
+      case 'multi_value_cell':
+      case 'merged_period':
+      case 'merged_particulars':
+        return 'Possible merged row — check photo';
+      case 'orphan_sl_row':
+      case 'orphan_vl_row':
+      case 'earned_on_midmonth_leave':
+      case 'lc_missing_credits':
+      case 'lc_missing_sl':
+        return 'Check row alignment with photo';
+      case 'tardiness_in_remarks':
+        return 'Check if tardiness count belongs in Particulars';
+    }
+  };
+
+  return {
+    ...page,
+    rows: page.rows.map((row, idx) => {
+      const top = issueByRow.get(idx);
+      if (!top) return row;
+      return {
+        ...row,
+        needsReview: true,
+        note: row.note || shortNoteFor(top.code),
+      };
+    }),
+  };
+}
+
+const CTO_ROW_PATTERN = /\bCTO\b|COMPENSATORY\s+TIME/i;
+
+function rowHasLeftText(row: ScannedLeaveCardRow): boolean {
+  return Boolean(row.period.trim() || row.particulars.trim());
+}
+
+function rowHasVlValues(row: ScannedLeaveCardRow): boolean {
+  return Boolean(
+    row.vlEarnedText.trim() ||
+      row.vlDeductionText.trim() ||
+      row.vlBalanceText.trim() ||
+      row.vlWopay.trim() ||
+      row.vlRemarks.trim(),
+  );
+}
+
+function rowHasSlValues(row: ScannedLeaveCardRow): boolean {
+  return Boolean(
+    row.slEarnedText.trim() ||
+      row.slDeductionText.trim() ||
+      row.slBalanceText.trim() ||
+      row.slWopay.trim() ||
+      row.slRemarks.trim(),
+  );
+}
+
+function rowHasRemarksOrWopay(row: ScannedLeaveCardRow): boolean {
+  return Boolean(
+    row.vlWopay.trim() || row.vlRemarks.trim() || row.slWopay.trim() || row.slRemarks.trim(),
+  );
+}
+
+function transferSlCells(
+  target: ScannedLeaveCardRow,
+  source: ScannedLeaveCardRow,
+): ScannedLeaveCardRow {
+  const nonDed = target.isNonDeductible || isNonDeductibleLeaveParticulars(target.particulars);
+  return {
+    ...target,
+    slEarnedText: source.slEarnedText,
+    slEarned: parseHandwrittenLeaveNumber(source.slEarnedText) ?? 0,
+    slDeductionText: source.slDeductionText,
+    slDeduction: nonDed ? 0 : (parseHandwrittenLeaveNumber(source.slDeductionText) ?? 0),
+    slBalanceText: source.slBalanceText,
+    printedSlBalance: parseSignedHandwrittenBalance(source.slBalanceText),
+    slWopay: source.slWopay,
+    slRemarks: source.slRemarks,
+  };
+}
+
+function transferRightCells(
+  target: ScannedLeaveCardRow,
+  source: ScannedLeaveCardRow,
+): ScannedLeaveCardRow {
+  const nonDed = target.isNonDeductible || isNonDeductibleLeaveParticulars(target.particulars);
+  return {
+    ...transferSlCells(target, source),
+    isNonDeductible: nonDed,
+    vlEarnedText: source.vlEarnedText,
+    vlEarned: parseHandwrittenLeaveNumber(source.vlEarnedText) ?? 0,
+    vlDeductionText: source.vlDeductionText,
+    vlDeduction: nonDed ? 0 : (parseHandwrittenLeaveNumber(source.vlDeductionText) ?? 0),
+    vlBalanceText: source.vlBalanceText,
+    printedVlBalance: parseSignedHandwrittenBalance(source.vlBalanceText),
+    vlWopay: source.vlWopay,
+    vlRemarks: source.vlRemarks,
+  };
+}
+
+/**
+ * Performs strictly lossless 1-row realignment when a tilted phone photo or split
+ * scan places SL values on an orphan blank row or shifts a contiguous VL+SL run
+ * by exactly 1 line between an orphan blank-left row and a blank-right row.
+ * Never alters transcribed digits and only accepts moves that drop quality score
+ * by at least 6 points (resolving multiple independent alignment contradictions).
+ */
+export function realignShiftedLeaveCardPage(
+  page: ScannedLeaveCardPageResult,
+): ScannedLeaveCardPageResult {
+  const MIN_SCORE_DROP = 6;
+  let currentRows = page.rows;
+  let currentScore = assessScannedLeaveCardQuality({ rows: currentRows }).score;
+  if (currentScore < MIN_SCORE_DROP || currentRows.length < 2) {
+    return page;
+  }
+
+  for (let pass = 0; pass < 6; pass += 1) {
+    let bestRows: ScannedLeaveCardRow[] | null = null;
+    let bestScore = currentScore;
+
+    const consider = (candidate: ScannedLeaveCardRow[]) => {
+      const score = assessScannedLeaveCardQuality({ rows: candidate }).score;
+      if (score <= currentScore - MIN_SCORE_DROP && score < bestScore) {
+        bestScore = score;
+        bestRows = candidate;
+      }
+    };
+
+    for (let i = 0; i < currentRows.length; i += 1) {
+      const row = currentRows[i];
+      if (row.rowKind !== 'entry' || rowHasLeftText(row)) continue;
+
+      // Case 1: Orphan SL-only row directly below or above an entry row with blank SL.
+      if (!rowHasVlValues(row) && rowHasSlValues(row)) {
+        for (const targetIdx of [i - 1, i + 1]) {
+          if (targetIdx < 0 || targetIdx >= currentRows.length) continue;
+          const target = currentRows[targetIdx];
+          if (target.rowKind !== 'entry' || rowHasSlValues(target) || !rowHasLeftText(target)) {
+            continue;
+          }
+          const next = currentRows
+            .map((r, idx) => (idx === targetIdx ? transferSlCells(r, row) : r))
+            .filter((_, idx) => idx !== i);
+          consider(next);
+        }
+        continue;
+      }
+
+      // Case 2: Orphan VL/SL row caused by 1-row tilt shift (down-by-1 or up-by-1).
+      if (rowHasRemarksOrWopay(row) || !(rowHasVlValues(row) || rowHasSlValues(row))) continue;
+
+      // Down-by-1 (CCW tilt): orphan at `i`, first blank-right row at `end > i`.
+      for (let end = i + 1; end < currentRows.length; end += 1) {
+        const endRow = currentRows[end];
+        if (endRow.rowKind !== 'entry' || !rowHasLeftText(endRow)) break;
+        if (!(rowHasVlValues(endRow) || rowHasSlValues(endRow))) {
+          if (!CTO_ROW_PATTERN.test(endRow.particulars)) {
+            const next = currentRows.slice();
+            for (let k = i + 1; k <= end; k += 1) {
+              next[k] = transferRightCells(currentRows[k], currentRows[k - 1]);
+            }
+            next.splice(i, 1);
+            consider(next);
+          }
+          break;
+        }
+      }
+
+      // Up-by-1 (CW tilt): orphan at `i`, first blank-right row at `start < i`.
+      for (let start = i - 1; start >= 0; start -= 1) {
+        const startRow = currentRows[start];
+        if (startRow.rowKind !== 'entry' || !rowHasLeftText(startRow)) break;
+        if (!(rowHasVlValues(startRow) || rowHasSlValues(startRow))) {
+          if (!CTO_ROW_PATTERN.test(startRow.particulars)) {
+            const next = currentRows.slice();
+            for (let k = start; k <= i - 1; k += 1) {
+              next[k] = transferRightCells(currentRows[k], currentRows[k + 1]);
+            }
+            next.splice(i, 1);
+            consider(next);
+          }
+          break;
+        }
+      }
+    }
+
+    if (!bestRows) break;
+    currentRows = bestRows;
+    currentScore = bestScore;
+    if (currentScore < MIN_SCORE_DROP) break;
+  }
+
+  return currentRows === page.rows ? page : { ...page, rows: currentRows };
+}
+
+/**
+ * Replaces only the rows belonging to `pageNumber` in-place while preserving edits
+ * on all other pages and carrying the prior valid year if needed.
+ */
+export function replaceScannedPageRows(
+  existingRows: ScannedLeaveCardRow[],
+  pageNumber: number,
+  replacementRows: ScannedLeaveCardRow[],
+  fallbackYear: string,
+  stamp: string = createScanBatchStamp(),
+): ScannedLeaveCardRow[] {
+  let firstIdx = -1;
+  let lastIdx = -1;
+  let priorYear = extractValidYear(fallbackYear);
+
+  for (let i = 0; i < existingRows.length; i += 1) {
+    const row = existingRows[i];
+    if (row.pageNumber === pageNumber) {
+      if (firstIdx === -1) firstIdx = i;
+      lastIdx = i;
+    } else if (row.pageNumber < pageNumber) {
+      const yr = extractValidYear(row.year);
+      if (yr) priorYear = yr;
+    }
+  }
+
+  let runningYear = priorYear;
+  const normalizedReplacement = replacementRows.map((row, idx) => {
+    const valid = extractValidYear(row.year);
+    if (valid) runningYear = valid;
+    return {
+      ...row,
+      id: `scan-p${pageNumber}-re${stamp}-${idx + 1}`,
+      pageNumber,
+      year: row.year.trim() ? row.year.trim().slice(0, 10) : runningYear,
+    };
+  });
+
+  if (firstIdx !== -1) {
+    return [
+      ...existingRows.slice(0, firstIdx),
+      ...normalizedReplacement,
+      ...existingRows.slice(lastIdx + 1),
+    ];
+  }
+
+  const insertAt = existingRows.findIndex((row) => row.pageNumber > pageNumber);
+  if (insertAt === -1) {
+    return [...existingRows, ...normalizedReplacement];
+  }
+  return [
+    ...existingRows.slice(0, insertAt),
+    ...normalizedReplacement,
+    ...existingRows.slice(insertAt),
+  ];
+}
+
 export const LEAVE_CARD_SCAN_SYSTEM_INSTRUCTION =
-  'You are a verbatim transcription assistant for handwritten and printed National Food Authority (NFA) Employee\'s Leave Cards (Philippines). COPY EVERYTHING written on the physical card in exact top-to-bottom order across all 12 table columns—including BAL. BROUGHT FORWARD rows, subtotals/totals, pencil notes, W/O Pay, REMARKS, and continuation lines with blank dates. Never drop rows, never rewrite or "correct" a clerk\'s written numbers, and never invent values for blank cells (return "" for every blank cell). Return JSON matching the requested schema only.';
+  'You are a strict line-by-line transcription assistant for handwritten and printed National Food Authority (NFA) Employee\'s Leave Cards (Philippines). Every physical printed horizontal ruled line that contains any ink or pencil MUST become its own separate object in rows[]—NEVER merge two or three lines of the same month into one row, NEVER put two dates or two numbers in one cell, and NEVER move SICK LEAVE values onto a separate orphan blank row. Respect every printed vertical column line (PERIOD is strictly left of the first vertical line; PARTICULARS is strictly right of it) and trace tilted horizontal ruled lines across all 12 columns. Never drop rows, never recalculate or rewrite a clerk\'s written numbers, and omit or return "" for blank cells. Return JSON matching the requested schema only.';
 
 export const LEAVE_CARD_SCAN_SCHEMA = {
   type: 'object',
@@ -982,7 +1470,7 @@ export const LEAVE_CARD_SCAN_SCHEMA = {
     header: {
       type: 'object',
       description:
-        'Employee header block printed at the top of a front leave card page. Return empty strings / null for continuation pages.',
+        'Employee header block printed at the top of a front leave card page. Return empty strings for continuation or cropped pages with no header.',
       properties: {
         name: {
           type: 'string',
@@ -1042,10 +1530,15 @@ export const LEAVE_CARD_SCAN_SCHEMA = {
     rows: {
       type: 'array',
       description:
-        'EVERY filled row in exact top-to-bottom order across all 12 columns—including BAL. BROUGHT FORWARD rows, regular entries, subtotal/total lines, pencil/remark notes, and continuation lines with blank PERIOD. Only emit standalone year headings as year_marker when the other 11 columns are blank.',
+        'One object per physical printed horizontal ruled line that contains any ink or pencil, in exact top-to-bottom order. Omit blank optional fields to stay concise.',
       items: {
         type: 'object',
         properties: {
+          lineNumber: {
+            type: 'integer',
+            description:
+              '1-based sequential index of this filled physical ruled line on the page (1, 2, 3, ...), strictly top-to-bottom.',
+          },
           rowType: {
             type: 'string',
             enum: ['entry', 'brought_forward', 'subtotal', 'note', 'year_marker'],
@@ -1055,66 +1548,68 @@ export const LEAVE_CARD_SCAN_SCHEMA = {
           year: {
             type: 'string',
             description:
-              '4-digit active year (e.g. "2014", "2016") carried down from the latest year heading or prior page context, or "" if unknown.',
+              '4-digit active year (e.g. "2024", "2026") carried down from the latest year heading or prior page context. Omit or "" if unknown.',
           },
           period: {
             type: 'string',
             description:
-              'PERIOD column text verbatim (e.g. "06/30", "11/26-27", "12/9,10,11", "01/1-31", "1/19,25"), or "" if blank.',
+              'ONLY text written strictly LEFT of the vertical line separating PERIOD and PARTICULARS (e.g. "Apr", "Sept.", "Jan", "06/30", "11/26-27", "12/9,10,11", "01/1-31"). Omit or "" when that ruled line\'s PERIOD box is blank (continuation line of the same month). Never pull dates written inside PARTICULARS (like "4/10") into period.',
           },
           particulars: {
             type: 'string',
             description:
-              'PARTICULARS column text verbatim, including D-H-M duration and tardiness count (e.g. "LC/Tardi 1x", "LC/Tardi 0-0-362 4x", "FLVL 1-0-0", "SPCL 1-0-0", "Leave Monetization", "BAL. BROUGHT FORWARD:"), or "" if blank.',
+              'ONLY text written strictly inside the PARTICULARS column (between the first and second vertical lines), including any leading date written inside PARTICULARS (e.g. "4/10 CTO 4HRS (PM)"), D-H-M duration ("0-0-15", "1-0-0"), and tardiness count written near the right edge of PARTICULARS ("1x", "4x", "15x"). Never copy tardiness counts into vlRemarks or deduction numbers into particulars.',
           },
           vlEarned: {
             type: 'string',
-            description: 'VACATION LEAVE -> EARNED text verbatim (e.g. "1.25"), or "" if blank.',
+            description: 'VACATION LEAVE -> EARNED text verbatim (e.g. "1.25"). Single value only; omit or "" if blank.',
           },
           vlDeduction: {
             type: 'string',
             description:
-              'VACATION LEAVE -> Absence Undertime W/Pay text verbatim (e.g. "0.01", ".01", "0.75", "2", "10", "(1)"), or "" if blank.',
+              'VACATION LEAVE -> Absence Undertime W/Pay text verbatim (e.g. "0.031", ".01", "0.75", "2", "10", "(1)"). Single value only; omit or "" if blank.',
           },
           vlBalanceText: {
             type: 'string',
             description:
-              'VACATION LEAVE -> BALANCE text verbatim (e.g. "18.79", "5", "- 0 -", "-2.5"). Return "" whenever blank—never write "0" for a blank cell.',
+              'VACATION LEAVE -> BALANCE text verbatim (e.g. "8.450", "18.79", "5", "- 0 -", "-2.5"). Single value only; omit or "" whenever blank—never write "0" or copy a balance into a blank cell.',
           },
           vlWopay: {
             type: 'string',
-            description: 'VACATION LEAVE -> Absence Undertime W/O Pay text verbatim, or "" if blank.',
+            description: 'VACATION LEAVE -> Absence Undertime W/O Pay text verbatim. Omit or "" if blank.',
           },
           vlRemarks: {
             type: 'string',
-            description: 'VACATION LEAVE -> REMARKS text verbatim (including pencil notes), or "" if blank.',
+            description:
+              'VACATION LEAVE -> REMARKS text verbatim (e.g. "WL #1", pencil notes). Do NOT place tardiness counts like "1x" or "4x" here. Omit or "" if blank.',
           },
           slEarned: {
             type: 'string',
-            description: 'SICK LEAVE -> EARNED text verbatim (e.g. "1.25"), or "" if blank.',
+            description:
+              'SICK LEAVE -> EARNED text verbatim on THIS EXACT SAME horizontal ruled line (e.g. "1.25"). Omit or "" if blank or cropped out.',
           },
           slDeduction: {
             type: 'string',
             description:
-              'SICK LEAVE -> Absence Undertime W/Pay text verbatim (e.g. "1", "0.5", "(1)"), or "" if blank.',
+              'SICK LEAVE -> Absence Undertime W/Pay text verbatim on this exact ruled line (e.g. "1", "0.5", "(1)"). Omit or "" if blank.',
           },
           slBalanceText: {
             type: 'string',
             description:
-              'SICK LEAVE -> BALANCE text verbatim (e.g. "30", "17.50", "- 0 -"). Return "" whenever blank—never write "0" for a blank cell.',
+              'SICK LEAVE -> BALANCE text verbatim on THIS EXACT SAME horizontal ruled line (e.g. "25.00", "30", "- 0 -"). Omit or "" whenever blank or cropped out.',
           },
           slWopay: {
             type: 'string',
-            description: 'SICK LEAVE -> Absence Undertime W/O Pay text verbatim, or "" if blank.',
+            description: 'SICK LEAVE -> Absence Undertime W/O Pay text verbatim. Omit or "" if blank.',
           },
           slRemarks: {
             type: 'string',
-            description: 'SICK LEAVE -> REMARKS text verbatim (including pencil notes), or "" if blank.',
+            description: 'SICK LEAVE -> REMARKS text verbatim (including pencil notes). Omit or "" if blank.',
           },
           isNonDeductible: {
             type: 'boolean',
             description:
-              'True ONLY for Special Privilege Leave (SPCL / SPL) or other non-deductible statutory leaves (Solo Parent, Maternity, Paternity, Wellness, Calamity). False for FLVL, FL/VL, VL, SL, Leave Monetization, and LC/Tardi.',
+              'True ONLY for non-deductible leave/time-off entries: SPCL / SPL (Special Privilege Leave), WL (Wellness Leave), CTO (Compensatory Time-Off), Solo Parent, Maternity, Paternity, Calamity, Study, VAWC, Magna Carta. False for VL, SL, FLVL, FL/VL, Leave Monetization, and LC/Tardi.',
           },
           needsReview: {
             type: 'boolean',
@@ -1123,28 +1618,10 @@ export const LEAVE_CARD_SCAN_SCHEMA = {
           },
           note: {
             type: 'string',
-            description: 'Short optional note when handwriting is unclear (e.g. "smudged digit"), or "".',
+            description: 'Short optional note when handwriting is unclear (e.g. "smudged digit"). Omit or "" if clear.',
           },
         },
-        required: [
-          'rowType',
-          'year',
-          'period',
-          'particulars',
-          'vlEarned',
-          'vlDeduction',
-          'vlBalanceText',
-          'vlWopay',
-          'vlRemarks',
-          'slEarned',
-          'slDeduction',
-          'slBalanceText',
-          'slWopay',
-          'slRemarks',
-          'isNonDeductible',
-          'needsReview',
-          'note',
-        ],
+        required: ['lineNumber', 'rowType'],
       },
     },
   },
@@ -1155,33 +1632,85 @@ export function buildLeaveCardScanPrompt(context: LeaveCardScanPromptContext): s
   const contextLines: string[] = [`This is page ${context.pageNumber} of an NFA Employee's Leave Card.`];
   if (context.previousYear) {
     contextLines.push(
-      `The previous page ended in year ${context.previousYear}. Use ${context.previousYear} for rows at the top of this page until you see a new year heading (like 2017 or 2018) in the PERIOD column.`,
+      `The previous page ended in year ${context.previousYear}. Use ${context.previousYear} for rows at the top of this page until you see a new year heading (like 2024 or 2025) in the PERIOD column.`,
     );
   }
   if (context.previousVlBalance !== null && context.previousVlBalance !== undefined) {
     contextLines.push(
-      `Reference only: the previous page ended near Vacation Leave balance ${formatDiffNumber(context.previousVlBalance)}. Always read carriedForwardVl strictly from the BAL. BROUGHT FORWARD cell written on THIS photo — never overwrite what is written on the paper.`,
+      `Reference only for smudged BAL. BROUGHT FORWARD digits: the previous page ended near Vacation Leave balance ${formatDiffNumber(context.previousVlBalance)}. Always read carriedForwardVl and every row balance strictly from what is inked on THIS photo.`,
     );
   }
   if (context.previousSlBalance !== null && context.previousSlBalance !== undefined) {
     contextLines.push(
-      `Reference only: the previous page ended near Sick Leave balance ${formatDiffNumber(context.previousSlBalance)}. Always read carriedForwardSl strictly from the BAL. BROUGHT FORWARD cell written on THIS photo — never overwrite what is written on the paper.`,
+      `Reference only for smudged BAL. BROUGHT FORWARD digits: the previous page ended near Sick Leave balance ${formatDiffNumber(context.previousSlBalance)}. Always read carriedForwardSl and every row balance strictly from what is inked on THIS photo.`,
     );
   }
 
   return [
     ...contextLines,
     '',
-    'COPY EVERYTHING on this physical NFA Leave Card verbatim from top to bottom:',
-    '1. FRONT vs CONTINUATION PAGE: Front pages have "NATIONAL FOOD AUTHORITY EMPLOYEE\'S LEAVE CARD" plus Name, Position, Employment Status, Civil Status, Entrance to Duty, Directorate/Office, and top-right Card No. Continuation pages start at the table header (set isContinuationPage = true and leave header strings "").',
-    '2. INCLUDE BAL. BROUGHT FORWARD: Emit the "BAL. BROUGHT FORWARD" row inside rows[] with rowType = "brought_forward", copying its exact printed/handwritten VL and SL balance text into vlBalanceText and slBalanceText (e.g. "- 0 -", "18.79", "30"), plus any text in W/O Pay or REMARKS. Also set carriedForwardVl and carriedForwardSl numerically (treat "- 0 -" as 0; null if blank).',
-    '3. INCLUDE EVERY FILLED LINE (SUBTOTALS, NOTES, BLANK DATES): Include regular entries (rowType = "entry"), column totals/subtotals including faint pencil subtotals (rowType = "subtotal"), standalone remarks/notes (rowType = "note"), and continuation lines whose PERIOD column is blank (period = ""). Only treat a line as a year heading (rowType = "year_marker") when it contains just a 4-digit year (e.g. 2015) and the other 11 columns are blank.',
-    '4. ALL 12 COLUMNS VERBATIM: Copy PERIOD, PARTICULARS, VL (EARNED, W/Pay, BALANCE, W/O Pay, REMARKS), and SL (EARNED, W/Pay, BALANCE, W/O Pay, REMARKS). Return "" (empty string) for every blank cell—NEVER write "0" for a blank cell and never invent "01/01" for a blank PERIOD.',
-    '5. PARTICULARS: Copy the full text written in the PARTICULARS column including D-H-M durations (e.g. "0-0-362", "1-0-0") and tardiness counts ("1x", "4x", "15x"). Do NOT copy the VL W/Pay deduction number into particulars (write "Leave Monetization", not "Leave Monetization 10"; "SPCL 1-0-0", not "SPCL 1-0-0 (1)").',
-    '6. VERBATIM NUMBERS & SPCL: Copy exact digits and parentheses as written (e.g. "(1)", "18.79", "30", "17.50", "- 0 -", ".01" or "0.01", "0.417"). For SPCL / SPL rows with "(1)" in VL W/Pay, keep vlDeduction = "(1)" verbatim and set isNonDeductible = true. Do NOT recalculate or rewrite a written BALANCE even if the clerk\'s arithmetic on paper does not match.',
-    '7. BLANK BALANCE CELLS: Mid-month leave rows (FLVL, VL, SL, SPCL, Leave Monetization) usually leave BALANCE blank. Return "" for vlBalanceText / slBalanceText whenever blank—never substitute "0".',
-    '8. STRICT HORIZONTAL ROW ALIGNMENT: Align VL and SL strictly across the exact same ruled line. Mid-month leave rows are usually blank in SL unless a value was written on that exact line. Never pull a later month-end SL 1.25 up into a blank row above it.',
-    '9. PRESERVE EXACT ORDER & COMPLETENESS: Keep rows in exact top-to-bottom order (including multiple rows with the same date) all the way down to the very last written line on the page (often 25–40 rows).',
-    '10. NEEDS REVIEW: Set needsReview = true ONLY when handwriting is genuinely smudged, crossed out, or illegible—not for blank dates, subtotals, or arithmetic differences.',
+    'Transcribe this physical NFA Leave Card strictly ONE PRINTED RULED LINE AT A TIME from top to bottom:',
+    '1. ONE PHYSICAL RULED LINE = ONE ROW OBJECT (NEVER MERGE): Every printed horizontal line with any ink or pencil gets its own object in rows[] with an incrementing lineNumber (1, 2, 3, ...). If a month spans 3 physical ruled lines (for example, April 2024), emit 3 separate objects:',
+    '   - Line A: period="Apr", particulars="4/10 CTO 4HRS (PM)", isNonDeductible=true (leave numeric cells blank)',
+    '   - Line B: period="", particulars="4/18 CTO 8HRS", isNonDeductible=true (leave numeric cells blank)',
+    '   - Line C: period="", particulars="LC/PO 0-0-15", vlEarned="1.25", vlDeduction="0.031", vlBalanceText="8.450", slEarned="1.25", slBalanceText="25.00"',
+    '   FORBIDDEN: NEVER merge them into period="Apr 4/10 4/18", NEVER combine two durations or two deductions in one cell (like "0.031 0.040" or "8.450 9.660"), and NEVER move Line C\'s SL (1.25 / 25.00) onto a separate orphan blank row.',
+    '2. RESPECT VERTICAL COLUMN LINES: Put ONLY ink strictly LEFT of the first printed vertical line in period (e.g. "Apr", "Sept.", "06/30", or "" when blank). Put ALL text strictly RIGHT of that vertical line inside particulars—including dates written at the start of PARTICULARS (like "4/10"), D-H-M durations ("0-0-15"), and tardiness counts written near the right edge of PARTICULARS ("1x", "4x", "15x"). Never put tardiness counts in vlRemarks and never copy VL/SL numeric deductions into particulars.',
+    '3. TRACE TILTED HORIZONTAL RULED LINES ACROSS ALL 12 COLUMNS: Phone photos are often tilted 1–5 degrees. Follow the actual printed black horizontal ruled line (diagonally if tilted) from PERIOD through PARTICULARS, VL (EARNED, W/Pay, BALANCE, W/O Pay, REMARKS), and SL (EARNED, W/Pay, BALANCE, W/O Pay, REMARKS). Do not shift the right half up or down by one row. Keep deductions like "1", "2", "(1)" on the exact line of their leave entry (never on an orphan blank-left line), keep mid-month leave SL blank unless inked on that exact line, and keep monthly LC rows paired with their 1.25 VL/SL credits and balances on the same line.',
+    '4. FRONT vs CONTINUATION, SUBTOTALS & YEAR MARKERS: Front pages have "NATIONAL FOOD AUTHORITY EMPLOYEE\'S LEAVE CARD" and Name/Position header; continuation or cropped pages set isContinuationPage=true and leave header strings "". Emit BAL. BROUGHT FORWARD as rowType="brought_forward" (and set carriedForwardVl/carriedForwardSl numerically; "- 0 -" -> 0; null if absent). Emit totals/subtotals (including faint pencil) as "subtotal", standalone remarks as "note", and a lone 4-digit year heading with all other 11 columns blank as "year_marker" (carrying that year down to subsequent rows).',
+    '5. VERBATIM DIGITS & BLANK CELLS: Copy exact digits, decimals, and parentheses as inked (e.g. "(1)", "0.031", ".01", "8.450", "18.79", "30", "- 0 -"). NEVER recalculate or change a clerk\'s written balance, and NEVER invent or carry down a balance into a blank mid-month cell. Omit or return "" for every blank or cropped-off column (never write "0" for blank).',
+    '6. COMMON NFA / CSC ABBREVIATIONS: Read handwriting accurately using real NFA terms: "LC" (Leave Credit), "Tardi" (Tardiness), "PO" (Pass Out / Official Pass, often with 0-0-MM), "CTO" (Compensatory Time-Off — note the final O, NOT "CTD"), "WL" (Wellness Leave — distinct from "VL", often written with "(1)" in VL W/Pay and "WL #1" in remarks), "SPCL"/"SPL" (Special Privilege Leave), "FLVL"/"FL/VL" (Forced Leave), "Leave Monetization".',
+    '7. COMPLETENESS & NEEDS REVIEW: Continue all the way to the very last inked line on the page (often 20–40 rows). Set needsReview=true ONLY when handwriting is genuinely smudged, crossed out, or illegible—not for blank PERIOD cells, subtotals, or arithmetic differences.',
   ].join('\n');
 }
+
+export function buildLeaveCardRepairPrompt(
+  context: LeaveCardScanPromptContext,
+  initialPage: Pick<ScannedLeaveCardPageResult, 'rows'>,
+  report: ScannedLeaveCardQualityReport,
+): string {
+  const listedIssues = report.issues
+    .slice(0, 12)
+    .map((issue) => `- ${issue.message}`)
+    .join('\n');
+
+  const hasTiltShift = report.issues.some(
+    (issue) =>
+      issue.code === 'orphan_vl_row' ||
+      issue.code === 'earned_on_midmonth_leave' ||
+      issue.code === 'lc_missing_credits',
+  );
+
+  const lines = [
+    buildLeaveCardScanPrompt(context),
+    '',
+    'IMPORTANT — ALIGNMENT & ROW-SPLIT RE-CHECK:',
+    'A first-pass draft of this same photo had likely structural defects (merged physical lines, orphan VL/SL rows, or a 1-row vertical shift caused by photo tilt):',
+    listedIssues || '- Possible row alignment defect.',
+    '',
+    'Re-read the photo freshly from top to bottom and verify every digit directly against the image:',
+    '- Always emit BAL. BROUGHT FORWARD as lineNumber=1 with rowType="brought_forward" whenever printed at the top of the table, then continue sequentially (2, 3, 4, ...).',
+    '- If the card is tilted 1–5 degrees, DO NOT read straight across at the same pixel height: count physical printed rows from the top header down the LEFT side (PERIOD + PARTICULARS), down the MIDDLE (VL), and down the RIGHT (SL), and pair row #k with row #k (including any lone year-marker row in your count).',
+    '- Every month-end LC / LC/Tardi row keeps its own 1.25 VL & SL credits (and keep tardiness counts AFTER the label, e.g. "LC/Tardi 4x", not "4x LC/Tardi"); every standalone mid-month FLVL/SPCL/WL/Leave Monetization row keeps its deduction ("1", "2", "3", "10", "(1)") with BLANK VL EARNED and BLANK SL.',
+    '- Split any merged physical lines into separate row objects and move any orphan SL or VL numbers back onto their true horizontal ruled line.',
+  ];
+
+  // For merged-row / orphan-SL drafts (without tilt-shift), include the compact draft so the
+  // model sees exactly which cells were merged. Omit it on tilt-shift pages so the model does
+  // not anchor to shifted 1.25 placements.
+  if (!hasTiltShift) {
+    const draftRows = initialPage.rows
+      .slice(0, 60)
+      .map((row, idx) => {
+        const vl = `${row.vlEarnedText || ''}/${row.vlDeductionText || ''}/${row.vlBalanceText || ''}`;
+        const sl = `${row.slEarnedText || ''}/${row.slDeductionText || ''}/${row.slBalanceText || ''}`;
+        const extra = row.vlRemarks ? ` vlR="${row.vlRemarks}"` : '';
+        return `${idx + 1}. [${row.rowKind}] y="${row.year}" p="${row.period}" part="${row.particulars}" VL(${vl}) SL(${sl})${extra}`;
+      })
+      .join('\n');
+    lines.push('', 'First-pass draft (for spotting merged lines only):', draftRows);
+  }
+
+  return lines.join('\n');
+}
+

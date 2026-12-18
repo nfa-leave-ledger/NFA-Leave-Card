@@ -3,12 +3,12 @@ import type { ScannedLeaveCardPageResult } from './leaveCardScanner';
 import type { VideoCropRect } from './cameraCrop';
 
 const MAX_SCAN_DIMENSION_PX = 1600;
-const MAX_FULL_CARD_DIMENSION_PX = 2200;
+const MAX_FULL_CARD_DIMENSION_PX = 2600;
 const MAX_RAW_UPLOAD_BYTES = 25 * 1024 * 1024;
 const TARGET_MAX_DATA_URL_CHARS = 1_450_000;
-const TARGET_MAX_FULL_CARD_DATA_URL_CHARS = 3_200_000;
+const TARGET_MAX_FULL_CARD_DATA_URL_CHARS = 4_200_000;
 const SCAN_REQUEST_TIMEOUT_MS = 72_000;
-const FULL_CARD_SCAN_TIMEOUT_MS = 145_000;
+const FULL_CARD_SCAN_TIMEOUT_MS = 165_000;
 
 const COMPRESSION_STEPS: readonly (readonly [number, number])[] = [
   [1600, 0.86],
@@ -19,6 +19,7 @@ const COMPRESSION_STEPS: readonly (readonly [number, number])[] = [
 ];
 
 const FULL_CARD_COMPRESSION_STEPS: readonly (readonly [number, number])[] = [
+  [2600, 0.92],
   [2200, 0.9],
   [1920, 0.86],
   [1650, 0.8],
@@ -213,7 +214,7 @@ export async function prepareCredentialScanImage(file: Blob): Promise<PreparedSc
 export async function prepareLeaveCardScanImage(file: Blob): Promise<PreparedScanImage> {
   return prepareImageWithPreset(file, {
     maxDim: MAX_FULL_CARD_DIMENSION_PX,
-    maxRawLosslessBytes: 2_200_000,
+    maxRawLosslessBytes: 2_800_000,
     maxChars: TARGET_MAX_FULL_CARD_DATA_URL_CHARS,
     steps: FULL_CARD_COMPRESSION_STEPS,
   });
