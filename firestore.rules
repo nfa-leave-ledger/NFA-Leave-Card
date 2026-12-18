@@ -230,7 +230,7 @@ service cloud.firestore {
         data.employeeEmail == data.employeeEmail.lower() &&
         (data.employeeEmail == '' || (data.employeeEmail.size() >= 3 && data.employeeEmail.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$'))) &&
         (!('employeeUid' in data) || data.employeeUid == '' || isValidId(data.employeeUid)) &&
-        isBoundedString(data.position, 1, 160) &&
+        isBoundedString(data.position, 0, 160) &&
         isBoundedString(data.employmentStatus, 0, 80) &&
         isBoundedString(data.civilStatus, 0, 60) &&
         isBoundedString(data.entranceToDuty, 0, 80) &&
@@ -268,19 +268,43 @@ service cloud.firestore {
           'vlDeduction',
           'slEarned',
           'slDeduction',
+          'rowKind',
+          'vlWopay',
+          'vlRemarks',
+          'slWopay',
+          'slRemarks',
+          'vlEarnedText',
+          'slEarnedText',
+          'vlDeductionText',
+          'slDeductionText',
+          'vlBalanceText',
+          'slBalanceText',
+          'isScannedLiteral',
           'createdByUid',
           'updatedByUid',
           'createdAt',
           'updatedAt'
         ]) &&
         data.employeeId == employeeId &&
-        isBoundedString(data.year, 4, 10) &&
-        isBoundedString(data.period, 1, 30) &&
-        isBoundedString(data.particulars, 0, 200) &&
+        isBoundedString(data.year, 0, 10) &&
+        isBoundedString(data.period, 0, 40) &&
+        isBoundedString(data.particulars, 0, 300) &&
         isNonNegativeNumber(data.vlEarned) &&
         isNonNegativeNumber(data.vlDeduction) &&
         isNonNegativeNumber(data.slEarned) &&
         isNonNegativeNumber(data.slDeduction) &&
+        (!('rowKind' in data) || (data.rowKind is string && data.rowKind in ['entry', 'brought_forward', 'subtotal', 'note'])) &&
+        (!('vlWopay' in data) || isBoundedString(data.vlWopay, 0, 40)) &&
+        (!('vlRemarks' in data) || isBoundedString(data.vlRemarks, 0, 200)) &&
+        (!('slWopay' in data) || isBoundedString(data.slWopay, 0, 40)) &&
+        (!('slRemarks' in data) || isBoundedString(data.slRemarks, 0, 200)) &&
+        (!('vlEarnedText' in data) || isBoundedString(data.vlEarnedText, 0, 30)) &&
+        (!('slEarnedText' in data) || isBoundedString(data.slEarnedText, 0, 30)) &&
+        (!('vlDeductionText' in data) || isBoundedString(data.vlDeductionText, 0, 30)) &&
+        (!('slDeductionText' in data) || isBoundedString(data.slDeductionText, 0, 30)) &&
+        (!('vlBalanceText' in data) || isBoundedString(data.vlBalanceText, 0, 40)) &&
+        (!('slBalanceText' in data) || isBoundedString(data.slBalanceText, 0, 40)) &&
+        (!('isScannedLiteral' in data) || data.isScannedLiteral is bool) &&
         isValidId(data.createdByUid) &&
         data.updatedByUid == request.auth.uid &&
         data.createdAt is timestamp &&
@@ -645,7 +669,7 @@ service cloud.firestore {
         allow list: if isAdmin() || (
           request.query.limit is int &&
           request.query.limit > 0 &&
-          request.query.limit <= 500 &&
+          request.query.limit <= 1500 &&
           exists(/databases/$(database)/documents/employees/$(employeeId))
         );
         allow create: if isAdmin() &&
@@ -675,6 +699,18 @@ service cloud.firestore {
             'vlDeduction',
             'slEarned',
             'slDeduction',
+            'rowKind',
+            'vlWopay',
+            'vlRemarks',
+            'slWopay',
+            'slRemarks',
+            'vlEarnedText',
+            'slEarnedText',
+            'vlDeductionText',
+            'slDeductionText',
+            'vlBalanceText',
+            'slBalanceText',
+            'isScannedLiteral',
             'updatedByUid',
             'updatedAt'
           ]) &&

@@ -498,3 +498,79 @@ test('mapStoredDocsToEmployees sorts employees alphabetically and converts times
   });
 });
 
+test('blank position/year/period stay blank and all 12 literal entry fields round-trip and clamp', () => {
+  const empFields = buildEmployeeUpdateFields('admin-1', {
+    cardNumber: '',
+    name: 'DELA CRUZ, JUAN',
+    employeeEmail: '',
+    position: '   ',
+    employmentStatus: 'Co-Terminus',
+    civilStatus: '',
+    entranceToDuty: '',
+    directorateOffice: '',
+    initialVlBalance: 0,
+    initialSlBalance: 0,
+  });
+  assert.equal(empFields.position, '');
+  assert.equal(empFields.employmentStatus, 'Co-Terminus');
+
+  const createEntry = buildLeaveEntryCreateFields('admin-1', 'emp-1', {
+    year: '',
+    period: '  ',
+    particulars: 'SPCL',
+    vl: { earned: 0, deduction: 0 },
+    sl: { earned: 0, deduction: 0 },
+    rowKind: 'brought_forward',
+    vlWopay: 'W'.repeat(60),
+    vlRemarks: 'R'.repeat(250),
+    slWopay: '0.5',
+    slRemarks: 'Med cert',
+    vlEarnedText: 'E'.repeat(50),
+    slEarnedText: '1.25',
+    vlDeductionText: '(1)',
+    slDeductionText: '0',
+    vlBalanceText: '- 0 -',
+    slBalanceText: 'B'.repeat(60),
+    isScannedLiteral: true,
+  });
+  assert.equal(createEntry.year, '');
+  assert.equal(createEntry.period, '');
+  assert.equal(createEntry.rowKind, 'brought_forward');
+  assert.equal(createEntry.vlWopay?.length, BLUEPRINT_LIMITS.entry.wopayMax);
+  assert.equal(createEntry.vlRemarks?.length, BLUEPRINT_LIMITS.entry.remarksMax);
+  assert.equal(createEntry.vlEarnedText?.length, BLUEPRINT_LIMITS.entry.earnedTextMax);
+  assert.equal(createEntry.slBalanceText?.length, BLUEPRINT_LIMITS.entry.balanceTextMax);
+  assert.equal(createEntry.vlDeductionText, '(1)');
+  assert.equal(createEntry.vlBalanceText, '- 0 -');
+  assert.equal(createEntry.isScannedLiteral, true);
+
+  const mapped = mapStoredDocsToEmployees(
+    [
+      {
+        id: 'emp-1',
+        data: { ...empFields, createdAt: '2026-01-01T00:00:00.000Z' },
+      },
+    ],
+    {
+      'emp-1': [
+        {
+          id: 'entry-scan-abc-0000',
+          data: { ...createEntry, createdAt: '2026-01-01T00:00:00.000Z' },
+        },
+      ],
+    },
+  );
+  const restored = mapped[0].entries[0];
+  assert.equal(mapped[0].position, '');
+  assert.equal(restored.year, '');
+  assert.equal(restored.period, '');
+  assert.equal(restored.rowKind, 'brought_forward');
+  assert.equal(restored.vlDeductionText, '(1)');
+  assert.equal(restored.vlBalanceText, '- 0 -');
+  assert.equal(restored.slWopay, '0.5');
+  assert.equal(restored.slRemarks, 'Med cert');
+  assert.equal(restored.slEarnedText, '1.25');
+  assert.equal(restored.slDeductionText, '0');
+  assert.equal(restored.isScannedLiteral, true);
+});
+

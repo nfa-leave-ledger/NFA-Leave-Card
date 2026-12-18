@@ -3,6 +3,8 @@ export interface LeaveSectionInput {
   deduction: number;
 }
 
+export type LeaveRowKind = 'entry' | 'brought_forward' | 'subtotal' | 'note';
+
 export interface LeaveEntry {
   id: string;
   year: string;
@@ -11,6 +13,18 @@ export interface LeaveEntry {
   vl: LeaveSectionInput;
   sl: LeaveSectionInput;
   createdAt: string;
+  rowKind?: LeaveRowKind;
+  vlWopay?: string;
+  vlRemarks?: string;
+  slWopay?: string;
+  slRemarks?: string;
+  vlEarnedText?: string;
+  slEarnedText?: string;
+  vlDeductionText?: string;
+  slDeductionText?: string;
+  vlBalanceText?: string;
+  slBalanceText?: string;
+  isScannedLiteral?: boolean;
 }
 
 export type EmployeeSectionCode = '' | 'AGS' | 'BSM' | 'FIN' | 'FM' | 'OBM' | 'QA';

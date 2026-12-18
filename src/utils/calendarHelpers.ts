@@ -127,6 +127,7 @@ export function mapEmployeeLeavesToCalendar(
   for (const emp of employees) {
     const section = resolveEmployeeSection(emp);
     for (const entry of emp.entries) {
+      if (entry.rowKind && entry.rowKind !== 'entry') continue;
       const dateKeys = parseLeavePeriodToDateKeys(entry.year, entry.period);
       if (dateKeys.length === 0) continue;
 

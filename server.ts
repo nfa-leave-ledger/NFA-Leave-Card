@@ -45,7 +45,7 @@ const GOOGLE_SECURETOKEN_CERTS_URL =
 const SCAN_RATE_WINDOW_MS = 5 * 60 * 1000;
 const SCAN_RATE_MAX_REQUESTS = 20;
 const FULL_CARD_RATE_WINDOW_MS = 10 * 60 * 1000;
-const FULL_CARD_RATE_MAX_REQUESTS = 30;
+const FULL_CARD_RATE_MAX_REQUESTS = 80;
 const SCAN_RATE_MAX_TRACKED_IPS = 5_000;
 const ADMIN_CACHE_TTL_MS = 60 * 1000;
 const ADMIN_CACHE_MAX_ENTRIES = 500;
@@ -883,7 +883,7 @@ async function generateLeaveCardScan(
 function parseOptionalBalanceInput(raw: unknown): number | null {
   if (raw === null || raw === undefined || raw === '') return null;
   const num = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw) : Number.NaN;
-  if (!Number.isFinite(num) || num < 0 || num > MAX_SCAN_NUMERIC_VALUE) return null;
+  if (!Number.isFinite(num) || num < -MAX_SCAN_NUMERIC_VALUE || num > MAX_SCAN_NUMERIC_VALUE) return null;
   return Math.round(num * 1000) / 1000;
 }
 

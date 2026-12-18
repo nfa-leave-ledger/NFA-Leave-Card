@@ -1,5 +1,5 @@
 import type { ComputedLeaveRow, Employee } from '../types/leave';
-import { formatLeaveBalance, formatLeaveDelta } from '../utils/leaveCalculator';
+import { formatLeaveBalance, getLeaveRowDisplayValues } from '../utils/leaveCalculator';
 import type { PrintFontSize } from '../utils/printOptions';
 import { NfaLogo } from './NfaLogo';
 
@@ -30,7 +30,7 @@ export function OfficialLeaveCardSheet({
   landscape = false,
   scale = 100,
 }: OfficialLeaveCardSheetProps) {
-  const openingYear = rows[0]?.year || '';
+  const openingYear = rows.find((r) => r.year)?.year || '';
   let lastYear: string | null = openingYear || null;
 
   const renderedRows: Array<
@@ -278,38 +278,57 @@ export function OfficialLeaveCardSheet({
                   <td className="border border-slate-700 px-1 py-0.5" />
                   <td className="border border-slate-700 px-1 py-0.5" />
                 </tr>
-              ) : (
-                <tr key={item.key} className={rowHeightClass}>
-                  <td className="border border-slate-700 px-1 py-0.5 text-center font-mono tabular-nums whitespace-nowrap">
-                    {item.row.period}
-                  </td>
-                  <td className="border border-slate-700 px-1.5 py-0.5 text-left truncate">
-                    {item.row.particulars}
-                  </td>
-                  <td className="border border-slate-700 px-1 py-0.5 text-center font-mono tabular-nums">
-                    {formatLeaveDelta(item.row.vl.earned)}
-                  </td>
-                  <td className="border border-slate-700 px-1 py-0.5 text-center font-mono tabular-nums">
-                    {formatLeaveDelta(item.row.vl.deduction)}
-                  </td>
-                  <td className="border border-slate-700 px-1 py-0.5 text-center font-mono font-bold tabular-nums">
-                    {formatLeaveBalance(item.row.vlBalance)}
-                  </td>
-                  <td className="border border-slate-700 px-1 py-0.5" />
-                  <td className="border border-slate-700 px-1 py-0.5" />
-                  <td className="border border-slate-700 px-1 py-0.5 text-center font-mono tabular-nums">
-                    {formatLeaveDelta(item.row.sl.earned)}
-                  </td>
-                  <td className="border border-slate-700 px-1 py-0.5 text-center font-mono tabular-nums">
-                    {formatLeaveDelta(item.row.sl.deduction)}
-                  </td>
-                  <td className="border border-slate-700 px-1 py-0.5 text-center font-mono font-bold tabular-nums">
-                    {formatLeaveBalance(item.row.slBalance)}
-                  </td>
-                  <td className="border border-slate-700 px-1 py-0.5" />
-                  <td className="border border-slate-700 px-1 py-0.5" />
-                </tr>
-              ),
+              ) : (() => {
+                const display = getLeaveRowDisplayValues(item.row);
+                const kindClass =
+                  item.row.rowKind === 'brought_forward'
+                    ? 'bg-slate-100/70 font-semibold'
+                    : item.row.rowKind === 'subtotal'
+                      ? 'bg-slate-50 font-semibold italic'
+                      : item.row.rowKind === 'note'
+                        ? 'italic text-slate-700'
+                        : '';
+                return (
+                  <tr key={item.key} className={`${rowHeightClass} ${kindClass}`}>
+                    <td className="border border-slate-700 px-1 py-0.5 text-center font-mono tabular-nums whitespace-nowrap truncate">
+                      {item.row.period}
+                    </td>
+                    <td className="border border-slate-700 px-1.5 py-0.5 text-left truncate">
+                      {item.row.particulars}
+                    </td>
+                    <td className="border border-slate-700 px-1 py-0.5 text-center font-mono tabular-nums truncate">
+                      {display.vlEarned}
+                    </td>
+                    <td className="border border-slate-700 px-1 py-0.5 text-center font-mono tabular-nums truncate">
+                      {display.vlDeduction}
+                    </td>
+                    <td className="border border-slate-700 px-1 py-0.5 text-center font-mono font-bold tabular-nums truncate">
+                      {display.vlBalance}
+                    </td>
+                    <td className="border border-slate-700 px-1 py-0.5 text-center font-mono tabular-nums truncate">
+                      {display.vlWopay}
+                    </td>
+                    <td className="border border-slate-700 px-1 py-0.5 text-left truncate">
+                      {display.vlRemarks}
+                    </td>
+                    <td className="border border-slate-700 px-1 py-0.5 text-center font-mono tabular-nums truncate">
+                      {display.slEarned}
+                    </td>
+                    <td className="border border-slate-700 px-1 py-0.5 text-center font-mono tabular-nums truncate">
+                      {display.slDeduction}
+                    </td>
+                    <td className="border border-slate-700 px-1 py-0.5 text-center font-mono font-bold tabular-nums truncate">
+                      {display.slBalance}
+                    </td>
+                    <td className="border border-slate-700 px-1 py-0.5 text-center font-mono tabular-nums truncate">
+                      {display.slWopay}
+                    </td>
+                    <td className="border border-slate-700 px-1 py-0.5 text-left truncate">
+                      {display.slRemarks}
+                    </td>
+                  </tr>
+                );
+              })(),
             )}
 
             {Array.from({ length: blankRowCount }).map((_, idx) => (

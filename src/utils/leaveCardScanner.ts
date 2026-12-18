@@ -1,7 +1,7 @@
-import type { EmployeeSectionCode } from '../types/leave';
+import type { EmployeeSectionCode, LeaveRowKind } from '../types/leave';
 
 export const MAX_SCANNED_ROWS_PER_PAGE = 120;
-export const MAX_SCANNED_PAGES = 20;
+export const MAX_SCANNED_PAGES = 40;
 export const MAX_SCAN_NUMERIC_VALUE = 100_000;
 export const BALANCE_MATCH_TOLERANCE = 0.001;
 export const SCAN_BATCH_ID_PREFIX = 'entry-scan-';
@@ -26,6 +26,7 @@ export interface ScannedLeaveCardHeader {
 export interface ScannedLeaveCardRow {
   id: string;
   pageNumber: number;
+  rowKind: LeaveRowKind;
   year: string;
   period: string;
   particulars: string;
@@ -33,6 +34,16 @@ export interface ScannedLeaveCardRow {
   vlDeduction: number;
   slEarned: number;
   slDeduction: number;
+  vlEarnedText: string;
+  vlDeductionText: string;
+  vlBalanceText: string;
+  vlWopay: string;
+  vlRemarks: string;
+  slEarnedText: string;
+  slDeductionText: string;
+  slBalanceText: string;
+  slWopay: string;
+  slRemarks: string;
   printedVlBalance: number | null;
   printedSlBalance: number | null;
   isNonDeductible: boolean;
@@ -150,7 +161,8 @@ function cleanText(value: unknown, maxLength: number): string {
 }
 
 function normalizeEmploymentStatusLocal(value: unknown): string {
-  const text = cleanText(value, 60).toLowerCase();
+  const cleaned = cleanText(value, 80);
+  const text = cleaned.toLowerCase();
   if (!text) return '';
   if (text.includes('perm') || text.includes('regular') || text.includes('plantilla')) {
     return 'Permanent';
@@ -160,17 +172,18 @@ function normalizeEmploymentStatusLocal(value: unknown): string {
   if (text.includes('job order') || text === 'jo' || text.includes('contract')) {
     return 'Job Order';
   }
-  return '';
+  return cleaned;
 }
 
 function normalizeCivilStatusLocal(value: unknown): string {
-  const text = cleanText(value, 40).toLowerCase();
+  const cleaned = cleanText(value, 60);
+  const text = cleaned.toLowerCase();
   if (!text) return '';
   if (text.includes('single') || text === 's') return 'Single';
   if (text.includes('marr') || text === 'm') return 'Married';
   if (text.includes('widow') || text === 'w') return 'Widowed';
   if (text.includes('separat')) return 'Separated';
-  return '';
+  return cleaned;
 }
 
 function normalizeSectionLocal(value: unknown): EmployeeSectionCode {
@@ -243,6 +256,57 @@ export function parseHandwrittenLeaveNumber(raw: unknown): number | null {
   return clampLeaveNumber(parsed);
 }
 
+export function parseSignedHandwrittenBalance(raw: unknown): number | null {
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return null;
+    const clamped = Math.max(-MAX_SCAN_NUMERIC_VALUE, Math.min(MAX_SCAN_NUMERIC_VALUE, roundLeaveLocal(raw)));
+    return Object.is(clamped, -0) ? 0 : clamped;
+  }
+  if (typeof raw !== 'string') return null;
+
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (lower === 'null' || lower === 'n/a' || lower === 'na' || lower === 'none') {
+    return null;
+  }
+  if (/^[-–—\s]*0+(?:\.0+)?[-–—\s]*$/.test(trimmed) || /^[-–—]+$/.test(trimmed) || lower === 'nil') {
+    return 0;
+  }
+
+  let negative = false;
+  let candidate = trimmed;
+  const parenMatch = candidate.match(/^\(\s*([^()]+?)\s*\)$/);
+  if (parenMatch) {
+    negative = true;
+    candidate = parenMatch[1];
+  }
+  candidate = candidate.replace(/,/g, '').replace(/\s+/g, '');
+  if (!/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(candidate)) {
+    return null;
+  }
+  const parsed = Number(candidate);
+  if (!Number.isFinite(parsed)) return null;
+  const signed = negative ? -Math.abs(parsed) : parsed;
+  const clamped = Math.max(-MAX_SCAN_NUMERIC_VALUE, Math.min(MAX_SCAN_NUMERIC_VALUE, roundLeaveLocal(signed)));
+  return Object.is(clamped, -0) ? 0 : clamped;
+}
+
+function cleanNumericCellText(raw: unknown, maxLength: number, zeroMeansBlank: boolean): string {
+  if (raw === null || raw === undefined) return '';
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return '';
+    if (zeroMeansBlank && raw === 0) return '';
+    return Number(roundLeaveLocal(raw).toFixed(3)).toString().slice(0, maxLength);
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.replace(/\s+/g, ' ').trim();
+    if (!trimmed) return '';
+    return trimmed.slice(0, maxLength);
+  }
+  return '';
+}
+
 export function isNonDeductibleLeaveParticulars(particulars: string): boolean {
   if (!particulars.trim()) return false;
   return NON_DEDUCTIBLE_PATTERN.test(particulars);
@@ -259,23 +323,6 @@ export function extractValidYear(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   const match = /\b((?:19|20)\d{2})\b/.exec(raw.trim());
   return match ? match[1] : '';
-}
-
-function appendReferenceCount(particulars: string, count: number): string {
-  if (count <= 0) return particulars;
-  const formatted = Number(count.toFixed(3)).toString();
-  if (new RegExp(`\\(${formatted.replace('.', '\\.')}\\)`).test(particulars)) {
-    return particulars;
-  }
-  const combined = particulars ? `${particulars} (${formatted})` : `SPCL (${formatted})`;
-  return combined.slice(0, 200);
-}
-
-function appendNote(existing: string, addition: string): string {
-  if (!addition) return existing;
-  if (!existing) return addition;
-  if (existing.toLowerCase().includes(addition.toLowerCase())) return existing;
-  return `${existing} · ${addition}`.slice(0, 200);
 }
 
 export function createEmptyScannedHeader(): ScannedLeaveCardHeader {
@@ -315,10 +362,10 @@ export function normalizeScannedLeaveCardPage(
   const entranceToDuty = cleanText(rawHeader.entranceToDuty, 80);
   const directorateOffice = cleanText(rawHeader.directorateOffice, 120).toUpperCase();
 
-  let carriedForwardVl = parseHandwrittenLeaveNumber(
+  let carriedForwardVl = parseSignedHandwrittenBalance(
     raw.carriedForwardVl ?? rawHeader.initialVlBalance,
   );
-  let carriedForwardSl = parseHandwrittenLeaveNumber(
+  let carriedForwardSl = parseSignedHandwrittenBalance(
     raw.carriedForwardSl ?? rawHeader.initialSlBalance,
   );
 
@@ -345,14 +392,58 @@ export function normalizeScannedLeaveCardPage(
     const record = item as Record<string, unknown>;
 
     const rowType = cleanText(record.rowType, 30).toLowerCase();
-    const rawPeriod = cleanText(record.period, 30);
-    const rawParticulars = cleanText(record.particulars, 200);
+    if (rowType === 'blank') continue;
+
+    const rawPeriod = cleanText(record.period, 40);
+    const rawParticulars = cleanText(record.particulars, 300);
     const explicitYear = extractValidYear(record.year);
+    const rawYearText = cleanText(record.year, 10);
     const periodAsYear = PURE_YEAR_PATTERN.test(rawPeriod) ? rawPeriod : '';
+
+    const vlEarnedText = cleanNumericCellText(record.vlEarned, 30, true);
+    const vlDeductionText = cleanNumericCellText(record.vlDeduction, 30, true);
+    const vlBalanceRaw = record.vlBalanceText !== undefined ? record.vlBalanceText : record.printedVlBalance;
+    const vlBalanceText = cleanNumericCellText(vlBalanceRaw, 40, false);
+    const vlWopay = cleanText(record.vlWopay, 40);
+    const vlRemarks = cleanText(record.vlRemarks, 200);
+
+    const slEarnedText = cleanNumericCellText(record.slEarned, 30, true);
+    const slDeductionText = cleanNumericCellText(record.slDeduction, 30, true);
+    const slBalanceRaw = record.slBalanceText !== undefined ? record.slBalanceText : record.printedSlBalance;
+    const slBalanceText = cleanNumericCellText(slBalanceRaw, 40, false);
+    const slWopay = cleanText(record.slWopay, 40);
+    const slRemarks = cleanText(record.slRemarks, 200);
+
+    const parsedVlEarned = parseHandwrittenLeaveNumber(record.vlEarned);
+    const parsedVlDed = parseHandwrittenLeaveNumber(record.vlDeduction);
+    const parsedSlEarned = parseHandwrittenLeaveNumber(record.slEarned);
+    const parsedSlDed = parseHandwrittenLeaveNumber(record.slDeduction);
+    const printedVlBalance = parseSignedHandwrittenBalance(vlBalanceRaw);
+    const printedSlBalance = parseSignedHandwrittenBalance(slBalanceRaw);
+
+    const hasOtherColumnContent =
+      rawParticulars !== '' ||
+      vlEarnedText !== '' ||
+      vlDeductionText !== '' ||
+      vlBalanceText !== '' ||
+      vlWopay !== '' ||
+      vlRemarks !== '' ||
+      slEarnedText !== '' ||
+      slDeductionText !== '' ||
+      slBalanceText !== '' ||
+      slWopay !== '' ||
+      slRemarks !== '' ||
+      (parsedVlEarned ?? 0) > 0 ||
+      (parsedVlDed ?? 0) > 0 ||
+      (parsedSlEarned ?? 0) > 0 ||
+      (parsedSlDed ?? 0) > 0 ||
+      printedVlBalance !== null ||
+      printedSlBalance !== null;
+
     const isExplicitYearMarker =
       record.isYearMarker === true || rowType === 'year_marker' || rowType === 'year';
 
-    if (isExplicitYearMarker || (periodAsYear && !rawParticulars)) {
+    if ((isExplicitYearMarker || periodAsYear !== '') && !hasOtherColumnContent) {
       const markerYear = explicitYear || periodAsYear;
       if (markerYear) activeYear = markerYear;
       continue;
@@ -363,19 +454,11 @@ export function normalizeScannedLeaveCardPage(
     } else if (periodAsYear) {
       activeYear = periodAsYear;
     } else {
-      // Check if period ends with a 4-digit year like "06/30/2014"
       const periodEmbeddedYear = extractValidYear(rawPeriod);
       if (periodEmbeddedYear) {
         activeYear = periodEmbeddedYear;
       }
     }
-
-    const parsedVlEarned = parseHandwrittenLeaveNumber(record.vlEarned);
-    const parsedVlDed = parseHandwrittenLeaveNumber(record.vlDeduction);
-    const parsedSlEarned = parseHandwrittenLeaveNumber(record.slEarned);
-    const parsedSlDed = parseHandwrittenLeaveNumber(record.slDeduction);
-    const printedVlBalance = parseHandwrittenLeaveNumber(record.printedVlBalance);
-    const printedSlBalance = parseHandwrittenLeaveNumber(record.printedSlBalance);
 
     const isBroughtForward =
       record.isCarriedForward === true ||
@@ -383,87 +466,66 @@ export function normalizeScannedLeaveCardPage(
       rowType === 'balance_brought_forward' ||
       isBalanceBroughtForwardRow(rawPeriod, rawParticulars);
 
+    let rowKind: LeaveRowKind = 'entry';
     if (isBroughtForward) {
-      const bfVl = printedVlBalance ?? parsedVlEarned;
-      const bfSl = printedSlBalance ?? parsedSlEarned;
+      rowKind = 'brought_forward';
+      const bfVl = printedVlBalance ?? parseSignedHandwrittenBalance(record.vlEarned);
+      const bfSl = printedSlBalance ?? parseSignedHandwrittenBalance(record.slEarned);
       if (bfVl !== null) carriedForwardVl = bfVl;
       if (bfSl !== null) carriedForwardSl = bfSl;
+    } else if (rowType === 'subtotal' || rowType === 'total') {
+      rowKind = 'subtotal';
+    } else if (rowType === 'note') {
+      rowKind = 'note';
+    }
+
+    if (rawPeriod === '' && !hasOtherColumnContent) {
       continue;
     }
 
-    if (rowType === 'total' || rowType === 'subtotal' || rowType === 'blank' || rowType === 'note') {
-      continue;
-    }
+    const period = rawPeriod.slice(0, 40);
+    const particulars =
+      rowKind === 'brought_forward' && !rawParticulars
+        ? 'BAL. BROUGHT FORWARD:'
+        : rawParticulars.slice(0, 300);
 
-    // Skip completely empty rows
-    const hasAnyValue =
-      rawPeriod !== '' ||
-      rawParticulars !== '' ||
-      (parsedVlEarned ?? 0) > 0 ||
-      (parsedVlDed ?? 0) > 0 ||
-      (parsedSlEarned ?? 0) > 0 ||
-      (parsedSlDed ?? 0) > 0 ||
-      printedVlBalance !== null ||
-      printedSlBalance !== null;
-    if (!hasAnyValue) continue;
+    const isNonDeductible =
+      rowKind === 'entry' &&
+      (record.isNonDeductible === true || isNonDeductibleLeaveParticulars(particulars));
 
-    // Strip redundant trailing "/YYYY" from period if it matches activeYear (keeps card formatting concise)
-    let period = rawPeriod;
-    if (activeYear && new RegExp(`[/-]${activeYear}$`).test(period)) {
-      period = period.replace(new RegExp(`[/-]${activeYear}$`), '').trim();
-    }
-    period = period.slice(0, 30);
-
-    let particulars = rawParticulars;
-    let vlDeduction = parsedVlDed ?? 0;
-    let slDeduction = parsedSlDed ?? 0;
-    const vlEarned = parsedVlEarned ?? 0;
-    const slEarned = parsedSlEarned ?? 0;
-    let needsReview = record.needsReview === true;
-    let note = cleanText(record.note, 180);
-
-    const vlDedParenthesized = isParenthesizedValue(record.vlDeduction);
-    const slDedParenthesized = isParenthesizedValue(record.slDeduction);
-    const particularsNonDeductible = isNonDeductibleLeaveParticulars(particulars);
-    const isNonDeductible = record.isNonDeductible === true || particularsNonDeductible;
-
-    if (isNonDeductible) {
-      if (vlDeduction > 0) {
-        particulars = appendReferenceCount(particulars, vlDeduction);
-        vlDeduction = 0;
-      }
-      if (slDeduction > 0) {
-        particulars = appendReferenceCount(particulars, slDeduction);
-        slDeduction = 0;
-      }
-      if (!note) {
-        note = 'Non-deductible leave (excluded from VL/SL balance)';
-      }
-      // Standard SPCL/SPL rows aren't errors unless Gemini flagged unclear digits
-    } else if (vlDedParenthesized || slDedParenthesized) {
-      needsReview = true;
-      note = appendNote(note, 'Check parenthesized/circled figure on card');
-    }
-
-    if (!period) {
-      needsReview = true;
-      note = appendNote(note, 'Missing period date');
-    }
+    const vlEarned = rowKind === 'entry' ? (parsedVlEarned ?? 0) : 0;
+    const slEarned = rowKind === 'entry' ? (parsedSlEarned ?? 0) : 0;
+    const vlDeduction = rowKind === 'entry' && !isNonDeductible ? (parsedVlDed ?? 0) : 0;
+    const slDeduction = rowKind === 'entry' && !isNonDeductible ? (parsedSlDed ?? 0) : 0;
+    const needsReview = record.needsReview === true;
+    const note = cleanText(record.note, 180);
+    const resolvedYear = activeYear || rawYearText;
 
     normalizedRows.push({
       id: `scan-p${pageNumber}-r${normalizedRows.length + 1}`,
       pageNumber,
-      year: activeYear,
+      rowKind,
+      year: resolvedYear,
       period,
       particulars,
       vlEarned,
       vlDeduction,
       slEarned,
       slDeduction,
+      vlEarnedText,
+      vlDeductionText,
+      vlBalanceText,
+      vlWopay,
+      vlRemarks,
+      slEarnedText,
+      slDeductionText,
+      slBalanceText,
+      slWopay,
+      slRemarks,
       printedVlBalance,
       printedSlBalance,
       isNonDeductible,
-      isCarriedForward: false,
+      isCarriedForward: rowKind === 'brought_forward',
       needsReview,
       note,
       included: true,
@@ -471,6 +533,14 @@ export function normalizeScannedLeaveCardPage(
   }
 
   const hasBroughtForward = carriedForwardVl !== null || carriedForwardSl !== null;
+  const safeInitialVl =
+    !isContinuationPage && carriedForwardVl !== null && carriedForwardVl >= 0
+      ? carriedForwardVl
+      : null;
+  const safeInitialSl =
+    !isContinuationPage && carriedForwardSl !== null && carriedForwardSl >= 0
+      ? carriedForwardSl
+      : null;
   const header: ScannedLeaveCardHeader = {
     name,
     cardNumber,
@@ -480,8 +550,8 @@ export function normalizeScannedLeaveCardPage(
     entranceToDuty,
     directorateOffice,
     section,
-    initialVlBalance: !isContinuationPage ? carriedForwardVl : null,
-    initialSlBalance: !isContinuationPage ? carriedForwardSl : null,
+    initialVlBalance: safeInitialVl,
+    initialSlBalance: safeInitialSl,
     hasHeader: hasHeaderFields,
     hasBroughtForward,
   };
@@ -504,9 +574,10 @@ export function normalizeScannedLeaveCardPage(
 
 function formatDiffNumber(value: number): string {
   const rounded = roundLeaveLocal(value);
-  const scaled = Math.abs(rounded * 100);
+  const safe = Object.is(rounded, -0) ? 0 : rounded;
+  const scaled = Math.abs(safe * 100);
   const hasThousandths = Math.abs(scaled - Math.round(scaled)) > 0.0001;
-  return rounded.toFixed(hasThousandths ? 3 : 2);
+  return safe.toFixed(hasThousandths ? 3 : 2);
 }
 
 export function mergeScannedLeaveCardPages(
@@ -546,19 +617,27 @@ export function mergeScannedLeaveCardPages(
     }
   }
 
-  // If page 1 itself was a continuation page with a brought-forward balance, keep it available as default opening
+  // If page 1 itself was a continuation page with a non-negative brought-forward balance, keep it available as default opening
   if (sorted.length > 0) {
-    if (mergedHeader.initialVlBalance === null && sorted[0].carriedForwardVl !== null) {
+    if (
+      mergedHeader.initialVlBalance === null &&
+      sorted[0].carriedForwardVl !== null &&
+      sorted[0].carriedForwardVl >= 0
+    ) {
       mergedHeader.initialVlBalance = sorted[0].carriedForwardVl;
       mergedHeader.hasBroughtForward = true;
     }
-    if (mergedHeader.initialSlBalance === null && sorted[0].carriedForwardSl !== null) {
+    if (
+      mergedHeader.initialSlBalance === null &&
+      sorted[0].carriedForwardSl !== null &&
+      sorted[0].carriedForwardSl >= 0
+    ) {
       mergedHeader.initialSlBalance = sorted[0].carriedForwardSl;
       mergedHeader.hasBroughtForward = true;
     }
   }
 
-  let runningYear = extractValidYear(fallbackYear) || String(new Date().getFullYear());
+  let runningYear = extractValidYear(fallbackYear);
   let runningVl = roundLeaveLocal(openingOverride?.vl ?? mergedHeader.initialVlBalance ?? 0);
   let runningSl = roundLeaveLocal(openingOverride?.sl ?? mergedHeader.initialSlBalance ?? 0);
 
@@ -568,36 +647,27 @@ export function mergeScannedLeaveCardPages(
   for (let pIdx = 0; pIdx < sorted.length; pIdx += 1) {
     const page = sorted[pIdx];
 
-    if (pIdx > 0) {
-      if (page.carriedForwardVl !== null) {
-        const diffVl = roundLeaveLocal(runningVl - page.carriedForwardVl);
-        if (Math.abs(diffVl) > BALANCE_MATCH_TOLERANCE) {
-          warnings.push(
-            `Page ${page.pageNumber} brought-forward VL (${formatDiffNumber(page.carriedForwardVl)}) differs from page ${sorted[pIdx - 1].pageNumber}'s ending VL (${formatDiffNumber(runningVl)}).`,
-          );
-        }
-      }
-      if (page.carriedForwardSl !== null) {
-        const diffSl = roundLeaveLocal(runningSl - page.carriedForwardSl);
-        if (Math.abs(diffSl) > BALANCE_MATCH_TOLERANCE) {
-          warnings.push(
-            `Page ${page.pageNumber} brought-forward SL (${formatDiffNumber(page.carriedForwardSl)}) differs from page ${sorted[pIdx - 1].pageNumber}'s ending SL (${formatDiffNumber(runningSl)}).`,
-          );
-        }
-      }
-    }
-
     for (const row of page.rows) {
-      const rowYear = extractValidYear(row.year) || runningYear;
-      runningYear = rowYear;
+      const validRowYear = extractValidYear(row.year);
+      if (validRowYear) {
+        runningYear = validRowYear;
+      }
+      const rowYear = row.year.trim() ? row.year.trim().slice(0, 10) : runningYear;
       const cloned: ScannedLeaveCardRow = {
         ...row,
         id: `scan-p${page.pageNumber}-r${mergedRows.length + 1}`,
         year: rowYear,
       };
       if (cloned.included) {
-        runningVl = roundLeaveLocal(runningVl + cloned.vlEarned - cloned.vlDeduction);
-        runningSl = roundLeaveLocal(runningSl + cloned.slEarned - cloned.slDeduction);
+        if (cloned.rowKind === 'brought_forward') {
+          if (cloned.printedVlBalance !== null) runningVl = roundLeaveLocal(cloned.printedVlBalance);
+          if (cloned.printedSlBalance !== null) runningSl = roundLeaveLocal(cloned.printedSlBalance);
+        } else if (cloned.rowKind !== 'subtotal' && cloned.rowKind !== 'note') {
+          runningVl = roundLeaveLocal(runningVl + cloned.vlEarned - cloned.vlDeduction);
+          runningSl = roundLeaveLocal(runningSl + cloned.slEarned - cloned.slDeduction);
+          if (cloned.printedVlBalance !== null) runningVl = roundLeaveLocal(cloned.printedVlBalance);
+          if (cloned.printedSlBalance !== null) runningSl = roundLeaveLocal(cloned.printedSlBalance);
+        }
       }
       mergedRows.push(cloned);
     }
@@ -629,18 +699,12 @@ export function reconcileScannedLeaveRows(
   let runningVl = roundLeaveLocal(openingVl);
   let runningSl = roundLeaveLocal(openingSl);
 
-  // Anchor to the last printed balance seen on the paper card so we can isolate the exact row
-  // where a transcription mismatch began rather than flagging every subsequent row as a new error.
-  let anchorVl = roundLeaveLocal(openingVl);
-  let anchorSl = roundLeaveLocal(openingSl);
-
   let includedCount = 0;
   let excludedCount = 0;
   let mismatchCount = 0;
   let rootMismatchCount = 0;
   let reviewCount = 0;
   let infoCount = 0;
-  let attentionCount = 0;
 
   const reconciled: ReconciledScannedRow[] = rows.map((row) => {
     if (!row.included) {
@@ -665,55 +729,44 @@ export function reconcileScannedLeaveRows(
     const slEarned = roundLeaveLocal(row.slEarned);
     const slDeduction = roundLeaveLocal(row.slDeduction);
 
-    runningVl = roundLeaveLocal(runningVl + vlEarned - vlDeduction);
-    runningSl = roundLeaveLocal(runningSl + slEarned - slDeduction);
-    anchorVl = roundLeaveLocal(anchorVl + vlEarned - vlDeduction);
-    anchorSl = roundLeaveLocal(anchorSl + slEarned - slDeduction);
+    let vlDiff: number | null = null;
+    let slDiff: number | null = null;
+    let hasVlMismatch = false;
+    let hasSlMismatch = false;
 
-    const vlDiff =
-      row.printedVlBalance !== null ? roundLeaveLocal(runningVl - row.printedVlBalance) : null;
-    const slDiff =
-      row.printedSlBalance !== null ? roundLeaveLocal(runningSl - row.printedSlBalance) : null;
-
-    const hasVlMismatch = vlDiff !== null && Math.abs(vlDiff) > BALANCE_MATCH_TOLERANCE;
-    const hasSlMismatch = slDiff !== null && Math.abs(slDiff) > BALANCE_MATCH_TOLERANCE;
-
-    const stepVlDiff =
-      row.printedVlBalance !== null ? roundLeaveLocal(anchorVl - row.printedVlBalance) : null;
-    const stepSlDiff =
-      row.printedSlBalance !== null ? roundLeaveLocal(anchorSl - row.printedSlBalance) : null;
-
-    const isStepVlMismatch = stepVlDiff !== null && Math.abs(stepVlDiff) > BALANCE_MATCH_TOLERANCE;
-    const isStepSlMismatch = stepSlDiff !== null && Math.abs(stepSlDiff) > BALANCE_MATCH_TOLERANCE;
-
-    if (row.printedVlBalance !== null) {
-      anchorVl = roundLeaveLocal(row.printedVlBalance);
+    if (row.rowKind === 'brought_forward') {
+      if (row.printedVlBalance !== null) runningVl = roundLeaveLocal(row.printedVlBalance);
+      if (row.printedSlBalance !== null) runningSl = roundLeaveLocal(row.printedSlBalance);
+      infoCount += 1;
+    } else if (row.rowKind === 'subtotal' || row.rowKind === 'note') {
+      infoCount += 1;
+    } else {
+      const expectedVl = roundLeaveLocal(runningVl + vlEarned - vlDeduction);
+      const expectedSl = roundLeaveLocal(runningSl + slEarned - slDeduction);
+      vlDiff =
+        row.printedVlBalance !== null ? roundLeaveLocal(expectedVl - row.printedVlBalance) : null;
+      slDiff =
+        row.printedSlBalance !== null ? roundLeaveLocal(expectedSl - row.printedSlBalance) : null;
+      hasVlMismatch = vlDiff !== null && Math.abs(vlDiff) > BALANCE_MATCH_TOLERANCE;
+      hasSlMismatch = slDiff !== null && Math.abs(slDiff) > BALANCE_MATCH_TOLERANCE;
+      if (hasVlMismatch || hasSlMismatch) {
+        mismatchCount += 1;
+        rootMismatchCount += 1;
+      }
+      runningVl =
+        row.printedVlBalance !== null ? roundLeaveLocal(row.printedVlBalance) : expectedVl;
+      runningSl =
+        row.printedSlBalance !== null ? roundLeaveLocal(row.printedSlBalance) : expectedSl;
+      if (row.isNonDeductible) infoCount += 1;
     }
-    if (row.printedSlBalance !== null) {
-      anchorSl = roundLeaveLocal(row.printedSlBalance);
-    }
 
-    const anyMismatch = hasVlMismatch || hasSlMismatch;
-    const anyStepMismatch = isStepVlMismatch || isStepSlMismatch;
-
-    if (anyMismatch) mismatchCount += 1;
-    if (anyStepMismatch) rootMismatchCount += 1;
     if (row.needsReview) reviewCount += 1;
-    if (row.isNonDeductible) infoCount += 1;
 
     let rowStatus: ReconciledRowStatus = 'ok';
-    if (anyStepMismatch) {
-      rowStatus = 'mismatch';
-    } else if (row.needsReview) {
+    if (row.needsReview) {
       rowStatus = 'review';
-    } else if (anyMismatch) {
-      rowStatus = 'cascade';
-    } else if (row.isNonDeductible) {
+    } else if (row.rowKind !== 'entry' || row.isNonDeductible) {
       rowStatus = 'info';
-    }
-
-    if (anyStepMismatch || row.needsReview) {
-      attentionCount += 1;
     }
 
     return {
@@ -728,8 +781,8 @@ export function reconcileScannedLeaveRows(
       slDiff,
       hasVlMismatch,
       hasSlMismatch,
-      isStepVlMismatch,
-      isStepSlMismatch,
+      isStepVlMismatch: hasVlMismatch,
+      isStepSlMismatch: hasSlMismatch,
       rowStatus,
     };
   });
@@ -744,7 +797,7 @@ export function reconcileScannedLeaveRows(
     rootMismatchCount,
     reviewCount,
     infoCount,
-    attentionCount: attentionCount === 0 && mismatchCount > 0 ? mismatchCount : attentionCount,
+    attentionCount: reviewCount,
   };
 }
 
@@ -907,20 +960,6 @@ export function validateLeaveCardImport(params: {
     errors.push('Include at least one ledger row before saving.');
   }
 
-  for (const row of includedRows) {
-    const year = row.year.trim();
-    const period = row.period.trim();
-    if (year.length < 4 || year.length > 10 || period.length < 1 || period.length > 30) {
-      invalidRowIds.push(row.id);
-    }
-  }
-
-  if (invalidRowIds.length > 0) {
-    errors.push(
-      `${invalidRowIds.length} included ${invalidRowIds.length === 1 ? 'row is' : 'rows are'} missing a valid 4-digit year or period date.`,
-    );
-  }
-
   return {
     valid: errors.length === 0,
     errors,
@@ -930,7 +969,7 @@ export function validateLeaveCardImport(params: {
 }
 
 export const LEAVE_CARD_SCAN_SYSTEM_INSTRUCTION =
-  'You are an expert transcription assistant for handwritten and printed National Food Authority (NFA) Employee\'s Leave Cards (Philippines). Transcribe the employee header (if present) and every handwritten ledger row accurately in top-to-bottom order without inventing missing digits. Return JSON matching the requested schema only.';
+  'You are a verbatim transcription assistant for handwritten and printed National Food Authority (NFA) Employee\'s Leave Cards (Philippines). COPY EVERYTHING written on the physical card in exact top-to-bottom order across all 12 table columns—including BAL. BROUGHT FORWARD rows, subtotals/totals, pencil notes, W/O Pay, REMARKS, and continuation lines with blank dates. Never drop rows, never rewrite or "correct" a clerk\'s written numbers, and never invent values for blank cells (return "" for every blank cell). Return JSON matching the requested schema only.';
 
 export const LEAVE_CARD_SCAN_SCHEMA = {
   type: 'object',
@@ -1003,83 +1042,105 @@ export const LEAVE_CARD_SCAN_SCHEMA = {
     rows: {
       type: 'array',
       description:
-        'Every handwritten ledger transaction row in exact top-to-bottom order. Exclude the BAL. BROUGHT FORWARD row, standalone year-marker lines, and faint pencil subtotal rows.',
+        'EVERY filled row in exact top-to-bottom order across all 12 columns—including BAL. BROUGHT FORWARD rows, regular entries, subtotal/total lines, pencil/remark notes, and continuation lines with blank PERIOD. Only emit standalone year headings as year_marker when the other 11 columns are blank.',
       items: {
         type: 'object',
         properties: {
           rowType: {
             type: 'string',
-            enum: ['entry', 'year_marker', 'brought_forward'],
-            description: 'Usually "entry". Use "year_marker" only if emitting a standalone year heading line.',
+            enum: ['entry', 'brought_forward', 'subtotal', 'note', 'year_marker'],
+            description:
+              '"brought_forward" for BAL. BROUGHT FORWARD, "subtotal" for column totals/subtotals, "note" for standalone remark/note lines, "year_marker" for a lone year heading with no other columns filled, otherwise "entry".',
           },
           year: {
             type: 'string',
             description:
-              '4-digit active year (e.g. "2014", "2016") carried down from the latest year heading line or prior page context.',
+              '4-digit active year (e.g. "2014", "2016") carried down from the latest year heading or prior page context, or "" if unknown.',
           },
           period: {
             type: 'string',
             description:
-              'PERIOD column text without repeating the year (e.g. "06/30", "11/26-27", "12/9,10,11", "01/1-31", "1/19,25").',
+              'PERIOD column text verbatim (e.g. "06/30", "11/26-27", "12/9,10,11", "01/1-31", "1/19,25"), or "" if blank.',
           },
           particulars: {
             type: 'string',
             description:
-              'PARTICULARS column text including any D-H-M duration and tardiness count written at the right edge of the column (e.g. "LC/Tardi 1x", "LC/Tardi 0-0-362 4x", "FLVL 1-0-0", "SPCL 1-0-0", "Leave Monetization", "FL/VL 1-0-0").',
+              'PARTICULARS column text verbatim, including D-H-M duration and tardiness count (e.g. "LC/Tardi 1x", "LC/Tardi 0-0-362 4x", "FLVL 1-0-0", "SPCL 1-0-0", "Leave Monetization", "BAL. BROUGHT FORWARD:"), or "" if blank.',
           },
           vlEarned: {
-            type: 'number',
-            description: 'VACATION LEAVE -> EARNED column value (commonly 1.25). Use 0 if blank.',
+            type: 'string',
+            description: 'VACATION LEAVE -> EARNED text verbatim (e.g. "1.25"), or "" if blank.',
           },
           vlDeduction: {
             type: 'string',
             description:
-              'VACATION LEAVE -> "Absence Undertime W/Pay" value as written string (e.g. "0.01", "0.75", "2", "10", "(1)"). Normalize leading decimals like ".01" to "0.01". Use "0" or "" if blank.',
+              'VACATION LEAVE -> Absence Undertime W/Pay text verbatim (e.g. "0.01", ".01", "0.75", "2", "10", "(1)"), or "" if blank.',
           },
-          printedVlBalance: {
-            type: ['number', 'null'],
+          vlBalanceText: {
+            type: 'string',
             description:
-              'VACATION LEAVE -> BALANCE column value written on the card. IMPORTANT: Return null (NOT 0) whenever the balance cell is left blank (common on mid-month FLVL/VL/SPCL rows).',
+              'VACATION LEAVE -> BALANCE text verbatim (e.g. "18.79", "5", "- 0 -", "-2.5"). Return "" whenever blank—never write "0" for a blank cell.',
+          },
+          vlWopay: {
+            type: 'string',
+            description: 'VACATION LEAVE -> Absence Undertime W/O Pay text verbatim, or "" if blank.',
+          },
+          vlRemarks: {
+            type: 'string',
+            description: 'VACATION LEAVE -> REMARKS text verbatim (including pencil notes), or "" if blank.',
           },
           slEarned: {
-            type: 'number',
-            description: 'SICK LEAVE -> EARNED column value (commonly 1.25). Use 0 if blank.',
+            type: 'string',
+            description: 'SICK LEAVE -> EARNED text verbatim (e.g. "1.25"), or "" if blank.',
           },
           slDeduction: {
             type: 'string',
             description:
-              'SICK LEAVE -> "Absence Undertime W/Pay" value as written string (e.g. "1", "0.5"). Use "0" or "" if blank.',
+              'SICK LEAVE -> Absence Undertime W/Pay text verbatim (e.g. "1", "0.5", "(1)"), or "" if blank.',
           },
-          printedSlBalance: {
-            type: ['number', 'null'],
+          slBalanceText: {
+            type: 'string',
             description:
-              'SICK LEAVE -> BALANCE column value written on the card. Return null (NOT 0) whenever the balance cell is blank.',
+              'SICK LEAVE -> BALANCE text verbatim (e.g. "30", "17.50", "- 0 -"). Return "" whenever blank—never write "0" for a blank cell.',
+          },
+          slWopay: {
+            type: 'string',
+            description: 'SICK LEAVE -> Absence Undertime W/O Pay text verbatim, or "" if blank.',
+          },
+          slRemarks: {
+            type: 'string',
+            description: 'SICK LEAVE -> REMARKS text verbatim (including pencil notes), or "" if blank.',
           },
           isNonDeductible: {
             type: 'boolean',
             description:
-              'True ONLY for Special Privilege Leave (SPCL / SPL) or other special non-deductible statutory leaves (Solo Parent, Maternity, Paternity, Wellness, Calamity) that are NOT subtracted from VL/SL balance. False for FLVL, FL/VL, VL, SL, Leave Monetization, and LC/Tardi (even if lightly circled in pencil).',
+              'True ONLY for Special Privilege Leave (SPCL / SPL) or other non-deductible statutory leaves (Solo Parent, Maternity, Paternity, Wellness, Calamity). False for FLVL, FL/VL, VL, SL, Leave Monetization, and LC/Tardi.',
           },
           needsReview: {
             type: 'boolean',
             description:
-              'True if handwriting on this row is smudged, crossed out, faint, or you are unsure of a digit.',
+              'True ONLY if handwriting on this row is smudged, crossed out, or genuinely illegible—NOT because a date is blank or math disagrees.',
           },
           note: {
             type: 'string',
-            description: 'Short optional note (e.g. "faint decimal", "crossed-out digit"), or "".',
+            description: 'Short optional note when handwriting is unclear (e.g. "smudged digit"), or "".',
           },
         },
         required: [
+          'rowType',
           'year',
           'period',
           'particulars',
           'vlEarned',
           'vlDeduction',
-          'printedVlBalance',
+          'vlBalanceText',
+          'vlWopay',
+          'vlRemarks',
           'slEarned',
           'slDeduction',
-          'printedSlBalance',
+          'slBalanceText',
+          'slWopay',
+          'slRemarks',
           'isNonDeductible',
           'needsReview',
           'note',
@@ -1111,18 +1172,16 @@ export function buildLeaveCardScanPrompt(context: LeaveCardScanPromptContext): s
   return [
     ...contextLines,
     '',
-    'Carefully inspect the entire table top to bottom and follow these exact NFA Leave Card rules:',
-    '1. FRONT vs CONTINUATION PAGE: Front pages have "NATIONAL FOOD AUTHORITY EMPLOYEE\'S LEAVE CARD" plus Name, Position, Employment Status, Civil Status, Entrance to Duty, Directorate/Office, and a top-right Card No. Back/continuation pages start straight at the table header (set isContinuationPage = true and leave header strings empty).',
-    '2. BAL. BROUGHT FORWARD: Extract its VL and SL balances into carriedForwardVl / carriedForwardSl (treat "- 0 -" as 0). Do NOT emit it as a transaction row.',
-    '3. YEAR HEADINGS: Standalone highlighted/handwritten years (e.g. 2014, 2015, 2016, 2017, 2018) in the PERIOD column set the active "year" for all rows below them until the next year heading. Do NOT emit them as transaction rows.',
-    '4. PARTICULARS: Include the leave label plus any D-H-M duration (e.g. "0-0-362", "1-0-0") and tardiness count ("1x", "4x", "15x") written at the right edge of the PARTICULARS column. Do NOT append the VL deduction number into particulars (write "Leave Monetization", not "Leave Monetization 10"; "FLVL", not "FLVL 2").',
-    '5. DECIMALS & PRECISION: Normalize leading decimals like ".01" -> "0.01", ".75" -> "0.75", ".417" -> "0.417". Preserve up to 3 decimal places when written (e.g. 0.417, 19.097, 0.001).',
-    '6. BLANK BALANCE CELLS: Mid-month leave rows (FLVL, VL, SL, SPCL, Leave Monetization) usually leave the BALANCE column blank. Return null for printedVlBalance / printedSlBalance whenever blank — never substitute 0.',
-    '7. ARITHMETIC SELF-CHECK: Verify each row\'s earned and deduction digits against the running balance column on the card (nextBalance = prevBalance + earned - deduction, accumulating any prior mid-month deductions whose balance cells were blank). For example, if 11.52 -> +1.25 - 0.75 = 12.02, confirm whether a smudged digit is 0.75 rather than 0.25. If the clerk made a genuine rounding/addition slip on paper, still report the literal written printedVlBalance and set needsReview = true.',
-    '8. SPCL / SPL (NON-DEDUCTIBLE): Rows labeled "SPCL" or "SPL" (Special Privilege Leave) often show "(1)" or "1" in VL Absence Undertime W/Pay, yet they are NOT subtracted from the VL balance. Set isNonDeductible = true and vlDeduction = "(1)" (or the written figure). Do NOT mark FLVL, FL/VL, VL, SL, or Leave Monetization as non-deductible — even if "1" has a light pencil circle or checkmark around it.',
-    '9. IGNORE: Faint pencil column totals/subtotals written on year-divider lines or margins, checkmarks, and the empty "Absence Undertime W/O Pay" and "REMARKS" columns (unless a remark contains a relevant note).',
-    '10. PRESERVE EXACT ROW ORDER: Keep rows in exact top-to-bottom order, including multiple rows sharing the same date (e.g. "9/30" Leave Monetization followed by "9/30" LC/Tardi).',
-    '11. STRICT HORIZONTAL ROW ALIGNMENT (SL COLUMN): Mid-month leave rows (FLVL, FL/VL, VL, SPCL, Leave Monetization) are almost always blank in SICK LEAVE (slEarned = 0, slDeduction = "0", printedSlBalance = null) unless a Sick Leave deduction was specifically entered on that exact line. Only month-end credit rows (LC/Tardi) earn SL 1.25. Never pull a later month-end row\'s SL 1.25 up into a blank mid-month row above it.',
-    '12. COMPLETE PAGE TRANSCRIPTION: Do NOT stop after the first few rows or first year. Transcribe EVERY single filled handwritten row from the top of the table all the way down to the very last written line on the page (a full NFA card page often has 25–40 rows across multiple years).',
+    'COPY EVERYTHING on this physical NFA Leave Card verbatim from top to bottom:',
+    '1. FRONT vs CONTINUATION PAGE: Front pages have "NATIONAL FOOD AUTHORITY EMPLOYEE\'S LEAVE CARD" plus Name, Position, Employment Status, Civil Status, Entrance to Duty, Directorate/Office, and top-right Card No. Continuation pages start at the table header (set isContinuationPage = true and leave header strings "").',
+    '2. INCLUDE BAL. BROUGHT FORWARD: Emit the "BAL. BROUGHT FORWARD" row inside rows[] with rowType = "brought_forward", copying its exact printed/handwritten VL and SL balance text into vlBalanceText and slBalanceText (e.g. "- 0 -", "18.79", "30"), plus any text in W/O Pay or REMARKS. Also set carriedForwardVl and carriedForwardSl numerically (treat "- 0 -" as 0; null if blank).',
+    '3. INCLUDE EVERY FILLED LINE (SUBTOTALS, NOTES, BLANK DATES): Include regular entries (rowType = "entry"), column totals/subtotals including faint pencil subtotals (rowType = "subtotal"), standalone remarks/notes (rowType = "note"), and continuation lines whose PERIOD column is blank (period = ""). Only treat a line as a year heading (rowType = "year_marker") when it contains just a 4-digit year (e.g. 2015) and the other 11 columns are blank.',
+    '4. ALL 12 COLUMNS VERBATIM: Copy PERIOD, PARTICULARS, VL (EARNED, W/Pay, BALANCE, W/O Pay, REMARKS), and SL (EARNED, W/Pay, BALANCE, W/O Pay, REMARKS). Return "" (empty string) for every blank cell—NEVER write "0" for a blank cell and never invent "01/01" for a blank PERIOD.',
+    '5. PARTICULARS: Copy the full text written in the PARTICULARS column including D-H-M durations (e.g. "0-0-362", "1-0-0") and tardiness counts ("1x", "4x", "15x"). Do NOT copy the VL W/Pay deduction number into particulars (write "Leave Monetization", not "Leave Monetization 10"; "SPCL 1-0-0", not "SPCL 1-0-0 (1)").',
+    '6. VERBATIM NUMBERS & SPCL: Copy exact digits and parentheses as written (e.g. "(1)", "18.79", "30", "17.50", "- 0 -", ".01" or "0.01", "0.417"). For SPCL / SPL rows with "(1)" in VL W/Pay, keep vlDeduction = "(1)" verbatim and set isNonDeductible = true. Do NOT recalculate or rewrite a written BALANCE even if the clerk\'s arithmetic on paper does not match.',
+    '7. BLANK BALANCE CELLS: Mid-month leave rows (FLVL, VL, SL, SPCL, Leave Monetization) usually leave BALANCE blank. Return "" for vlBalanceText / slBalanceText whenever blank—never substitute "0".',
+    '8. STRICT HORIZONTAL ROW ALIGNMENT: Align VL and SL strictly across the exact same ruled line. Mid-month leave rows are usually blank in SL unless a value was written on that exact line. Never pull a later month-end SL 1.25 up into a blank row above it.',
+    '9. PRESERVE EXACT ORDER & COMPLETENESS: Keep rows in exact top-to-bottom order (including multiple rows with the same date) all the way down to the very last written line on the page (often 25–40 rows).',
+    '10. NEEDS REVIEW: Set needsReview = true ONLY when handwriting is genuinely smudged, crossed out, or illegible—not for blank dates, subtotals, or arithmetic differences.',
   ].join('\n');
 }

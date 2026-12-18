@@ -39,6 +39,7 @@ import {
   buildUserProfileDirectoryFields,
   buildUserProfileUpdateFields,
   emailToAdminDocId,
+  extractEntryLiteralFields,
   isValidEmailAddress,
   mapStoredDocsToAdmins,
   mapStoredDocsToEmployees,
@@ -457,7 +458,7 @@ async function fetchEntriesForEmployees(
     employeeDocs.map(async ({ id }) => {
       const entriesPath = `employees/${id}/entries`;
       try {
-        const entriesQuery = query(collection(db, 'employees', id, 'entries'), limit(500));
+        const entriesQuery = query(collection(db, 'employees', id, 'entries'), limit(1500));
         const entriesSnap = await getDocs(entriesQuery);
         return [
           id,
@@ -1261,7 +1262,7 @@ export async function deleteEmployeeWithEntriesInFirestore(employeeId: string): 
 
   let entriesSnap;
   try {
-    entriesSnap = await getDocs(query(collection(db, 'employees', employeeId, 'entries'), limit(500)));
+    entriesSnap = await getDocs(query(collection(db, 'employees', employeeId, 'entries'), limit(1500)));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, entriesPath);
   }
@@ -1317,6 +1318,7 @@ export async function addEntryInFirestore(
     vl: { earned: payload.vlEarned, deduction: payload.vlDeduction },
     sl: { earned: payload.slEarned, deduction: payload.slDeduction },
     createdAt: new Date().toISOString(),
+    ...extractEntryLiteralFields(payload as unknown as Record<string, unknown>),
   };
 }
 
@@ -1344,6 +1346,7 @@ export async function updateEntryInFirestore(
     particulars: payload.particulars,
     vl: { earned: payload.vlEarned, deduction: payload.vlDeduction },
     sl: { earned: payload.slEarned, deduction: payload.slDeduction },
+    ...extractEntryLiteralFields(payload as unknown as Record<string, unknown>),
   };
 }
 
@@ -1460,7 +1463,7 @@ export async function importScannedLeaveCardInFirestore(
     throw new Error('Include at least one ledger row before saving.');
   }
 
-  const MAX_ENTRIES_PER_CARD = 500;
+  const MAX_ENTRIES_PER_CARD = 1500;
   if (mode === 'create' && entries.length > MAX_ENTRIES_PER_CARD) {
     throw new Error(`A single leave card supports up to ${MAX_ENTRIES_PER_CARD} entries.`);
   }
@@ -1596,7 +1599,7 @@ export async function importScannedLeaveCardInFirestore(
       let existingSnap;
       try {
         existingSnap = await getDocs(
-          query(collection(db, 'employees', targetEmployeeId, 'entries'), limit(500)),
+          query(collection(db, 'employees', targetEmployeeId, 'entries'), limit(1500)),
         );
       } catch (error) {
         handleFirestoreError(error, OperationType.LIST, entriesPath);
@@ -1644,6 +1647,7 @@ export async function importScannedLeaveCardInFirestore(
       vl: { earned: entryPayload.vlEarned, deduction: entryPayload.vlDeduction },
       sl: { earned: entryPayload.slEarned, deduction: entryPayload.slDeduction },
       createdAt: nowIso,
+      ...extractEntryLiteralFields(entryPayload as unknown as Record<string, unknown>),
     });
   }
 

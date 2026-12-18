@@ -24,6 +24,31 @@ export function parseLeaveInput(raw: string | number): number {
   return Number.isFinite(parsed) ? roundLeave(parsed) : 0;
 }
 
+export function parseSignedLeaveBalance(raw: string | undefined): number | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^[-–—]+$/.test(trimmed) || /^[-–—]\s*0(?:\.0+)?\s*[-–—]$/.test(trimmed)) {
+    return 0;
+  }
+  let negative = false;
+  let candidate = trimmed;
+  const parenMatch = candidate.match(/^\(\s*([^()]+?)\s*\)$/);
+  if (parenMatch) {
+    negative = true;
+    candidate = parenMatch[1];
+  }
+  candidate = candidate.replace(/,/g, '').replace(/\s+/g, '');
+  if (!/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(candidate)) {
+    return null;
+  }
+  const parsed = Number(candidate);
+  if (!Number.isFinite(parsed)) return null;
+  const signed = negative ? -Math.abs(parsed) : parsed;
+  const rounded = roundLeave(signed);
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
 export function previewNextBalance(
   previousBalance: number,
   earned: number,
@@ -49,8 +74,22 @@ export function computeLeaveLedger(
     const slEarned = roundLeave(entry.sl.earned);
     const slDeduction = roundLeave(entry.sl.deduction);
 
-    runningVl = previewNextBalance(runningVl, vlEarned, vlDeduction);
-    runningSl = previewNextBalance(runningSl, slEarned, slDeduction);
+    const rowKind = entry.rowKind ?? 'entry';
+    if (rowKind === 'brought_forward') {
+      const parsedVl = parseSignedLeaveBalance(entry.vlBalanceText);
+      const parsedSl = parseSignedLeaveBalance(entry.slBalanceText);
+      if (parsedVl !== null) runningVl = parsedVl;
+      if (parsedSl !== null) runningSl = parsedSl;
+    } else if (rowKind !== 'subtotal' && rowKind !== 'note') {
+      runningVl = previewNextBalance(runningVl, vlEarned, vlDeduction);
+      runningSl = previewNextBalance(runningSl, slEarned, slDeduction);
+      if (entry.isScannedLiteral) {
+        const parsedVl = parseSignedLeaveBalance(entry.vlBalanceText);
+        const parsedSl = parseSignedLeaveBalance(entry.slBalanceText);
+        if (parsedVl !== null) runningVl = parsedVl;
+        if (parsedSl !== null) runningSl = parsedSl;
+      }
+    }
 
     return {
       ...entry,
@@ -77,6 +116,7 @@ export function summarizeLeaveBalances(
   let totalSlDeduction = 0;
 
   for (const row of computed) {
+    if (row.rowKind && row.rowKind !== 'entry') continue;
     totalVlEarned = roundLeave(totalVlEarned + row.vl.earned);
     totalVlDeduction = roundLeave(totalVlDeduction + row.vl.deduction);
     totalSlEarned = roundLeave(totalSlEarned + row.sl.earned);
@@ -106,6 +146,43 @@ export function formatLeaveDelta(value: number): string {
   const rounded = roundLeave(value);
   if (rounded === 0) return '';
   return Number(rounded.toFixed(3)).toString();
+}
+
+export interface LeaveRowDisplayValues {
+  vlEarned: string;
+  vlDeduction: string;
+  vlBalance: string;
+  vlWopay: string;
+  vlRemarks: string;
+  slEarned: string;
+  slDeduction: string;
+  slBalance: string;
+  slWopay: string;
+  slRemarks: string;
+}
+
+export function getLeaveRowDisplayValues(row: ComputedLeaveRow): LeaveRowDisplayValues {
+  const isLiteral = Boolean(row.isScannedLiteral);
+  return {
+    vlEarned: isLiteral
+      ? (row.vlEarnedText ?? formatLeaveDelta(row.vl.earned))
+      : formatLeaveDelta(row.vl.earned),
+    vlDeduction: isLiteral
+      ? (row.vlDeductionText ?? formatLeaveDelta(row.vl.deduction))
+      : formatLeaveDelta(row.vl.deduction),
+    vlBalance: isLiteral ? (row.vlBalanceText ?? '') : formatLeaveBalance(row.vlBalance),
+    vlWopay: row.vlWopay ?? '',
+    vlRemarks: row.vlRemarks ?? '',
+    slEarned: isLiteral
+      ? (row.slEarnedText ?? formatLeaveDelta(row.sl.earned))
+      : formatLeaveDelta(row.sl.earned),
+    slDeduction: isLiteral
+      ? (row.slDeductionText ?? formatLeaveDelta(row.sl.deduction))
+      : formatLeaveDelta(row.sl.deduction),
+    slBalance: isLiteral ? (row.slBalanceText ?? '') : formatLeaveBalance(row.slBalance),
+    slWopay: row.slWopay ?? '',
+    slRemarks: row.slRemarks ?? '',
+  };
 }
 
 export function validateEmployeeForm(input: EmployeeFormInput): Record<string, string> {

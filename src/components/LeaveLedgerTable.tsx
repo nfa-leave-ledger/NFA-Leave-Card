@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import { AlertTriangle, Check, Pencil, Trash2, X } from 'lucide-react';
-import type { ComputedLeaveRow, LeaveEntry } from '../types/leave';
+import type { ComputedLeaveRow, LeaveEntry, LeaveRowKind } from '../types/leave';
 import {
   formatLeaveBalance,
   formatLeaveDelta,
+  getLeaveRowDisplayValues,
   parseLeaveInput,
+  parseSignedLeaveBalance,
   previewNextBalance,
 } from '../utils/leaveCalculator';
 
@@ -23,8 +25,16 @@ interface EditDraft {
   particulars: string;
   vlEarned: string;
   vlDeduction: string;
+  vlBalance: string;
+  vlWopay: string;
+  vlRemarks: string;
   slEarned: string;
   slDeduction: string;
+  slBalance: string;
+  slWopay: string;
+  slRemarks: string;
+  rowKind?: LeaveRowKind;
+  isScannedLiteral?: boolean;
 }
 
 export function LeaveLedgerTable({
@@ -51,15 +61,24 @@ export function LeaveLedgerTable({
   }, [pendingDeleteRow]);
 
   const startEdit = (row: ComputedLeaveRow) => {
+    const display = getLeaveRowDisplayValues(row);
     setEditingId(row.id);
     setDraft({
       year: row.year,
       period: row.period,
       particulars: row.particulars,
-      vlEarned: String(row.vl.earned),
-      vlDeduction: String(row.vl.deduction),
-      slEarned: String(row.sl.earned),
-      slDeduction: String(row.sl.deduction),
+      vlEarned: row.isScannedLiteral ? display.vlEarned : String(row.vl.earned),
+      vlDeduction: row.isScannedLiteral ? display.vlDeduction : String(row.vl.deduction),
+      vlBalance: row.isScannedLiteral ? display.vlBalance : formatLeaveBalance(row.vlBalance),
+      vlWopay: display.vlWopay,
+      vlRemarks: display.vlRemarks,
+      slEarned: row.isScannedLiteral ? display.slEarned : String(row.sl.earned),
+      slDeduction: row.isScannedLiteral ? display.slDeduction : String(row.sl.deduction),
+      slBalance: row.isScannedLiteral ? display.slBalance : formatLeaveBalance(row.slBalance),
+      slWopay: display.slWopay,
+      slRemarks: display.slRemarks,
+      rowKind: row.rowKind,
+      isScannedLiteral: row.isScannedLiteral,
     });
   };
 
@@ -68,23 +87,56 @@ export function LeaveLedgerTable({
     setDraft(null);
   };
 
-  const saveEdit = (id: string) => {
+  const saveEdit = (row: ComputedLeaveRow) => {
     if (!draft) return;
-    if (!draft.period.trim() || !draft.year.trim()) return;
 
-    onUpdateEntry(id, {
-      year: draft.year.trim(),
-      period: draft.period.trim(),
-      particulars: draft.particulars.trim(),
+    const isLiteral = Boolean(draft.isScannedLiteral);
+    const vlEarnedText = draft.vlEarned.trim();
+    const vlDeductionText = draft.vlDeduction.trim();
+    const slEarnedText = draft.slEarned.trim();
+    const slDeductionText = draft.slDeduction.trim();
+    const isVlParen = /^\(\s*\d*(?:\.\d+)?\s*\)$/.test(vlDeductionText);
+    const isSlParen = /^\(\s*\d*(?:\.\d+)?\s*\)$/.test(slDeductionText);
+    const isNonEntryKind = Boolean(draft.rowKind && draft.rowKind !== 'entry');
+
+    const payload: Omit<LeaveEntry, 'id' | 'createdAt'> = {
+      year: draft.year.trim().slice(0, 10),
+      period: draft.period.trim().slice(0, 40),
+      particulars: draft.particulars.trim().slice(0, 300),
       vl: {
-        earned: Math.max(0, parseLeaveInput(draft.vlEarned)),
-        deduction: Math.max(0, parseLeaveInput(draft.vlDeduction)),
+        earned: isNonEntryKind ? 0 : Math.max(0, parseLeaveInput(vlEarnedText)),
+        deduction: isNonEntryKind || isVlParen ? 0 : Math.max(0, parseLeaveInput(vlDeductionText)),
       },
       sl: {
-        earned: Math.max(0, parseLeaveInput(draft.slEarned)),
-        deduction: Math.max(0, parseLeaveInput(draft.slDeduction)),
+        earned: isNonEntryKind ? 0 : Math.max(0, parseLeaveInput(slEarnedText)),
+        deduction: isNonEntryKind || isSlParen ? 0 : Math.max(0, parseLeaveInput(slDeductionText)),
       },
-    });
+    };
+
+    const vlWopay = draft.vlWopay.trim().slice(0, 40);
+    const vlRemarks = draft.vlRemarks.trim().slice(0, 200);
+    const slWopay = draft.slWopay.trim().slice(0, 40);
+    const slRemarks = draft.slRemarks.trim().slice(0, 200);
+
+    if (vlWopay || row.vlWopay !== undefined) payload.vlWopay = vlWopay;
+    if (vlRemarks || row.vlRemarks !== undefined) payload.vlRemarks = vlRemarks;
+    if (slWopay || row.slWopay !== undefined) payload.slWopay = slWopay;
+    if (slRemarks || row.slRemarks !== undefined) payload.slRemarks = slRemarks;
+
+    if (isLiteral) {
+      payload.isScannedLiteral = true;
+      if (draft.rowKind) payload.rowKind = draft.rowKind;
+      payload.vlEarnedText = vlEarnedText.slice(0, 30);
+      payload.vlDeductionText = vlDeductionText.slice(0, 30);
+      payload.vlBalanceText = draft.vlBalance.trim().slice(0, 40);
+      payload.slEarnedText = slEarnedText.slice(0, 30);
+      payload.slDeductionText = slDeductionText.slice(0, 30);
+      payload.slBalanceText = draft.slBalance.trim().slice(0, 40);
+    } else if (draft.rowKind) {
+      payload.rowKind = draft.rowKind;
+    }
+
+    onUpdateEntry(row.id, payload);
     setEditingId(null);
     setDraft(null);
   };
@@ -158,15 +210,13 @@ export function LeaveLedgerTable({
               </th>
               <th
                 scope="col"
-                className="px-2 py-2 text-center font-medium text-slate-400 border-r border-slate-200 leading-tight w-24"
-                title="Left blank for the meantime"
+                className="px-2 py-2 text-center font-semibold text-slate-700 border-r border-slate-200 leading-tight w-24"
               >
                 Absence Undertime W/O Pay
               </th>
               <th
                 scope="col"
-                className="px-2 py-2 text-center font-medium text-slate-400 border-r border-slate-300 w-20"
-                title="Left blank for the meantime"
+                className="px-2 py-2 text-center font-semibold text-slate-700 border-r border-slate-300 w-24"
               >
                 REMARKS
               </th>
@@ -187,15 +237,13 @@ export function LeaveLedgerTable({
               </th>
               <th
                 scope="col"
-                className="px-2 py-2 text-center font-medium text-slate-400 border-r border-slate-200 leading-tight w-24"
-                title="Left blank for the meantime"
+                className="px-2 py-2 text-center font-semibold text-slate-700 border-r border-slate-200 leading-tight w-24"
               >
                 Absence Undertime W/O Pay
               </th>
               <th
                 scope="col"
-                className="px-2 py-2 text-center font-medium text-slate-400 border-r border-slate-300 w-20"
-                title="Left blank for the meantime"
+                className="px-2 py-2 text-center font-semibold text-slate-700 border-r border-slate-300 w-24"
               >
                 REMARKS
               </th>
@@ -206,7 +254,7 @@ export function LeaveLedgerTable({
             {/* Balance Brought Forward Row */}
             <tr className="bg-slate-50/70 font-medium text-slate-700">
               <td className="px-3 py-2 font-mono tabular-nums border-r border-slate-200 text-slate-500">
-                {rows[0]?.year || '—'}
+                {rows.find((r) => r.year)?.year || '—'}
               </td>
               <td className="px-3 py-2 font-semibold tracking-wide border-r border-slate-300">
                 BAL. BROUGHT FORWARD:
@@ -245,8 +293,10 @@ export function LeaveLedgerTable({
               </tr>
             ) : (
               rows.map((row) => {
-                const showYearBanner = row.year !== lastRenderedYear;
-                lastRenderedYear = row.year;
+                const showYearBanner = Boolean(row.year) && row.year !== lastRenderedYear;
+                if (row.year) {
+                  lastRenderedYear = row.year;
+                }
                 const isEditing = !readOnly && editingId === row.id && draft !== null;
 
                 const editVlPreview = isEditing
@@ -277,7 +327,7 @@ export function LeaveLedgerTable({
                     editSlPreview={editSlPreview}
                     onDraftChange={setDraft}
                     onStartEdit={() => startEdit(row)}
-                    onSaveEdit={() => saveEdit(row.id)}
+                    onSaveEdit={() => saveEdit(row)}
                     onCancelEdit={cancelEdit}
                     onDelete={() => setPendingDeleteRow(row)}
                   />
@@ -321,12 +371,20 @@ export function LeaveLedgerTable({
             <div className="px-6 py-4 space-y-3 text-sm">
               <div className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-1">
                 <p className="font-medium text-slate-900">
-                  <span className="font-mono tabular-nums">{pendingDeleteRow.year}</span>
-                  <span aria-hidden="true"> · </span>
-                  <span className="font-mono tabular-nums">{pendingDeleteRow.period}</span>
+                  {pendingDeleteRow.year && (
+                    <span className="font-mono tabular-nums">{pendingDeleteRow.year}</span>
+                  )}
+                  {pendingDeleteRow.year && pendingDeleteRow.period && (
+                    <span aria-hidden="true"> · </span>
+                  )}
+                  {pendingDeleteRow.period && (
+                    <span className="font-mono tabular-nums">{pendingDeleteRow.period}</span>
+                  )}
                   {pendingDeleteRow.particulars && (
                     <>
-                      <span aria-hidden="true"> — </span>
+                      {(pendingDeleteRow.year || pendingDeleteRow.period) && (
+                        <span aria-hidden="true"> — </span>
+                      )}
                       <span>{pendingDeleteRow.particulars}</span>
                     </>
                   )}
@@ -400,6 +458,21 @@ function FragmentRow({
   onCancelEdit,
   onDelete,
 }: FragmentRowProps) {
+  const display = getLeaveRowDisplayValues(row);
+  const isLiteral = Boolean(row.isScannedLiteral);
+  const parsedVlDisplay = isLiteral ? parseSignedLeaveBalance(display.vlBalance) : editVlPreview;
+  const parsedSlDisplay = isLiteral ? parseSignedLeaveBalance(display.slBalance) : editSlPreview;
+
+  const rowToneClass = isEditing
+    ? 'bg-amber-50/50'
+    : row.rowKind === 'brought_forward'
+      ? 'bg-slate-100/80 font-semibold'
+      : row.rowKind === 'subtotal'
+        ? 'bg-slate-50 font-semibold border-t border-slate-300'
+        : row.rowKind === 'note'
+          ? 'bg-amber-50/30 italic text-slate-600'
+          : 'hover:bg-slate-50/90';
+
   return (
     <>
       {showYearBanner && (
@@ -416,9 +489,8 @@ function FragmentRow({
 
       <tr
         data-testid={`ledger-row-${row.id}`}
-        className={`transition-colors ${
-          isEditing ? 'bg-amber-50/50' : 'hover:bg-slate-50/90'
-        }`}
+        data-row-kind={row.rowKind ?? 'entry'}
+        className={`transition-colors ${rowToneClass}`}
       >
         {/* PERIOD */}
         <td className="px-3 py-2 font-mono tabular-nums text-slate-800 border-r border-slate-200 whitespace-nowrap">
@@ -428,7 +500,7 @@ function FragmentRow({
               aria-label="Edit period"
               value={draft.period}
               onChange={(e) => onDraftChange({ ...draft, period: e.target.value })}
-              className="w-16 px-1.5 py-1 text-xs font-mono border border-slate-300 rounded bg-white"
+              className="w-20 px-1.5 py-1 text-xs font-mono border border-slate-300 rounded bg-white"
             />
           ) : (
             row.period
@@ -446,121 +518,197 @@ function FragmentRow({
               className="w-full min-w-[110px] px-1.5 py-1 text-xs border border-slate-300 rounded bg-white"
             />
           ) : (
-            row.particulars || <span className="text-slate-300">—</span>
+            row.particulars || (!isLiteral ? <span className="text-slate-300">—</span> : '')
           )}
         </td>
 
         {/* VACATION LEAVE: EARNED */}
-        <td className="px-2.5 py-2 text-right font-mono tabular-nums text-slate-800 border-r border-slate-200">
+        <td className="px-2.5 py-2 text-right font-mono tabular-nums text-slate-800 border-r border-slate-200 whitespace-nowrap">
           {isEditing && draft ? (
             <input
-              type="number"
-              step="0.001"
-              min="0"
+              type={draft.isScannedLiteral ? 'text' : 'number'}
+              step={draft.isScannedLiteral ? undefined : '0.001'}
+              min={draft.isScannedLiteral ? undefined : '0'}
               aria-label="Edit Vacation Leave Earned"
               value={draft.vlEarned}
               onChange={(e) => onDraftChange({ ...draft, vlEarned: e.target.value })}
               className="w-16 px-1.5 py-1 text-xs text-right font-mono border border-slate-300 rounded bg-white"
             />
           ) : (
-            formatLeaveDelta(row.vl.earned)
+            display.vlEarned
           )}
         </td>
 
         {/* VACATION LEAVE: ABSENCE UNDERTIME W/PAY */}
-        <td className="px-2 py-2 text-right font-mono tabular-nums text-red-700 border-r border-slate-200">
+        <td
+          className={`px-2 py-2 text-right font-mono tabular-nums border-r border-slate-200 whitespace-nowrap ${
+            row.vl.deduction > 0 ? 'text-red-700' : 'text-slate-700'
+          }`}
+        >
           {isEditing && draft ? (
             <input
-              type="number"
-              step="0.001"
-              min="0"
+              type={draft.isScannedLiteral ? 'text' : 'number'}
+              step={draft.isScannedLiteral ? undefined : '0.001'}
+              min={draft.isScannedLiteral ? undefined : '0'}
               aria-label="Edit Vacation Leave Deduction"
               value={draft.vlDeduction}
               onChange={(e) => onDraftChange({ ...draft, vlDeduction: e.target.value })}
               className="w-16 px-1.5 py-1 text-xs text-right font-mono border border-slate-300 rounded bg-white"
             />
           ) : (
-            formatLeaveDelta(row.vl.deduction)
+            display.vlDeduction
           )}
         </td>
 
         {/* VACATION LEAVE: BALANCE */}
         <td
           data-testid="row-vl-balance"
-          className={`px-2.5 py-2 text-right font-mono font-semibold tabular-nums border-r border-slate-200 ${
-            editVlPreview < 0 ? 'text-red-600' : 'text-[#1E3A5F]'
+          className={`px-2.5 py-2 text-right font-mono font-semibold tabular-nums border-r border-slate-200 whitespace-nowrap ${
+            parsedVlDisplay !== null && parsedVlDisplay < 0 ? 'text-red-600' : 'text-[#1E3A5F]'
           }`}
         >
-          {formatLeaveBalance(editVlPreview)}
+          {isEditing && draft && draft.isScannedLiteral ? (
+            <input
+              type="text"
+              aria-label="Edit Vacation Leave Balance"
+              value={draft.vlBalance}
+              onChange={(e) => onDraftChange({ ...draft, vlBalance: e.target.value })}
+              className="w-20 px-1.5 py-1 text-xs text-right font-mono border border-slate-300 rounded bg-white"
+            />
+          ) : (
+            display.vlBalance
+          )}
         </td>
 
-        {/* VACATION LEAVE: W/O PAY (BLANK FOR NOW) */}
+        {/* VACATION LEAVE: W/O PAY */}
         <td
-          data-testid="row-vl-wopay-blank"
-          className="px-2 py-2 border-r border-slate-200 bg-slate-50/40"
-        />
-
-        {/* VACATION LEAVE: REMARKS (BLANK FOR NOW) */}
-        <td
-          data-testid="row-vl-remarks-blank"
-          className="px-2 py-2 border-r border-slate-300 bg-slate-50/40"
-        />
-
-        {/* SICK LEAVE: EARNED */}
-        <td className="px-2.5 py-2 text-right font-mono tabular-nums text-slate-800 border-r border-slate-200">
+          data-testid="row-vl-wopay"
+          className="px-2 py-2 text-center font-mono tabular-nums text-slate-700 border-r border-slate-200"
+        >
           {isEditing && draft ? (
             <input
-              type="number"
-              step="0.001"
-              min="0"
+              type="text"
+              aria-label="Edit Vacation Leave W/O Pay"
+              value={draft.vlWopay}
+              onChange={(e) => onDraftChange({ ...draft, vlWopay: e.target.value })}
+              className="w-16 px-1.5 py-1 text-xs font-mono border border-slate-300 rounded bg-white"
+            />
+          ) : (
+            display.vlWopay
+          )}
+        </td>
+
+        {/* VACATION LEAVE: REMARKS */}
+        <td
+          data-testid="row-vl-remarks"
+          className="px-2 py-2 text-left text-slate-700 border-r border-slate-300"
+        >
+          {isEditing && draft ? (
+            <input
+              type="text"
+              aria-label="Edit Vacation Leave Remarks"
+              value={draft.vlRemarks}
+              onChange={(e) => onDraftChange({ ...draft, vlRemarks: e.target.value })}
+              className="w-full min-w-[80px] px-1.5 py-1 text-xs border border-slate-300 rounded bg-white"
+            />
+          ) : (
+            display.vlRemarks
+          )}
+        </td>
+
+        {/* SICK LEAVE: EARNED */}
+        <td className="px-2.5 py-2 text-right font-mono tabular-nums text-slate-800 border-r border-slate-200 whitespace-nowrap">
+          {isEditing && draft ? (
+            <input
+              type={draft.isScannedLiteral ? 'text' : 'number'}
+              step={draft.isScannedLiteral ? undefined : '0.001'}
+              min={draft.isScannedLiteral ? undefined : '0'}
               aria-label="Edit Sick Leave Earned"
               value={draft.slEarned}
               onChange={(e) => onDraftChange({ ...draft, slEarned: e.target.value })}
               className="w-16 px-1.5 py-1 text-xs text-right font-mono border border-slate-300 rounded bg-white"
             />
           ) : (
-            formatLeaveDelta(row.sl.earned)
+            display.slEarned
           )}
         </td>
 
         {/* SICK LEAVE: ABSENCE UNDERTIME W/PAY */}
-        <td className="px-2 py-2 text-right font-mono tabular-nums text-red-700 border-r border-slate-200">
+        <td
+          className={`px-2 py-2 text-right font-mono tabular-nums border-r border-slate-200 whitespace-nowrap ${
+            row.sl.deduction > 0 ? 'text-red-700' : 'text-slate-700'
+          }`}
+        >
           {isEditing && draft ? (
             <input
-              type="number"
-              step="0.001"
-              min="0"
+              type={draft.isScannedLiteral ? 'text' : 'number'}
+              step={draft.isScannedLiteral ? undefined : '0.001'}
+              min={draft.isScannedLiteral ? undefined : '0'}
               aria-label="Edit Sick Leave Deduction"
               value={draft.slDeduction}
               onChange={(e) => onDraftChange({ ...draft, slDeduction: e.target.value })}
               className="w-16 px-1.5 py-1 text-xs text-right font-mono border border-slate-300 rounded bg-white"
             />
           ) : (
-            formatLeaveDelta(row.sl.deduction)
+            display.slDeduction
           )}
         </td>
 
         {/* SICK LEAVE: BALANCE */}
         <td
           data-testid="row-sl-balance"
-          className={`px-2.5 py-2 text-right font-mono font-semibold tabular-nums border-r border-slate-200 ${
-            editSlPreview < 0 ? 'text-red-600' : 'text-emerald-800'
+          className={`px-2.5 py-2 text-right font-mono font-semibold tabular-nums border-r border-slate-200 whitespace-nowrap ${
+            parsedSlDisplay !== null && parsedSlDisplay < 0 ? 'text-red-600' : 'text-emerald-800'
           }`}
         >
-          {formatLeaveBalance(editSlPreview)}
+          {isEditing && draft && draft.isScannedLiteral ? (
+            <input
+              type="text"
+              aria-label="Edit Sick Leave Balance"
+              value={draft.slBalance}
+              onChange={(e) => onDraftChange({ ...draft, slBalance: e.target.value })}
+              className="w-20 px-1.5 py-1 text-xs text-right font-mono border border-slate-300 rounded bg-white"
+            />
+          ) : (
+            display.slBalance
+          )}
         </td>
 
-        {/* SICK LEAVE: W/O PAY (BLANK FOR NOW) */}
+        {/* SICK LEAVE: W/O PAY */}
         <td
-          data-testid="row-sl-wopay-blank"
-          className="px-2 py-2 border-r border-slate-200 bg-slate-50/40"
-        />
+          data-testid="row-sl-wopay"
+          className="px-2 py-2 text-center font-mono tabular-nums text-slate-700 border-r border-slate-200"
+        >
+          {isEditing && draft ? (
+            <input
+              type="text"
+              aria-label="Edit Sick Leave W/O Pay"
+              value={draft.slWopay}
+              onChange={(e) => onDraftChange({ ...draft, slWopay: e.target.value })}
+              className="w-16 px-1.5 py-1 text-xs font-mono border border-slate-300 rounded bg-white"
+            />
+          ) : (
+            display.slWopay
+          )}
+        </td>
 
-        {/* SICK LEAVE: REMARKS (BLANK FOR NOW) */}
+        {/* SICK LEAVE: REMARKS */}
         <td
-          data-testid="row-sl-remarks-blank"
-          className="px-2 py-2 border-r border-slate-300 bg-slate-50/40"
-        />
+          data-testid="row-sl-remarks"
+          className="px-2 py-2 text-left text-slate-700 border-r border-slate-300"
+        >
+          {isEditing && draft ? (
+            <input
+              type="text"
+              aria-label="Edit Sick Leave Remarks"
+              value={draft.slRemarks}
+              onChange={(e) => onDraftChange({ ...draft, slRemarks: e.target.value })}
+              className="w-full min-w-[80px] px-1.5 py-1 text-xs border border-slate-300 rounded bg-white"
+            />
+          ) : (
+            display.slRemarks
+          )}
+        </td>
 
         {/* ACTIONS */}
         {!readOnly && (

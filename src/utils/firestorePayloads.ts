@@ -3,6 +3,7 @@ import type {
   Employee,
   EmployeeSectionCode,
   LeaveEntry,
+  LeaveRowKind,
   UserAccessRole,
   UserProfile,
 } from '../types/leave';
@@ -45,12 +46,40 @@ export const BLUEPRINT_LIMITS = {
     directorateOfficeMax: 120,
   },
   entry: {
-    yearMin: 4,
+    yearMin: 0,
     yearMax: 10,
-    periodMax: 30,
-    particularsMax: 200,
+    periodMin: 0,
+    periodMax: 40,
+    particularsMax: 300,
+    wopayMax: 40,
+    remarksMax: 200,
+    balanceTextMax: 40,
+    earnedTextMax: 30,
+    deductionTextMax: 30,
   },
 } as const;
+
+export const VALID_LEAVE_ROW_KINDS: ReadonlySet<LeaveRowKind> = new Set([
+  'entry',
+  'brought_forward',
+  'subtotal',
+  'note',
+]);
+
+export interface EntryLiteralFields {
+  rowKind?: LeaveRowKind;
+  vlWopay?: string;
+  vlRemarks?: string;
+  slWopay?: string;
+  slRemarks?: string;
+  vlEarnedText?: string;
+  slEarnedText?: string;
+  vlDeductionText?: string;
+  slDeductionText?: string;
+  vlBalanceText?: string;
+  slBalanceText?: string;
+  isScannedLiteral?: boolean;
+}
 
 export interface EmployeeInputPayload {
   cardNumber: string;
@@ -66,7 +95,7 @@ export interface EmployeeInputPayload {
   initialSlBalance: number;
 }
 
-export interface EntryInputPayload {
+export interface EntryInputPayload extends EntryLiteralFields {
   year: string;
   period: string;
   particulars: string;
@@ -285,8 +314,7 @@ export function buildPrimaryAdminConfigFields(input: {
 
 export function buildEmployeeUpdateFields(adminUid: string, data: EmployeeInputPayload) {
   const name = clampBoundedString(data.name, BLUEPRINT_LIMITS.employee.nameMax) || 'Unnamed Employee';
-  const position =
-    clampBoundedString(data.position, BLUEPRINT_LIMITS.employee.positionMax) || 'Staff';
+  const position = clampBoundedString(data.position, BLUEPRINT_LIMITS.employee.positionMax);
   const rawEmail = normalizeEmail(data.employeeEmail);
   const employeeEmail = rawEmail && EMAIL_PATTERN.test(rawEmail) ? rawEmail : '';
   const directorateOffice = clampBoundedString(
@@ -335,10 +363,38 @@ export function buildEmployeeCreateFields(adminUid: string, data: EmployeeInputP
   };
 }
 
+export function extractEntryLiteralFields(source: Record<string, unknown>): EntryLiteralFields {
+  const result: EntryLiteralFields = {};
+  if (typeof source.rowKind === 'string' && VALID_LEAVE_ROW_KINDS.has(source.rowKind as LeaveRowKind)) {
+    result.rowKind = source.rowKind as LeaveRowKind;
+  }
+  const stringSpecs: Array<[Exclude<keyof EntryLiteralFields, 'rowKind' | 'isScannedLiteral'>, number]> = [
+    ['vlWopay', BLUEPRINT_LIMITS.entry.wopayMax],
+    ['vlRemarks', BLUEPRINT_LIMITS.entry.remarksMax],
+    ['slWopay', BLUEPRINT_LIMITS.entry.wopayMax],
+    ['slRemarks', BLUEPRINT_LIMITS.entry.remarksMax],
+    ['vlEarnedText', BLUEPRINT_LIMITS.entry.earnedTextMax],
+    ['slEarnedText', BLUEPRINT_LIMITS.entry.earnedTextMax],
+    ['vlDeductionText', BLUEPRINT_LIMITS.entry.deductionTextMax],
+    ['slDeductionText', BLUEPRINT_LIMITS.entry.deductionTextMax],
+    ['vlBalanceText', BLUEPRINT_LIMITS.entry.balanceTextMax],
+    ['slBalanceText', BLUEPRINT_LIMITS.entry.balanceTextMax],
+  ];
+  for (const [key, maxLen] of stringSpecs) {
+    if (typeof source[key] === 'string') {
+      result[key] = clampBoundedString(source[key], maxLen);
+    }
+  }
+  if (typeof source.isScannedLiteral === 'boolean') {
+    result.isScannedLiteral = source.isScannedLiteral;
+  }
+  return result;
+}
+
 export function buildLeaveEntryUpdateFields(adminUid: string, entry: EntryInputPayload) {
-  const rawYear = clampBoundedString(entry.year, BLUEPRINT_LIMITS.entry.yearMax);
-  const year = rawYear.length >= BLUEPRINT_LIMITS.entry.yearMin ? rawYear : String(new Date().getFullYear());
-  const period = clampBoundedString(entry.period, BLUEPRINT_LIMITS.entry.periodMax) || '01/01';
+  const year = clampBoundedString(entry.year, BLUEPRINT_LIMITS.entry.yearMax);
+  const period = clampBoundedString(entry.period, BLUEPRINT_LIMITS.entry.periodMax);
+  const literalFields = extractEntryLiteralFields(entry as unknown as Record<string, unknown>);
 
   return {
     year,
@@ -348,6 +404,7 @@ export function buildLeaveEntryUpdateFields(adminUid: string, entry: EntryInputP
     vlDeduction: clampNonNegativeLeaveNumber(entry.vl.deduction),
     slEarned: clampNonNegativeLeaveNumber(entry.sl.earned),
     slDeduction: clampNonNegativeLeaveNumber(entry.sl.deduction),
+    ...literalFields,
     updatedByUid: sanitizeFirestoreId(adminUid, 'admin'),
   };
 }
@@ -469,6 +526,7 @@ export function mapStoredDocsToEmployees(
         deduction: clampNonNegativeLeaveNumber(Number(entryData.slDeduction ?? 0)),
       },
       createdAt: toIsoString(entryData.createdAt),
+      ...extractEntryLiteralFields(entryData),
     }));
 
     const directorateOffice = String(data.directorateOffice ?? '');

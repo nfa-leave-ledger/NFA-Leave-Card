@@ -247,9 +247,9 @@
         },
         "position": {
           "type": "string",
-          "minLength": 1,
+          "minLength": 0,
           "maxLength": 160,
-          "description": "Employee job position/title."
+          "description": "Employee job position/title (may be blank when copied from a physical card without a filled position)."
         },
         "employmentStatus": {
           "type": "string",
@@ -341,19 +341,19 @@
         },
         "year": {
           "type": "string",
-          "minLength": 4,
+          "minLength": 0,
           "maxLength": 10,
-          "description": "Calendar year of the leave entry."
+          "description": "Calendar year of the leave entry (may be blank on literally scanned continuation or note rows)."
         },
         "period": {
           "type": "string",
-          "minLength": 1,
-          "maxLength": 30,
-          "description": "Period (MM/DD) label for the ledger row."
+          "minLength": 0,
+          "maxLength": 40,
+          "description": "Period label for the ledger row (may be blank on literally scanned continuation, brought-forward, subtotal, or note rows)."
         },
         "particulars": {
           "type": "string",
-          "maxLength": 200,
+          "maxLength": 300,
           "description": "Leave type / particulars summary."
         },
         "vlEarned": {
@@ -371,6 +371,65 @@
         "slDeduction": {
           "type": "number",
           "description": "Sick Leave absence/undertime deduction with pay."
+        },
+        "rowKind": {
+          "type": "string",
+          "enum": ["entry", "brought_forward", "subtotal", "note"],
+          "description": "Optional row classification for literally copied physical leave card lines."
+        },
+        "vlWopay": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Optional Vacation Leave Absence/Undertime W/O Pay column text."
+        },
+        "vlRemarks": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Optional Vacation Leave REMARKS column text."
+        },
+        "slWopay": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Optional Sick Leave Absence/Undertime W/O Pay column text."
+        },
+        "slRemarks": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Optional Sick Leave REMARKS column text."
+        },
+        "vlEarnedText": {
+          "type": "string",
+          "maxLength": 30,
+          "description": "Optional verbatim Vacation Leave EARNED text copied from a physical leave card."
+        },
+        "slEarnedText": {
+          "type": "string",
+          "maxLength": 30,
+          "description": "Optional verbatim Sick Leave EARNED text copied from a physical leave card."
+        },
+        "vlDeductionText": {
+          "type": "string",
+          "maxLength": 30,
+          "description": "Optional verbatim Vacation Leave W/Pay text (e.g. '(1)' for SPCL) copied from a physical leave card."
+        },
+        "slDeductionText": {
+          "type": "string",
+          "maxLength": 30,
+          "description": "Optional verbatim Sick Leave W/Pay text copied from a physical leave card."
+        },
+        "vlBalanceText": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Optional verbatim Vacation Leave BALANCE text (e.g. '18.79', '- 0 -', or blank) copied from a physical leave card."
+        },
+        "slBalanceText": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Optional verbatim Sick Leave BALANCE text copied from a physical leave card."
+        },
+        "isScannedLiteral": {
+          "type": "boolean",
+          "description": "When true, displays verbatim physical leave card text and anchors running balances to printed balance text."
         },
         "createdByUid": {
           "type": "string",

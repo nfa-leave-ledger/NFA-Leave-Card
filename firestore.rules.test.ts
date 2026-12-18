@@ -371,7 +371,7 @@ function evaluateEmployeeWrite(
     data.employeeEmail !== data.employeeEmail.toLowerCase() ||
     (data.employeeEmail !== '' && (data.employeeEmail.length < 3 || !EMAIL_REGEX.test(data.employeeEmail))) ||
     ('employeeUid' in data && data.employeeUid !== '' && !isValidId(data.employeeUid)) ||
-    !isBoundedString(data.position, 1, 160) ||
+    !isBoundedString(data.position, 0, 160) ||
     !isBoundedString(data.employmentStatus, 0, 80) ||
     !isBoundedString(data.civilStatus, 0, 60) ||
     !isBoundedString(data.entranceToDuty, 0, 80) ||
@@ -463,19 +463,47 @@ function evaluateLeaveEntryCreate(
     'createdAt',
     'updatedAt',
   ];
+  const optionalLiteral = [
+    'rowKind',
+    'vlWopay',
+    'vlRemarks',
+    'slWopay',
+    'slRemarks',
+    'vlEarnedText',
+    'slEarnedText',
+    'vlDeductionText',
+    'slDeductionText',
+    'vlBalanceText',
+    'slBalanceText',
+    'isScannedLiteral',
+  ];
+  const allowed = [...required, ...optionalLiteral];
+  const validRowKinds = new Set(['entry', 'brought_forward', 'subtotal', 'note']);
   const keys = Object.keys(data);
-  if (!required.every((k) => k in data) || !keys.every((k) => required.includes(k))) {
+  if (!required.every((k) => k in data) || !keys.every((k) => allowed.includes(k))) {
     return 'PERMISSION_DENIED';
   }
   if (
     data.employeeId !== pathEmployeeId ||
-    !isBoundedString(data.year, 4, 10) ||
-    !isBoundedString(data.period, 1, 30) ||
-    !isBoundedString(data.particulars, 0, 200) ||
+    !isBoundedString(data.year, 0, 10) ||
+    !isBoundedString(data.period, 0, 40) ||
+    !isBoundedString(data.particulars, 0, 300) ||
     !isNonNegativeNumber(data.vlEarned) ||
     !isNonNegativeNumber(data.vlDeduction) ||
     !isNonNegativeNumber(data.slEarned) ||
     !isNonNegativeNumber(data.slDeduction) ||
+    ('rowKind' in data && (typeof data.rowKind !== 'string' || !validRowKinds.has(data.rowKind))) ||
+    ('vlWopay' in data && !isBoundedString(data.vlWopay, 0, 40)) ||
+    ('vlRemarks' in data && !isBoundedString(data.vlRemarks, 0, 200)) ||
+    ('slWopay' in data && !isBoundedString(data.slWopay, 0, 40)) ||
+    ('slRemarks' in data && !isBoundedString(data.slRemarks, 0, 200)) ||
+    ('vlEarnedText' in data && !isBoundedString(data.vlEarnedText, 0, 30)) ||
+    ('slEarnedText' in data && !isBoundedString(data.slEarnedText, 0, 30)) ||
+    ('vlDeductionText' in data && !isBoundedString(data.vlDeductionText, 0, 30)) ||
+    ('slDeductionText' in data && !isBoundedString(data.slDeductionText, 0, 30)) ||
+    ('vlBalanceText' in data && !isBoundedString(data.vlBalanceText, 0, 40)) ||
+    ('slBalanceText' in data && !isBoundedString(data.slBalanceText, 0, 40)) ||
+    ('isScannedLiteral' in data && typeof data.isScannedLiteral !== 'boolean') ||
     data.createdByUid !== auth.uid ||
     data.updatedByUid !== auth.uid ||
     data.createdAt !== REQUEST_TIME ||
@@ -485,6 +513,22 @@ function evaluateLeaveEntryCreate(
     return 'PERMISSION_DENIED';
   }
   return 'ALLOW';
+}
+
+function evaluateLeaveEntryList(
+  auth: AuthContext | null,
+  adminsDb: Record<string, { email: string }>,
+  parentExists: boolean,
+  queryLimit?: number | null,
+): 'ALLOW' | 'PERMISSION_DENIED' {
+  if (isAdmin(auth, adminsDb)) return 'ALLOW';
+  return parentExists &&
+    typeof queryLimit === 'number' &&
+    Number.isInteger(queryLimit) &&
+    queryLimit > 0 &&
+    queryLimit <= 1500
+    ? 'ALLOW'
+    : 'PERMISSION_DENIED';
 }
 
 test('firestore.rules file contains all RBAC and Eight Pillars primitives', () => {
@@ -808,6 +852,107 @@ test('Dirty Dozen 6-12: Read-only self-view isolation, mutation blocking, ghost 
     ),
     'ALLOW',
   );
+});
+
+test('Literal scanned LeaveEntryRecord fields, blank position/year/period, and 1500 entry list cap', () => {
+  assert.match(RULES_TEXT, /isBoundedString\(data\.position, 0, 160\)/);
+  assert.match(RULES_TEXT, /isBoundedString\(data\.year, 0, 10\)/);
+  assert.match(RULES_TEXT, /isBoundedString\(data\.period, 0, 40\)/);
+  assert.match(RULES_TEXT, /isBoundedString\(data\.particulars, 0, 300\)/);
+  assert.match(RULES_TEXT, /request\.query\.limit <= 1500/);
+  assert.match(RULES_TEXT, /'rowKind'/);
+  assert.match(RULES_TEXT, /'isScannedLiteral'/);
+  assert.match(RULES_TEXT, /'vlWopay'/);
+  assert.match(RULES_TEXT, /'vlRemarks'/);
+
+  const coAdminAuth: AuthContext = { uid: 'uid-co', email: 'coadmin@gmail.com', emailVerified: true };
+  const adminsDb = { [emailKey('coadmin@gmail.com')]: { email: 'coadmin@gmail.com' } };
+
+  // Blank position permitted on admin card creation
+  assert.equal(
+    evaluateEmployeeWrite(coAdminAuth, 'create', adminsDb, 'emp-blank-pos', {
+      cardNumber: '1',
+      name: 'POLICIOS, Eden Charity',
+      employeeEmail: '',
+      position: '',
+      employmentStatus: 'Permanent',
+      civilStatus: 'Single',
+      entranceToDuty: '6/16/14',
+      directorateOffice: '',
+      initialVlBalance: 0,
+      initialSlBalance: 0,
+      createdByUid: coAdminAuth.uid,
+      updatedByUid: coAdminAuth.uid,
+      createdAt: REQUEST_TIME,
+      updatedAt: REQUEST_TIME,
+    }),
+    'ALLOW',
+  );
+
+  const baseLiteralEntry = {
+    employeeId: 'emp-1',
+    year: '',
+    period: '',
+    particulars: 'BAL. BROUGHT FORWARD',
+    vlEarned: 0,
+    vlDeduction: 0,
+    slEarned: 0,
+    slDeduction: 0,
+    rowKind: 'brought_forward',
+    vlWopay: '0.5',
+    vlRemarks: 'pencil note',
+    slWopay: '',
+    slRemarks: 'verified',
+    vlEarnedText: '',
+    slEarnedText: '',
+    vlDeductionText: '(1)',
+    slDeductionText: '',
+    vlBalanceText: '- 0 -',
+    slBalanceText: '30',
+    isScannedLiteral: true,
+    createdByUid: coAdminAuth.uid,
+    updatedByUid: coAdminAuth.uid,
+    createdAt: REQUEST_TIME,
+    updatedAt: REQUEST_TIME,
+  };
+
+  assert.equal(evaluateLeaveEntryCreate(coAdminAuth, adminsDb, 'emp-1', 'e-1', baseLiteralEntry, true), 'ALLOW');
+  assert.equal(
+    evaluateLeaveEntryCreate(coAdminAuth, adminsDb, 'emp-1', 'e-2', { ...baseLiteralEntry, particulars: 'x'.repeat(300) }, true),
+    'ALLOW',
+  );
+
+  // Reject ghost key, invalid rowKind, oversized vlRemarks, non-bool isScannedLiteral, oversized period/year
+  assert.equal(
+    evaluateLeaveEntryCreate(coAdminAuth, adminsDb, 'emp-1', 'e-bad1', { ...baseLiteralEntry, ghostKey: 'nope' }, true),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateLeaveEntryCreate(coAdminAuth, adminsDb, 'emp-1', 'e-bad2', { ...baseLiteralEntry, rowKind: 'header' }, true),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateLeaveEntryCreate(coAdminAuth, adminsDb, 'emp-1', 'e-bad3', { ...baseLiteralEntry, vlRemarks: 'r'.repeat(201) }, true),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateLeaveEntryCreate(coAdminAuth, adminsDb, 'emp-1', 'e-bad4', { ...baseLiteralEntry, isScannedLiteral: 'true' }, true),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateLeaveEntryCreate(coAdminAuth, adminsDb, 'emp-1', 'e-bad5', { ...baseLiteralEntry, period: 'p'.repeat(41) }, true),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    evaluateLeaveEntryCreate(coAdminAuth, adminsDb, 'emp-1', 'e-bad6', { ...baseLiteralEntry, year: '2'.repeat(11) }, true),
+    'PERMISSION_DENIED',
+  );
+
+  // Entries list limit bumped to 1500
+  assert.equal(evaluateLeaveEntryList(null, adminsDb, true, 1500), 'ALLOW');
+  assert.equal(evaluateLeaveEntryList(null, adminsDb, true, 1501), 'PERMISSION_DENIED');
+  assert.equal(evaluateLeaveEntryList(null, adminsDb, true, null), 'PERMISSION_DENIED');
+  assert.equal(evaluateLeaveEntryList(null, adminsDb, false, 100), 'PERMISSION_DENIED');
 });
 
 test('Self-service profile edits: admins and read-only employees can update own displayName, photo, and contact safely', () => {

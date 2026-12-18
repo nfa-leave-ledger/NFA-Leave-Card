@@ -5,6 +5,8 @@ import {
   computeLeaveLedger,
   formatLeaveBalance,
   formatLeaveDelta,
+  getLeaveRowDisplayValues,
+  parseSignedLeaveBalance,
   previewNextBalance,
   sortEmployeesAlphabetically,
   summarizeLeaveBalances,
@@ -182,4 +184,80 @@ test('sortEmployeesAlphabetically sorts employees by name A-Z case-insensitively
   );
   // Original array remains untouched
   assert.equal(input[0].name, 'SANTOS, ELENA R.');
+});
+
+test('parseSignedLeaveBalance parses zero markers, negatives, parentheses, commas, and blanks', () => {
+  assert.equal(parseSignedLeaveBalance('- 0 -'), 0);
+  assert.equal(parseSignedLeaveBalance('—'), 0);
+  assert.equal(parseSignedLeaveBalance('(1.5)'), -1.5);
+  assert.equal(parseSignedLeaveBalance('-2.5'), -2.5);
+  assert.equal(parseSignedLeaveBalance('.75'), 0.75);
+  assert.equal(parseSignedLeaveBalance('1,250.5'), 1250.5);
+  assert.equal(parseSignedLeaveBalance(''), null);
+  assert.equal(parseSignedLeaveBalance(undefined), null);
+});
+
+test('computeLeaveLedger anchors scanned literal and brought_forward rows and skips subtotal/note in totals', () => {
+  const entries: LeaveEntry[] = [
+    {
+      ...makeEntry('1', '01/31', 1.25, 0, 1.25, 0, '2020', 'LC/Tardi'),
+      isScannedLiteral: true,
+      vlEarnedText: '1.25',
+      vlBalanceText: '20.432',
+      slEarnedText: '1.25',
+      slBalanceText: '77.75',
+    },
+    {
+      ...makeEntry('2', '', 0, 0, 0, 0, '2020', 'BAL. BROUGHT FORWARD:'),
+      rowKind: 'brought_forward',
+      isScannedLiteral: true,
+      vlBalanceText: '12.014',
+      slBalanceText: '63.375',
+    },
+    {
+      ...makeEntry('3', '', 15, 2, 15, 1, '2020', 'Pencil subtotal'),
+      rowKind: 'subtotal',
+      isScannedLiteral: true,
+      vlEarnedText: '15',
+      vlBalanceText: '99.99',
+    },
+    {
+      ...makeEntry('4', '', 0, 0, 0, 0, '', 'Clerk note'),
+      rowKind: 'note',
+      isScannedLiteral: true,
+      vlRemarks: 'Verified',
+    },
+    {
+      ...makeEntry('5', '02/10', 0, 0, 0, 0, '2020', 'SPCL'),
+      isScannedLiteral: true,
+      vlDeductionText: '(1)',
+      vlWopay: '',
+    },
+    // Subsequent manual entry continues cleanly from anchored literal balance
+    makeEntry('6', '02/28', 1.25, 0.25, 1.25, 0, '2020', 'Manual entry'),
+  ];
+
+  const computed = computeLeaveLedger(0, 0, entries);
+  assert.equal(computed[0].vlBalance, 20.432);
+  assert.equal(computed[1].vlBalance, 12.014);
+  assert.equal(computed[1].slBalance, 63.375);
+  assert.equal(computed[2].vlBalance, 12.014); // subtotal does not alter running balance
+  assert.equal(computed[3].vlBalance, 12.014); // note does not alter running balance
+  assert.equal(computed[4].vlBalance, 12.014); // SPCL blank balance preserves running balance
+  assert.equal(computed[5].vlBalance, 13.014); // manual entry continues from 12.014
+  assert.equal(computed[5].slBalance, 64.625);
+
+  const summary = summarizeLeaveBalances(0, 0, entries);
+  assert.equal(summary.vlBalance, 13.014);
+  assert.equal(summary.slBalance, 64.625);
+  assert.equal(summary.totalVlEarned, 2.5); // excludes subtotal's 15
+  assert.equal(summary.totalVlDeduction, 0.25);
+
+  const spclDisplay = getLeaveRowDisplayValues(computed[4]);
+  assert.equal(spclDisplay.vlDeduction, '(1)');
+  assert.equal(spclDisplay.vlBalance, ''); // literal blank balance stays blank
+
+  const manualDisplay = getLeaveRowDisplayValues(computed[5]);
+  assert.equal(manualDisplay.vlEarned, '1.25');
+  assert.equal(manualDisplay.vlBalance, '13.014');
 });

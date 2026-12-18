@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  MAX_SCANNED_PAGES,
   MAX_SCANNED_ROWS_PER_PAGE,
+  buildLeaveCardScanPrompt,
   findMatchingEmployeeForScan,
   formatScanBatchEntryId,
   isNonDeductibleLeaveParticulars,
@@ -10,6 +12,7 @@ import {
   normalizeScannedLeaveCardPage,
   parseHandwrittenLeaveNumber,
   parseScanBatchEntryId,
+  parseSignedHandwrittenBalance,
   reconcileScannedLeaveRows,
   validateLeaveCardImport,
 } from './leaveCardScanner';
@@ -167,7 +170,8 @@ test('front and continuation NFA leave card normalization, SPCL handling, and re
   const spclRow = page1.rows[4];
   assert.equal(spclRow.isNonDeductible, true);
   assert.equal(spclRow.vlDeduction, 0);
-  assert.equal(spclRow.particulars, 'SPCL (1)');
+  assert.equal(spclRow.vlDeductionText, '(1)');
+  assert.equal(spclRow.particulars, 'SPCL');
 
   const page2 = normalizeScannedLeaveCardPage(
     {
@@ -237,82 +241,138 @@ test('front and continuation NFA leave card normalization, SPCL handling, and re
   );
 
   assert.equal(page2.isContinuationPage, true);
-  assert.equal(page2.rows.length, 4);
-  assert.equal(page2.rows[0].year, '2016');
-  assert.equal(page2.rows[1].year, '2018');
-  assert.equal(page2.rows[1].vlDeduction, 1);
-  assert.equal(page2.rows[1].needsReview, true);
-  assert.equal(page2.rows[2].vlDeduction, 0);
-  assert.equal(page2.rows[2].isNonDeductible, true);
+  assert.equal(page2.rows.length, 5);
+  assert.equal(page2.rows[0].rowKind, 'brought_forward');
+  assert.equal(page2.rows[0].vlBalanceText, '4.18');
+  assert.equal(page2.rows[0].slBalanceText, '6.25');
+  assert.equal(page2.rows[1].year, '2016');
+  assert.equal(page2.rows[2].year, '2018');
+  assert.equal(page2.rows[2].vlDeduction, 1);
+  assert.equal(page2.rows[2].vlDeductionText, '(1)');
+  assert.equal(page2.rows[2].needsReview, false);
+  assert.equal(page2.rows[3].vlDeduction, 0);
+  assert.equal(page2.rows[3].vlDeductionText, '1');
+  assert.equal(page2.rows[3].isNonDeductible, true);
 
   const merged = mergeScannedLeaveCardPages([page1, page2], '2014');
   assert.equal(merged.warnings.length, 0);
-  assert.equal(merged.rows.length, 11);
+  assert.equal(merged.rows.length, 12);
 
   const summary = reconcileScannedLeaveRows(merged.rows, 0, 0);
   assert.equal(summary.mismatchCount, 0);
   assert.equal(summary.rootMismatchCount, 0);
-  assert.equal(summary.infoCount, 2);
-  assert.equal(summary.endingVl, 4.899);
+  assert.equal(summary.infoCount, 3);
+  assert.equal(summary.endingVl, 4.9);
   assert.equal(summary.endingSl, 8.75);
 });
 
-test('reconcileScannedLeaveRows isolates root step mismatch from cascading rows and warns on page discontinuity', () => {
+test('literal copy anchors balances to printed card figures without cascading or brought-forward warnings', () => {
+  assert.equal(MAX_SCANNED_PAGES, 40);
+  assert.equal(parseSignedHandwrittenBalance('-81.602'), -81.602);
+  assert.equal(parseSignedHandwrittenBalance('(1.5)'), -1.5);
+  assert.equal(parseSignedHandwrittenBalance('- 0 -'), 0);
+
   const page1 = normalizeScannedLeaveCardPage(
     {
+      header: {
+        name: 'CRUZ, MARIA',
+        employmentStatus: 'Co-Terminus',
+        civilStatus: 'Annulled',
+      },
       carriedForwardVl: 10,
       carriedForwardSl: 10,
       rows: [
         {
+          rowType: 'entry',
           year: '2017',
           period: '01/31',
           particulars: 'LC/Tardi',
-          vlEarned: 1.25,
-          vlDeduction: '0.25', // True was 0.75 -> card says 10.50, computed 11.00 (+0.50)
-          printedVlBalance: 10.5,
-          slEarned: 1.25,
+          vlEarned: '1.25',
+          vlDeduction: '0.25',
+          vlBalanceText: '10.50',
+          vlWopay: '1',
+          vlRemarks: 'LWOP note',
+          slEarned: '1.25',
           slDeduction: '',
-          printedSlBalance: 11.25,
+          slBalanceText: '11.25',
+          slWopay: '0.5',
+          slRemarks: 'Med cert',
         },
         {
+          rowType: 'subtotal',
+          year: '',
+          period: '',
+          particulars: 'Total',
+          vlEarned: '15',
+          vlBalanceText: '10.50',
+        },
+        {
+          rowType: 'note',
+          period: '',
+          particulars: 'Transferred to Region XI',
+        },
+        {
+          rowType: 'entry',
           year: '2017',
           period: '02/28',
           particulars: 'LC/Tardi',
-          vlEarned: 1.25,
-          vlDeduction: '0.10', // Step itself is accurate (10.50 + 1.25 - 0.10 = 11.65)
-          printedVlBalance: 11.65,
-          slEarned: 1.25,
-          slDeduction: '',
-          printedSlBalance: 12.5,
+          vlEarned: '1.25',
+          vlDeduction: '0.10',
+          vlBalanceText: '-81.602',
+          slEarned: '1.25',
+          slBalanceText: '12.50',
         },
       ],
     },
     { pageNumber: 1 },
   );
 
+  assert.equal(page1.header.employmentStatus, 'Co-Terminus');
+  assert.equal(page1.header.civilStatus, 'Annulled');
+  assert.equal(page1.rows.length, 4);
+  assert.equal(page1.rows[0].vlWopay, '1');
+  assert.equal(page1.rows[0].vlRemarks, 'LWOP note');
+  assert.equal(page1.rows[0].slWopay, '0.5');
+  assert.equal(page1.rows[0].slRemarks, 'Med cert');
+  assert.equal(page1.rows[1].rowKind, 'subtotal');
+  assert.equal(page1.rows[1].vlEarned, 0);
+  assert.equal(page1.rows[1].vlEarnedText, '15');
+  assert.equal(page1.rows[2].rowKind, 'note');
+
   const page2 = normalizeScannedLeaveCardPage(
     {
       isContinuationPage: true,
-      carriedForwardVl: 11.65, // Differs from page 1 computed 12.15
-      carriedForwardSl: 12.5,
-      rows: [],
+      carriedForwardVl: 12.014,
+      carriedForwardSl: 63.375,
+      rows: [
+        {
+          rowType: 'brought_forward',
+          particulars: 'BAL. BROUGHT FORWARD:',
+          vlBalanceText: '12.014',
+          slBalanceText: '63.375',
+        },
+      ],
     },
-    { pageNumber: 2, previousYear: '2017' },
+    { pageNumber: 2 },
   );
 
-  const merged = mergeScannedLeaveCardPages([page1, page2], '2017');
-  assert.equal(
-    merged.warnings.some((w) => w.includes('brought-forward VL')),
-    true,
-  );
+  const merged = mergeScannedLeaveCardPages([page1, page2], '');
+  assert.equal(merged.warnings.length, 0);
+  assert.equal(merged.pageSummaries[0].endingVl, -81.602);
+  assert.equal(merged.pageSummaries[1].endingVl, 12.014);
 
-  const summary = reconcileScannedLeaveRows(page1.rows, 10, 10);
-  assert.equal(summary.rootMismatchCount, 1);
-  assert.equal(summary.mismatchCount, 2);
-  assert.equal(summary.rows[0].rowStatus, 'mismatch');
-  assert.equal(summary.rows[1].rowStatus, 'cascade');
-  assert.equal(summary.rows[0].vlDiff, 0.5);
-  assert.equal(summary.rows[1].vlDiff, 0.5);
+  const summary = reconcileScannedLeaveRows(merged.rows, 10, 10);
+  assert.equal(summary.rows[0].rowStatus, 'ok');
+  assert.equal(summary.rows[0].computedVlBalance, 10.5);
+  assert.equal(summary.rows[1].rowStatus, 'info');
+  assert.equal(summary.rows[1].computedVlBalance, 10.5);
+  assert.equal(summary.rows[2].rowStatus, 'info');
+  assert.equal(summary.rows[3].computedVlBalance, -81.602);
+  assert.equal(summary.rows[4].rowKind, 'brought_forward');
+  assert.equal(summary.rows[4].computedVlBalance, 12.014);
+  assert.equal(summary.endingVl, 12.014);
+  assert.equal(summary.endingSl, 63.375);
+  assert.equal(summary.attentionCount, 0);
 });
 
 test('findMatchingEmployeeForScan matches names without falsely matching shared card number 1', () => {
@@ -339,7 +399,7 @@ test('normalization clamps oversize strings and row counts, and batch ID round-t
   const rawRows = Array.from({ length: MAX_SCANNED_ROWS_PER_PAGE + 15 }, (_, idx) => ({
     year: '20201234567890',
     period: `01/${(idx % 28) + 1}` + 'x'.repeat(50),
-    particulars: 'P'.repeat(300),
+    particulars: 'P'.repeat(350),
     vlEarned: 1.25,
     vlDeduction: '0',
     printedVlBalance: null,
@@ -350,8 +410,8 @@ test('normalization clamps oversize strings and row counts, and batch ID round-t
 
   const normalized = normalizeScannedLeaveCardPage({ rows: rawRows }, { pageNumber: 1 });
   assert.equal(normalized.rows.length, MAX_SCANNED_ROWS_PER_PAGE);
-  assert.equal(normalized.rows[0].period.length, 30);
-  assert.equal(normalized.rows[0].particulars.length, 200);
+  assert.equal(normalized.rows[0].period.length, 40);
+  assert.equal(normalized.rows[0].particulars.length, 300);
   assert.equal(normalized.warnings.length >= 1, true);
 
   const id = formatScanBatchEntryId('abc99', 42);
@@ -359,19 +419,93 @@ test('normalization clamps oversize strings and row counts, and batch ID round-t
   assert.deepEqual(parseScanBatchEntryId(id), { batchStamp: 'abc99', index: 42 });
   assert.equal(parseScanBatchEntryId('entry-regular-123'), null);
 
-  const badValidation = validateLeaveCardImport({
+  // Blank year/period never blocks saving; only missing employee name / target / zero included rows block
+  const missingName = validateLeaveCardImport({
     mode: 'create',
     employeeName: '   ',
     targetEmployeeId: '',
-    rows: [
-      {
-        ...normalized.rows[0],
-        year: '20',
-        period: '',
-      },
-    ],
+    rows: [{ ...normalized.rows[0], year: '20', period: '' }],
   });
-  assert.equal(badValidation.valid, false);
-  assert.equal(badValidation.invalidRowIds.length, 1);
-  assert.equal(badValidation.errors.length, 2);
+  assert.equal(missingName.valid, false);
+  assert.equal(missingName.invalidRowIds.length, 0);
+  assert.equal(missingName.errors.length, 1);
+
+  const blankDatesAllowed = validateLeaveCardImport({
+    mode: 'append',
+    employeeName: '',
+    targetEmployeeId: 'emp-1',
+    rows: [{ ...normalized.rows[0], year: '', period: '', particulars: 'Continuation line' }],
+  });
+  assert.equal(blankDatesAllowed.valid, true);
+  assert.equal(blankDatesAllowed.includedRows.length, 1);
 });
+
+test('mergeScannedLeaveCardPages handles 9 pages (251 rows) without inventing years or warnings', () => {
+  const noYearPage = normalizeScannedLeaveCardPage(
+    { rows: [{ rowType: 'entry', year: '', period: '', particulars: 'Undated remark' }] },
+    { pageNumber: 1 },
+  );
+  const noYearMerged = mergeScannedLeaveCardPages([noYearPage], '');
+  assert.equal(noYearMerged.rows[0].year, '');
+
+  const pages = Array.from({ length: 9 }, (_, pIdx) => {
+    const count = pIdx === 8 ? 27 : 28; // 8 * 28 + 27 = 251
+    return normalizeScannedLeaveCardPage(
+      {
+        isContinuationPage: pIdx > 0,
+        carriedForwardVl: 10 + pIdx * 5.25,
+        carriedForwardSl: 20 + pIdx * 10,
+        rows: Array.from({ length: count }, (_, rIdx) =>
+          rIdx === 0
+            ? {
+                rowType: 'brought_forward',
+                particulars: 'BAL. BROUGHT FORWARD:',
+                vlBalanceText: String(10 + pIdx * 5.25),
+                slBalanceText: String(20 + pIdx * 10),
+              }
+            : {
+                rowType: 'entry',
+                period: rIdx % 4 === 0 ? '' : `0${(rIdx % 9) + 1}/15`,
+                particulars: `Row ${rIdx}`,
+                vlEarned: '1.25',
+              },
+        ),
+      },
+      { pageNumber: pIdx + 1 },
+    );
+  });
+
+  const merged = mergeScannedLeaveCardPages(pages, '');
+  assert.equal(merged.rows.length, 251);
+  assert.equal(merged.warnings.length, 0);
+  const check = validateLeaveCardImport({
+    mode: 'append',
+    employeeName: '',
+    targetEmployeeId: 'emp-1',
+    rows: merged.rows,
+  });
+  assert.equal(check.valid, true);
+  assert.equal(check.includedRows.length, 251);
+});
+
+test('buildLeaveCardScanPrompt formats signed previous balances with 2 or 3 decimals', () => {
+  const prompt = buildLeaveCardScanPrompt({
+    pageNumber: 2,
+    previousYear: '2019',
+    previousVlBalance: -81.602,
+    previousSlBalance: 60.625,
+  });
+  assert.match(prompt, /page 2/i);
+  assert.match(prompt, /2019/);
+  assert.match(prompt, /-81\.602/);
+  assert.match(prompt, /60\.625/);
+
+  const twoDecimalPrompt = buildLeaveCardScanPrompt({
+    pageNumber: 3,
+    previousVlBalance: 18.7,
+    previousSlBalance: -0.00001,
+  });
+  assert.match(twoDecimalPrompt, /18\.70/);
+  assert.match(twoDecimalPrompt, /balance 0\.00\./);
+});
+

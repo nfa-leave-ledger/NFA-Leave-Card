@@ -115,3 +115,82 @@ test('buildLeaveCardPdfBytes generates a valid non-empty PDF document', () => {
   const header = new TextDecoder().decode(bytes.slice(0, 5));
   assert.equal(header, '%PDF-');
 });
+
+test('CSV, HTML, and PDF exports preserve literal scanned values, W/O Pay, REMARKS, and special row kinds', () => {
+  const literalEmployee: Employee = {
+    ...sampleEmployee,
+    entries: [
+      {
+        id: 'l1',
+        year: '2019',
+        period: '',
+        particulars: 'BAL. BROUGHT FORWARD:',
+        vl: { earned: 0, deduction: 0 },
+        sl: { earned: 0, deduction: 0 },
+        rowKind: 'brought_forward',
+        isScannedLiteral: true,
+        vlBalanceText: '- 0 -',
+        slBalanceText: '12.50',
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+      {
+        id: 'l2',
+        year: '2019',
+        period: '07/16',
+        particulars: 'SPCL',
+        vl: { earned: 0, deduction: 0 },
+        sl: { earned: 0, deduction: 0 },
+        rowKind: 'entry',
+        isScannedLiteral: true,
+        vlDeductionText: '(1)',
+        vlWopay: '0.5',
+        vlRemarks: 'Approved <SO>',
+        slWopay: '1',
+        slRemarks: 'MedCert',
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+      {
+        id: 'l3',
+        year: '',
+        period: '',
+        particulars: 'Total',
+        vl: { earned: 0, deduction: 0 },
+        sl: { earned: 0, deduction: 0 },
+        rowKind: 'subtotal',
+        isScannedLiteral: true,
+        vlEarnedText: '15',
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+      {
+        id: 'l4',
+        year: '',
+        period: '',
+        particulars: 'Pencil memo',
+        vl: { earned: 0, deduction: 0 },
+        sl: { earned: 0, deduction: 0 },
+        rowKind: 'note',
+        isScannedLiteral: true,
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+    ],
+  };
+  const rows = computeLeaveLedger(0, 0, literalEmployee.entries);
+  const csv = buildLeaveCardCsv(literalEmployee, rows);
+  assert.ok(csv.includes('- 0 -'));
+  assert.ok(csv.includes('(1)'));
+  assert.ok(csv.includes('0.5'));
+  assert.ok(csv.includes('Approved <SO>'));
+  assert.ok(csv.includes('MedCert'));
+  assert.ok(csv.includes('Pencil memo'));
+
+  const html = buildLeaveCardHtml(literalEmployee, rows);
+  assert.ok(html.includes('- 0 -'));
+  assert.ok(html.includes('(1)'));
+  assert.ok(html.includes('Approved &lt;SO&gt;'));
+  assert.ok(html.includes('MedCert'));
+  assert.ok(html.includes('Pencil memo'));
+  assert.ok(html.includes('>15<'));
+
+  const pdfBytes = buildLeaveCardPdfBytes(literalEmployee, rows);
+  assert.ok(pdfBytes.byteLength > 1000);
+});
