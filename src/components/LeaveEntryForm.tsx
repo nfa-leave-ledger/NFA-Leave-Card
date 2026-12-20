@@ -10,12 +10,15 @@ import {
 } from '../utils/leaveCalculator';
 import {
   LEAVE_PRESET_OPTIONS,
-  calculateInclusiveLeaveDays,
   formatPresetParticulars,
   getLeavePresetById,
   parseIsoDateParts,
   type LeavePresetOption,
 } from '../utils/leavePresets';
+import {
+  calculateWorkingLeaveDays,
+  formatHolidayShortDate,
+} from '../utils/philippineHolidays';
 
 interface LeaveEntryFormProps {
   currentVlBalance: number;
@@ -113,6 +116,11 @@ export function LeaveEntryForm({
   const handleStartDateChange = (nextStart: string) => {
     if (!nextStart) {
       updateActiveSchedule({ ...activeSchedule, startDate: '', days: '' }, false);
+      setForm((prev) => ({
+        ...prev,
+        year: defaultYear || prev.year,
+        period: '',
+      }));
       return;
     }
 
@@ -120,13 +128,13 @@ export function LeaveEntryForm({
       !activeSchedule.endDate || activeSchedule.endDate < nextStart
         ? nextStart
         : activeSchedule.endDate;
-    const computedDays = calculateInclusiveLeaveDays(nextStart, nextEnd);
+    const calc = calculateWorkingLeaveDays(nextStart, nextEnd);
 
     updateActiveSchedule(
       {
         startDate: nextStart,
         endDate: nextEnd,
-        days: computedDays > 0 ? String(computedDays) : '',
+        days: String(calc.workingDays),
       },
       true,
     );
@@ -150,12 +158,12 @@ export function LeaveEntryForm({
       return;
     }
 
-    const computedDays = calculateInclusiveLeaveDays(activeSchedule.startDate, nextEnd);
+    const calc = calculateWorkingLeaveDays(activeSchedule.startDate, nextEnd);
     updateActiveSchedule(
       {
         startDate: activeSchedule.startDate,
         endDate: nextEnd,
-        days: computedDays > 0 ? String(computedDays) : '0',
+        days: String(calc.workingDays),
       },
       false,
     );
@@ -163,12 +171,29 @@ export function LeaveEntryForm({
 
   const handleClearSchedule = () => {
     updateActiveSchedule(EMPTY_SCHEDULE, false);
+    setForm((prev) => ({
+      ...prev,
+      year: defaultYear || prev.year,
+      period: '',
+    }));
+    setErrors((prev) => ({ ...prev, year: '', period: '' }));
   };
 
   const isDateRangeInvalid = Boolean(
     activeSchedule.startDate &&
       activeSchedule.endDate &&
       activeSchedule.endDate < activeSchedule.startDate,
+  );
+
+  const scheduleCalc =
+    activeSchedule.startDate && activeSchedule.endDate && !isDateRangeInvalid
+      ? calculateWorkingLeaveDays(activeSchedule.startDate, activeSchedule.endDate)
+      : null;
+
+  const hasExcludedNonWorkingDays = Boolean(
+    scheduleCalc &&
+      (scheduleCalc.weekdayHolidaysExcluded.length > 0 ||
+        scheduleCalc.weekendDaysExcluded > 0),
   );
 
   const vlEarnedNum = parseLeaveInput(form.vlEarned);
@@ -186,7 +211,14 @@ export function LeaveEntryForm({
     }
     const validationErrors = validateEntryForm(form);
     if (Object.keys(validationErrors).length > 0) {
-      setErrors(validationErrors);
+      const nextErrors = { ...validationErrors };
+      if (nextErrors.period) {
+        nextErrors.period = 'Select a Start Date above to set Period.';
+      }
+      if (nextErrors.year) {
+        nextErrors.year = 'Select a Start Date above to set Year.';
+      }
+      setErrors(nextErrors);
       return;
     }
 
@@ -223,7 +255,7 @@ export function LeaveEntryForm({
         <div className="min-w-0">
           <h2 className="text-sm font-semibold text-slate-900">Record Leave Entry</h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Select a leave preset, pick start and end dates, and review earned credits and deductions.
+            Select a leave preset and dates — Year, Period, and working days fill automatically (weekends and Philippine holidays excluded).
           </p>
         </div>
 
@@ -328,6 +360,38 @@ export function LeaveEntryForm({
               End Date must be on or after Start Date.
             </p>
           )}
+          {scheduleCalc && hasExcludedNonWorkingDays && (
+            <p
+              data-testid="leave-holiday-exclusion-note"
+              className={`mt-2.5 text-xs leading-relaxed px-2.5 py-1.5 rounded border ${
+                scheduleCalc.workingDays === 0
+                  ? 'bg-amber-50 text-amber-900 border-amber-200'
+                  : 'bg-blue-50/70 text-slate-700 border-blue-200/80'
+              }`}
+            >
+              {(() => {
+                const parts: string[] = [];
+                if (scheduleCalc.weekdayHolidaysExcluded.length > 0) {
+                  const hCount = scheduleCalc.weekdayHolidaysExcluded.length;
+                  const hList = scheduleCalc.weekdayHolidaysExcluded
+                    .map((h) => `${formatHolidayShortDate(h.date)} (${h.name})`)
+                    .join(', ');
+                  parts.push(
+                    `${hCount} Philippine ${hCount === 1 ? 'holiday' : 'holidays'}: ${hList}`,
+                  );
+                }
+                if (scheduleCalc.weekendDaysExcluded > 0) {
+                  const wCount = scheduleCalc.weekendDaysExcluded;
+                  parts.push(`${wCount} weekend ${wCount === 1 ? 'day' : 'days'}`);
+                }
+                return scheduleCalc.workingDays === 0
+                  ? `No working days counted — excluded ${parts.join(' and ')}.`
+                  : `Excluded ${parts.join(' and ')} — ${scheduleCalc.workingDays} working ${
+                      scheduleCalc.workingDays === 1 ? 'day' : 'days'
+                    } counted out of ${scheduleCalc.totalCalendarDays} calendar days.`;
+              })()}
+            </p>
+          )}
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
@@ -338,13 +402,10 @@ export function LeaveEntryForm({
             <input
               id="entry-year"
               type="text"
+              readOnly
+              aria-readonly="true"
               value={form.year}
-              onChange={(e) => {
-                setForm((prev) => ({ ...prev, year: e.target.value }));
-                if (errors.year) setErrors((prev) => ({ ...prev, year: '' }));
-              }}
-              placeholder="2026"
-              className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
+              className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-slate-50 text-slate-700 border border-slate-200 rounded-md cursor-default focus:outline-none"
             />
             {errors.year && <p className="mt-1 text-xs text-red-600">{errors.year}</p>}
           </div>
@@ -356,13 +417,11 @@ export function LeaveEntryForm({
             <input
               id="entry-period"
               type="text"
+              readOnly
+              aria-readonly="true"
               value={form.period}
-              onChange={(e) => {
-                setForm((prev) => ({ ...prev, period: e.target.value }));
-                if (errors.period) setErrors((prev) => ({ ...prev, period: '' }));
-              }}
-              placeholder="e.g. 04/30"
-              className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
+              placeholder="Auto from date"
+              className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-slate-50 text-slate-700 placeholder:text-slate-400 border border-slate-200 rounded-md cursor-default focus:outline-none"
             />
             {errors.period && <p className="mt-1 text-xs text-red-600">{errors.period}</p>}
           </div>
