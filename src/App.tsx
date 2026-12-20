@@ -24,8 +24,6 @@ import {
   FileSpreadsheet,
   LogOut,
   ScanLine,
-  Settings,
-  ShieldCheck,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -2256,60 +2254,6 @@ function NfaLeaveCardApp({
               disabled={isDbLoading}
               onToggle={() => void toggleManualOffline()}
             />
-          )}
-          {isAdmin && (
-            <div className="hidden md:flex items-center gap-1.5 xl:gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => setIsAdminSettingsModalOpen(true)}
-                disabled={isDbLoading}
-                aria-label="Admin Settings"
-                title="Admin Settings"
-                className="inline-flex items-center gap-1.5 px-2 xl:px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 hover:text-slate-900 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Settings className="w-3.5 h-3.5 text-[#1E3A5F]" aria-hidden="true" />
-                <span className="hidden xl:inline">Settings</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setIsAdminModalOpen(true)}
-                disabled={isDbLoading}
-                aria-label="Manage Admins"
-                title="Manage Admins"
-                className="inline-flex items-center gap-1.5 px-2 xl:px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 hover:text-slate-900 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <ShieldCheck className="w-3.5 h-3.5 text-[#1E3A5F]" aria-hidden="true" />
-                <span className="hidden xl:inline">Admins</span>
-              </button>
-
-              {(activeView === 'card' || activeView === 'dashboard') && (
-                <button
-                  type="button"
-                  onClick={handleOpenCreateEmployee}
-                  disabled={isSaving || isDbLoading}
-                  aria-label="Add Employee"
-                  className="inline-flex items-center gap-1.5 px-2.5 xl:px-3.5 py-1.5 text-xs font-semibold text-white bg-[#1E3A5F] rounded-md hover:bg-[#294973] active:bg-[#162D4A] disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span className="hidden xl:inline">Add Employee</span>
-                  <span className="xl:hidden">Add</span>
-                </button>
-              )}
-            </div>
-          )}
-
-          {isAdmin && (
-            <button
-              type="button"
-              onClick={handleOpenCreateEmployee}
-              disabled={isSaving || isDbLoading}
-              aria-label="Add Employee"
-              title="Add Employee"
-              className="md:hidden inline-flex items-center justify-center min-h-[36px] min-w-[36px] px-2 text-white bg-[#1E3A5F] rounded-md hover:bg-[#294973] disabled:opacity-60 transition-colors cursor-pointer shrink-0"
-            >
-              <UserPlus className="w-4 h-4" aria-hidden="true" />
-            </button>
           )}
 
           {isReadOnlyEmployee && (
