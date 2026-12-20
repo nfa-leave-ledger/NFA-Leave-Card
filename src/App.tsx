@@ -46,6 +46,7 @@ import { MobileBottomNav } from './components/MobileBottomNav';
 import { NfaLogo } from './components/NfaLogo';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { OfflineModeToggle } from './components/OfflineModeToggle';
+import { OfflineUnlockGate } from './components/OfflineUnlockGate';
 import { OfficialLeaveCardSheet } from './components/OfficialLeaveCardSheet';
 import { PrintLeaveCardModal } from './components/PrintLeaveCardModal';
 import {
@@ -123,6 +124,13 @@ import {
   isEffectiveOffline,
   saveCachedAdminSession,
 } from './utils/offlineMode';
+import {
+  clearAppLockState,
+  getAppLockState,
+  hasOfflineUnlockForAccount,
+  setAppLockState,
+  type OfflineLockState,
+} from './utils/offlineUnlock';
 import {
   OPEN_REMOTE_SCAN_EVENT,
   hasMalformedRemoteScanParam,
@@ -333,6 +341,10 @@ function NfaLeaveCardApp({
   const [isOpeningEmployeeQr, setIsOpeningEmployeeQr] = useState(false);
   const [isSignOutModalOpen, setIsSignOutModalOpen] = useState(false);
   const [isSigningOut, setIsSigningOut] = useState(false);
+  const [offlineLockState, setOfflineLockState] = useState<OfflineLockState | null>(() =>
+    getAppLockState(),
+  );
+  const [hasOfflineUnlock, setHasOfflineUnlock] = useState(false);
 
   const [localEmployeeProfileDraft, setLocalEmployeeProfileDraft] =
     useState<LocalEmployeeProfileDraft | null>(() =>
@@ -1034,6 +1046,8 @@ function NfaLeaveCardApp({
       setWorkbookStatus(null);
       setDbError(null);
       clearCachedAdminSession();
+      clearAppLockState();
+      setOfflineLockState(null);
       if (isManualOffline) {
         await setAppOfflineMode(false);
       }
@@ -1048,6 +1062,41 @@ function NfaLeaveCardApp({
 
   const isAdmin = Boolean(user) && userRole === 'admin';
   const isReadOnlyEmployee = userRole === 'employee';
+
+  useEffect(() => {
+    if (!authReady) return;
+    if (!user && offlineLockState) {
+      clearAppLockState();
+      setOfflineLockState(null);
+    }
+  }, [authReady, user, offlineLockState]);
+
+  useEffect(() => {
+    if (!isAdmin || !user?.email) {
+      setHasOfflineUnlock(false);
+      return;
+    }
+    setHasOfflineUnlock(hasOfflineUnlockForAccount(user.uid, user.email));
+  }, [isAdmin, user?.uid, user?.email]);
+
+  const handleLockForOffline = () => {
+    if (!user?.uid || !user?.email || !hasOfflineUnlock) return;
+    setIsSignOutModalOpen(false);
+    setIsExportModalOpen(false);
+    setIsPrintModalOpen(false);
+    setIsEmployeeModalOpen(false);
+    setIsAdminModalOpen(false);
+    setIsProfileModalOpen(false);
+    setIsAdminSettingsModalOpen(false);
+    setFullCardScannerState({ open: false, targetEmployee: null });
+    const nextLock = setAppLockState({ uid: user.uid, email: user.email });
+    setOfflineLockState(nextLock);
+  };
+
+  const handleOfflineUnlocked = () => {
+    clearAppLockState();
+    setOfflineLockState(null);
+  };
 
   const hasEmployeeNameSessionRef = useRef(Boolean(employeeNameSession));
   hasEmployeeNameSessionRef.current = Boolean(employeeNameSession);
@@ -2125,6 +2174,38 @@ function NfaLeaveCardApp({
     );
   }
 
+  const isLockedForOffline = Boolean(
+    user &&
+      isEmailVerified &&
+      isAdmin &&
+      offlineLockState?.locked &&
+      offlineLockState.uid === user.uid &&
+      normalizeEmail(offlineLockState.email) === normalizeEmail(user.email),
+  );
+
+  if (isLockedForOffline && user && user.email) {
+    return (
+      <>
+        <OfflineUnlockGate
+          expectedUid={user.uid}
+          expectedEmail={user.email}
+          isOnline={isOnline}
+          onUnlocked={handleOfflineUnlocked}
+          onSignOut={requestSignOut}
+        />
+        <SignOutConfirmModal
+          isOpen={isSignOutModalOpen}
+          userEmail={user.email}
+          isSigningOut={isSigningOut}
+          pendingWriteCount={pendingWriteCount}
+          isOnline={isOnline}
+          onCancel={() => setIsSignOutModalOpen(false)}
+          onConfirm={() => void handleConfirmSignOut()}
+        />
+      </>
+    );
+  }
+
   const canViewEmployees = isAdmin || (isReadOnlyEmployee && employees.length > 1);
   const showMobileBottomNav = isAdmin || (isReadOnlyEmployee && canViewEmployees);
   const headerAvatarSrc = getSafeAvatarSrc(resolvedProfile.customPhotoURL, user?.photoURL);
@@ -2572,6 +2653,7 @@ function NfaLeaveCardApp({
             onClose={() => setIsAdminSettingsModalOpen(false)}
             onSaveProfile={handleSaveAdminSettings}
             onOpenManageAdmins={() => setIsAdminModalOpen(true)}
+            onOfflineUnlockChange={setHasOfflineUnlock}
           />
 
           <FullLeaveCardScannerModal
@@ -2637,6 +2719,8 @@ function NfaLeaveCardApp({
         isSigningOut={isSigningOut}
         pendingWriteCount={isAdmin ? pendingWriteCount : 0}
         isOnline={isOnline}
+        canLockOffline={isAdmin && hasOfflineUnlock}
+        onLockOffline={handleLockForOffline}
         onCancel={() => setIsSignOutModalOpen(false)}
         onConfirm={() => void handleConfirmSignOut()}
       />

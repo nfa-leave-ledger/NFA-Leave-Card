@@ -14,17 +14,26 @@ import {
   Eye,
   EyeOff,
   KeyRound,
+  Lock,
   Mail,
   Phone,
   RotateCcw,
   Save,
   Shield,
+  Trash2,
   User as UserIcon,
   X,
 } from 'lucide-react';
 import type { AdminRecord, UserProfile } from '../types/leave';
 import { formatFirebaseAuthError } from '../utils/authHelpers';
 import { auth, googleProvider } from '../utils/firebase';
+import {
+  hasOfflineUnlockForAccount,
+  isOfflineUnlockSupported,
+  removeOfflineUnlockForEmail,
+  saveOfflineUnlockCredential,
+  validateOfflinePasscodeInput,
+} from '../utils/offlineUnlock';
 import {
   CONTACT_NUMBER_MAX_LENGTH,
   compressProfileImageFile,
@@ -46,6 +55,7 @@ interface AdminSettingsModalProps {
     contactNumber: string;
   }) => Promise<void>;
   onOpenManageAdmins: () => void;
+  onOfflineUnlockChange?: (enabled: boolean) => void;
 }
 
 type SettingsTab = 'profile' | 'credentials';
@@ -59,6 +69,7 @@ export function AdminSettingsModal({
   onClose,
   onSaveProfile,
   onOpenManageAdmins,
+  onOfflineUnlockChange,
 }: AdminSettingsModalProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>('profile');
 
@@ -75,6 +86,14 @@ export function AdminSettingsModal({
   const [showCurrentPassword, setShowCurrentPassword] = useState(false);
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [isUpdatingCreds, setIsUpdatingCreds] = useState(false);
+
+  // Offline Unlock (this device) fields
+  const [offlinePasscode, setOfflinePasscode] = useState('');
+  const [confirmOfflinePasscode, setConfirmOfflinePasscode] = useState('');
+  const [showOfflinePasscode, setShowOfflinePasscode] = useState(false);
+  const [isSavingOfflineUnlock, setIsSavingOfflineUnlock] = useState(false);
+  const [offlineUnlockEnabled, setOfflineUnlockEnabled] = useState(false);
+  const offlineSupported = isOfflineUnlockSupported();
 
   const [error, setError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -113,7 +132,12 @@ export function AdminSettingsModal({
     setStatusMessage(null);
     setIsProcessingImage(false);
     setIsUpdatingCreds(false);
-  }, [isOpen, profile]);
+    setOfflinePasscode('');
+    setConfirmOfflinePasscode('');
+    setShowOfflinePasscode(false);
+    setIsSavingOfflineUnlock(false);
+    setOfflineUnlockEnabled(hasOfflineUnlockForAccount(user.uid, profile.email));
+  }, [isOpen, profile, user.uid]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -260,6 +284,52 @@ export function AdminSettingsModal({
     } finally {
       setIsUpdatingCreds(false);
     }
+  };
+
+  const handleSaveOfflineUnlock = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setStatusMessage(null);
+    const validationErr = validateOfflinePasscodeInput(
+      offlinePasscode,
+      confirmOfflinePasscode,
+    );
+    if (validationErr) {
+      setError(validationErr);
+      return;
+    }
+    setIsSavingOfflineUnlock(true);
+    try {
+      await saveOfflineUnlockCredential({
+        uid: user.uid,
+        email: profile.email,
+        displayName: profile.displayName,
+        passcode: offlinePasscode,
+      });
+      setOfflineUnlockEnabled(true);
+      setOfflinePasscode('');
+      setConfirmOfflinePasscode('');
+      onOfflineUnlockChange?.(true);
+      setStatusMessage(
+        'Offline Unlock is enabled on this device. You can now use "Lock Offline" and unlock with your Admin Email and Offline PIN/password—no Gmail needed.',
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Unable to save Offline Unlock on this device.',
+      );
+    } finally {
+      setIsSavingOfflineUnlock(false);
+    }
+  };
+
+  const handleRemoveOfflineUnlock = () => {
+    removeOfflineUnlockForEmail(profile.email);
+    setOfflineUnlockEnabled(false);
+    setOfflinePasscode('');
+    setConfirmOfflinePasscode('');
+    setError(null);
+    onOfflineUnlockChange?.(false);
+    setStatusMessage('Offline Unlock was removed from this device.');
   };
 
   return (
@@ -660,6 +730,134 @@ export function AdminSettingsModal({
                     </span>
                   </button>
                 </div>
+              </form>
+
+              {/* Local Offline Unlock Section */}
+              <form
+                onSubmit={(e) => void handleSaveOfflineUnlock(e)}
+                noValidate
+                data-testid="offline-unlock-settings-form"
+                className="pt-4 border-t border-slate-200 space-y-3"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
+                    <Lock className="w-4 h-4 text-[#1E3A5F] shrink-0" aria-hidden="true" />
+                    <span>Offline Unlock (This Device)</span>
+                  </div>
+                  <span
+                    data-testid="offline-unlock-status"
+                    className={`text-[11px] font-semibold shrink-0 ${
+                      offlineUnlockEnabled ? 'text-emerald-700' : 'text-slate-500'
+                    }`}
+                  >
+                    {offlineUnlockEnabled ? 'Enabled' : 'Not set up'}
+                  </span>
+                </div>
+
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  Set a local PIN or password for <strong className="font-semibold text-slate-800">{profile.email}</strong> so you can lock the app and unlock it later without internet or Gmail. Your leave cards stay saved locally and sync once back online.
+                </p>
+
+                {!offlineSupported ? (
+                  <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-3 py-2">
+                    This browser does not support encrypted offline unlock.
+                  </p>
+                ) : (
+                  <>
+                    <div>
+                      <label
+                        htmlFor="offline-unlock-new-pin"
+                        className="block text-xs font-medium text-slate-700 mb-1"
+                      >
+                        {offlineUnlockEnabled ? 'New Offline PIN / Password' : 'Offline PIN / Password'}
+                      </label>
+                      <div className="relative">
+                        <input
+                          id="offline-unlock-new-pin"
+                          data-testid="offline-unlock-new-pin"
+                          type={showOfflinePasscode ? 'text' : 'password'}
+                          autoComplete="new-password"
+                          value={offlinePasscode}
+                          onChange={(e) => {
+                            setOfflinePasscode(e.target.value);
+                            if (error) setError(null);
+                          }}
+                          placeholder="Minimum 6 characters"
+                          className="w-full pl-3 pr-10 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowOfflinePasscode((prev) => !prev)}
+                          aria-label={
+                            showOfflinePasscode ? 'Hide offline PIN' : 'Show offline PIN'
+                          }
+                          className="absolute inset-y-0 right-1.5 my-auto h-7 w-7 inline-flex items-center justify-center text-slate-400 hover:text-slate-700 rounded cursor-pointer"
+                        >
+                          {showOfflinePasscode ? (
+                            <EyeOff className="w-4 h-4" aria-hidden="true" />
+                          ) : (
+                            <Eye className="w-4 h-4" aria-hidden="true" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="offline-unlock-confirm-pin"
+                        className="block text-xs font-medium text-slate-700 mb-1"
+                      >
+                        Confirm Offline PIN / Password
+                      </label>
+                      <input
+                        id="offline-unlock-confirm-pin"
+                        data-testid="offline-unlock-confirm-pin"
+                        type={showOfflinePasscode ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        value={confirmOfflinePasscode}
+                        onChange={(e) => {
+                          setConfirmOfflinePasscode(e.target.value);
+                          if (error) setError(null);
+                        }}
+                        placeholder="Re-enter offline PIN or password"
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      {offlineUnlockEnabled ? (
+                        <button
+                          type="button"
+                          onClick={handleRemoveOfflineUnlock}
+                          disabled={isSavingOfflineUnlock}
+                          data-testid="remove-offline-unlock-button"
+                          className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-md hover:bg-red-50 disabled:opacity-60 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Remove</span>
+                        </button>
+                      ) : (
+                        <span />
+                      )}
+
+                      <button
+                        type="submit"
+                        disabled={isSavingOfflineUnlock}
+                        data-testid="save-offline-unlock-button"
+                        className="inline-flex items-center gap-1.5 min-h-[38px] px-4 py-1.5 text-xs font-semibold text-white bg-[#1E3A5F] rounded-md hover:bg-[#294973] disabled:opacity-60 cursor-pointer"
+                      >
+                        <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>
+                          {isSavingOfflineUnlock
+                            ? 'Saving...'
+                            : offlineUnlockEnabled
+                              ? 'Update Offline Unlock'
+                              : 'Enable Offline Unlock'}
+                        </span>
+                      </button>
+                    </div>
+                  </>
+                )}
               </form>
             </div>
           )}
