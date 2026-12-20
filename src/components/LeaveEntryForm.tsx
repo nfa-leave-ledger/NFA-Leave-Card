@@ -19,6 +19,7 @@ import {
   calculateWorkingLeaveDays,
   formatHolidayShortDate,
 } from '../utils/philippineHolidays';
+import { PhilippineHolidayDatePicker } from './PhilippineHolidayDatePicker';
 
 interface LeaveEntryFormProps {
   currentVlBalance: number;
@@ -318,12 +319,12 @@ export function LeaveEntryForm({
               <label htmlFor="leave-start-date" className="block text-xs font-medium text-slate-700 mb-1">
                 Start Date
               </label>
-              <input
+              <PhilippineHolidayDatePicker
                 id="leave-start-date"
-                type="date"
+                ariaLabel="Start Date"
                 value={activeSchedule.startDate}
-                onChange={(e) => handleStartDateChange(e.target.value)}
-                className="w-full min-w-0 px-3 py-1.5 text-sm font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
+                onChange={handleStartDateChange}
+                align="left"
               />
             </div>
 
@@ -331,13 +332,13 @@ export function LeaveEntryForm({
               <label htmlFor="leave-end-date" className="block text-xs font-medium text-slate-700 mb-1">
                 End Date
               </label>
-              <input
+              <PhilippineHolidayDatePicker
                 id="leave-end-date"
-                type="date"
-                min={activeSchedule.startDate || undefined}
+                ariaLabel="End Date"
                 value={activeSchedule.endDate}
-                onChange={(e) => handleEndDateChange(e.target.value)}
-                className="w-full min-w-0 px-3 py-1.5 text-sm font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
+                min={activeSchedule.startDate || undefined}
+                onChange={handleEndDateChange}
+                align="right"
               />
             </div>
 

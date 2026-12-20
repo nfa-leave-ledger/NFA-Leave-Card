@@ -225,6 +225,22 @@ export function getPhilippineHolidaysForYear(year: number): PhilippineHoliday[] 
   return computeFallbackHolidaysForYear(year);
 }
 
+/** Returns Philippine holidays falling in the given year and 0-based monthIndex. */
+export function getPhilippineHolidaysForMonth(
+  year: number,
+  monthIndex: number,
+): PhilippineHoliday[] {
+  if (!Number.isInteger(year) || !Number.isInteger(monthIndex) || monthIndex < 0 || monthIndex > 11) {
+    return [];
+  }
+  const prefix = `${String(year).padStart(4, '0')}-${String(monthIndex + 1).padStart(2, '0')}-`;
+  return getPhilippineHolidaysForYear(year).filter((holiday) => holiday.date.startsWith(prefix));
+}
+
+export function formatHolidayKindLabel(kind: PhilippineHolidayKind): string {
+  return kind === 'regular' ? 'Regular Holiday' : 'Special (Non-Working)';
+}
+
 function getHolidayMapForYear(year: number): Map<string, PhilippineHoliday> {
   const cached = holidayMapCache.get(year);
   if (cached) return cached;

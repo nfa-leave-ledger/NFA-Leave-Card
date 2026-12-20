@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   calculateWorkingLeaveDays,
+  formatHolidayKindLabel,
   formatHolidayShortDate,
   getPhilippineHolidayForDate,
+  getPhilippineHolidaysForMonth,
   getPhilippineHolidaysForYear,
   isWeekendIsoDate,
 } from './philippineHolidays.ts';
@@ -109,4 +111,24 @@ test('calculateWorkingLeaveDays excludes weekends and Philippine holidays withou
   // Invalid / reversed range
   assert.equal(calculateWorkingLeaveDays('2026-05-10', '2026-05-05').workingDays, 0);
   assert.equal(formatHolidayShortDate('2026-04-02'), 'Apr 2');
+});
+
+test('getPhilippineHolidaysForMonth and formatHolidayKindLabel return accurate monthly lists', () => {
+  const june2026 = getPhilippineHolidaysForMonth(2026, 5);
+  assert.deepEqual(
+    june2026.map((h) => `${h.date}:${h.name}`),
+    ['2026-06-12:Independence Day'],
+  );
+
+  const dec2026 = getPhilippineHolidaysForMonth(2026, 11);
+  assert.equal(dec2026.length, 5);
+  assert.equal(dec2026[0].name, 'Feast of the Immaculate Conception');
+  assert.equal(dec2026[2].name, 'Christmas Day');
+  assert.equal(formatHolidayKindLabel('regular'), 'Regular Holiday');
+  assert.equal(formatHolidayKindLabel('special_non_working'), 'Special (Non-Working)');
+
+  // July and September 2026 have no proclaimed holidays
+  assert.equal(getPhilippineHolidaysForMonth(2026, 6).length, 0);
+  assert.equal(getPhilippineHolidaysForMonth(2026, 8).length, 0);
+  assert.equal(getPhilippineHolidaysForMonth(2026, 12).length, 0);
 });
