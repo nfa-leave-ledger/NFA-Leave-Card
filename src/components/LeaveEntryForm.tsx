@@ -11,6 +11,7 @@ import {
 import {
   LEAVE_PRESET_OPTIONS,
   formatPresetParticulars,
+  getAutoLeaveDeductions,
   getLeavePresetById,
   parseIsoDateParts,
   type LeavePresetOption,
@@ -81,6 +82,7 @@ export function LeaveEntryForm({
     syncYearAndPeriod: boolean,
   ) => {
     const startParts = parseIsoDateParts(schedule.startDate);
+    const autoDeductions = getAutoLeaveDeductions(preset, schedule.days);
 
     setForm((prev) => ({
       ...prev,
@@ -92,11 +94,16 @@ export function LeaveEntryForm({
         schedule.endDate,
         schedule.days,
       ),
+      vlDeduction: autoDeductions.vlDeduction,
+      slDeduction: autoDeductions.slDeduction,
     }));
 
-    if (syncYearAndPeriod && startParts) {
-      setErrors((prev) => ({ ...prev, year: '', period: '' }));
-    }
+    setErrors((prev) => ({
+      ...prev,
+      ...(syncYearAndPeriod && startParts ? { year: '', period: '' } : {}),
+      vlDeduction: '',
+      slDeduction: '',
+    }));
   };
 
   const handleSelectPreset = (nextPresetId: string) => {
@@ -256,7 +263,7 @@ export function LeaveEntryForm({
         <div className="min-w-0">
           <h2 className="text-sm font-semibold text-slate-900">Record Leave Entry</h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Select a leave preset and dates — Year, Period, and working days fill automatically (weekends and Philippine holidays excluded).
+            Select a leave preset and dates — Year, Period, working days, and Absence Undertime fill automatically (weekends and Philippine holidays excluded).
           </p>
         </div>
 

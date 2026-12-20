@@ -118,3 +118,20 @@ export function formatPresetParticulars(
 
   return parts.length > 0 ? `${base} (${parts.join(', ')})` : base;
 }
+
+export function getAutoLeaveDeductions(
+  preset: LeavePresetOption,
+  daysRaw: string,
+): { vlDeduction: string; slDeduction: string } {
+  const trimmed = daysRaw.trim();
+  const parsed = trimmed === '' ? 0 : Number(trimmed);
+  const daysValue = Number.isFinite(parsed) && parsed > 0 ? String(parsed) : '0';
+
+  if (preset.deductFrom === 'vl') {
+    return { vlDeduction: daysValue, slDeduction: '0' };
+  }
+  if (preset.deductFrom === 'sl') {
+    return { vlDeduction: '0', slDeduction: daysValue };
+  }
+  return { vlDeduction: '0', slDeduction: '0' };
+}

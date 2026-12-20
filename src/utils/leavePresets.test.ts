@@ -5,6 +5,7 @@ import {
   addDaysToIsoDate,
   calculateInclusiveLeaveDays,
   formatPresetParticulars,
+  getAutoLeaveDeductions,
   getLeavePresetById,
   getPresetCodeOrLabel,
   parseIsoDateParts,
@@ -59,4 +60,21 @@ test('formatPresetParticulars formats code/label with optional date range and da
   assert.equal(formatPresetParticulars(sl, '2026-05-04', '2026-05-06', '3'), 'SL (05/04–05/06, 3 days)');
   assert.equal(formatPresetParticulars(solo, '2026-06-10', '2026-06-10', '1'), 'Solo Parent Leave (06/10, 1 day)');
   assert.equal(formatPresetParticulars(lcTardi, '', '', ''), 'LC/Tardi');
+});
+
+test('getAutoLeaveDeductions populates the matching VL or SL deduction field from working days', () => {
+  const vl = getLeavePresetById('vacation-leave');
+  const fl = getLeavePresetById('mandatory-force-leave');
+  const sl = getLeavePresetById('sick-leave');
+  const spl = getLeavePresetById('special-privilege-leave');
+  const ml = getLeavePresetById('maternity-leave');
+
+  assert.deepEqual(getAutoLeaveDeductions(vl, '3'), { vlDeduction: '3', slDeduction: '0' });
+  assert.deepEqual(getAutoLeaveDeductions(fl, '2'), { vlDeduction: '2', slDeduction: '0' });
+  assert.deepEqual(getAutoLeaveDeductions(sl, '4'), { vlDeduction: '0', slDeduction: '4' });
+  assert.deepEqual(getAutoLeaveDeductions(spl, '2'), { vlDeduction: '0', slDeduction: '0' });
+  assert.deepEqual(getAutoLeaveDeductions(ml, '10'), { vlDeduction: '0', slDeduction: '0' });
+  assert.deepEqual(getAutoLeaveDeductions(vl, ''), { vlDeduction: '0', slDeduction: '0' });
+  assert.deepEqual(getAutoLeaveDeductions(sl, '0'), { vlDeduction: '0', slDeduction: '0' });
+  assert.deepEqual(getAutoLeaveDeductions(vl, '-1'), { vlDeduction: '0', slDeduction: '0' });
 });
