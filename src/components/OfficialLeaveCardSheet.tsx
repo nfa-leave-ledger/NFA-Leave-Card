@@ -210,41 +210,41 @@ function SingleLeaveCardSheet({
       </header>
 
       {/* 2x3 Inline Fill-in-the-Blank Metadata Lines */}
-      <div className="grid grid-cols-1 sm:grid-cols-12 gap-x-3 gap-y-1.5 mb-1.5 text-[11px]">
-        <div className="sm:col-span-5 flex items-baseline gap-1.5 min-w-0">
+      <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1.2fr)_minmax(0,0.95fr)_minmax(0,1.35fr)] print:grid-cols-[minmax(0,1.2fr)_minmax(0,0.95fr)_minmax(0,1.35fr)] gap-x-3 gap-y-1.5 mb-1.5 text-[11px]">
+        <div className="flex items-baseline gap-1.5 min-w-0">
           <span className="text-slate-800 shrink-0">Name</span>
-          <span className="flex-1 border-b border-slate-700 px-1.5 pb-0.5 font-semibold text-slate-900 truncate min-h-[16px]">
+          <span className="flex-1 border-b border-slate-700 px-1.5 pb-0.5 font-semibold text-slate-900 whitespace-normal break-words leading-tight min-h-[16px]">
             {employee.name}
           </span>
         </div>
-        <div className="sm:col-span-4 flex items-baseline gap-1.5 min-w-0">
+        <div className="flex items-baseline gap-1.5 min-w-0">
           <span className="text-slate-800 shrink-0">Employment Status</span>
-          <span className="flex-1 border-b border-slate-700 px-1.5 pb-0.5 font-semibold text-slate-900 truncate min-h-[16px]">
+          <span className="flex-1 border-b border-slate-700 px-1.5 pb-0.5 font-semibold text-slate-900 whitespace-normal break-words leading-tight min-h-[16px]">
             {employee.employmentStatus}
           </span>
         </div>
-        <div className="sm:col-span-3 flex items-baseline gap-1.5 min-w-0">
+        <div className="flex items-baseline gap-1.5 min-w-0">
           <span className="text-slate-800 shrink-0">Entrance to Duty</span>
-          <span className="flex-1 border-b border-slate-700 px-1.5 pb-0.5 font-semibold text-slate-900 truncate min-h-[16px]">
+          <span className="flex-1 border-b border-slate-700 px-1.5 pb-0.5 font-semibold text-slate-900 whitespace-normal break-words leading-tight min-h-[16px]">
             {employee.entranceToDuty}
           </span>
         </div>
 
-        <div className="sm:col-span-5 flex items-baseline gap-1.5 min-w-0">
+        <div className="flex items-baseline gap-1.5 min-w-0">
           <span className="text-slate-800 shrink-0">Position</span>
-          <span className="flex-1 border-b border-slate-700 px-1.5 pb-0.5 font-semibold text-slate-900 truncate min-h-[16px]">
+          <span className="flex-1 border-b border-slate-700 px-1.5 pb-0.5 font-semibold text-slate-900 whitespace-normal break-words leading-tight min-h-[16px]">
             {sheet.position}
           </span>
         </div>
-        <div className="sm:col-span-4 flex items-baseline gap-1.5 min-w-0">
+        <div className="flex items-baseline gap-1.5 min-w-0">
           <span className="text-slate-800 shrink-0">Civil Status</span>
-          <span className="flex-1 border-b border-slate-700 px-1.5 pb-0.5 font-semibold text-slate-900 truncate min-h-[16px]">
+          <span className="flex-1 border-b border-slate-700 px-1.5 pb-0.5 font-semibold text-slate-900 whitespace-normal break-words leading-tight min-h-[16px]">
             {sheet.civilStatus}
           </span>
         </div>
-        <div className="sm:col-span-3 flex items-baseline gap-1.5 min-w-0">
+        <div className="flex items-baseline gap-1.5 min-w-0">
           <span className="text-slate-800 shrink-0">Directorate/Office</span>
-          <span className="flex-1 border-b border-slate-700 px-1.5 pb-0.5 font-semibold text-slate-900 truncate min-h-[16px]">
+          <span className="flex-1 border-b border-slate-700 px-1.5 pb-0.5 font-semibold text-slate-900 whitespace-normal break-words leading-tight min-h-[16px]">
             {employee.directorateOffice}
           </span>
         </div>
@@ -265,18 +265,18 @@ function SingleLeaveCardSheet({
           className={`w-full min-w-[560px] md:min-w-0 print:min-w-0 border-collapse ${tableTextClass} border-x border-slate-900 border-t-2 border-b-2 table-fixed`}
         >
           <colgroup>
-            <col className="w-[7%]" />
-            <col className="w-[19%]" />
+            <col className="w-[8.5%]" />
+            <col className="w-[22.5%]" />
             <col className="w-[6.5%]" />
-            <col className="w-[8%]" />
             <col className="w-[7.5%]" />
-            <col className="w-[8%]" />
+            <col className="w-[7.5%]" />
             <col className="w-[7%]" />
+            <col className="w-[6%]" />
             <col className="w-[6.5%]" />
-            <col className="w-[8%]" />
             <col className="w-[7.5%]" />
-            <col className="w-[8%]" />
+            <col className="w-[7.5%]" />
             <col className="w-[7%]" />
+            <col className="w-[6%]" />
           </colgroup>
           <thead>
             <tr className="bg-white text-slate-900">
@@ -390,40 +390,40 @@ function SingleLeaveCardSheet({
                         : '';
                 return (
                   <tr key={item.key} className={`${rowHeightClass} ${kindClass}`}>
-                    <td className="border border-slate-700 px-1 py-0.5 text-center font-mono tabular-nums whitespace-nowrap truncate">
+                    <td className="border border-slate-700 px-1 py-0.5 text-center font-mono tabular-nums break-words leading-tight">
                       {item.row.period}
                     </td>
-                    <td className="border border-slate-700 px-1.5 py-0.5 text-left truncate">
+                    <td className="border border-slate-700 px-1.5 py-0.5 text-left break-words leading-tight">
                       {item.row.particulars}
                     </td>
-                    <td className="border border-slate-700 px-1 py-0.5 text-center font-mono tabular-nums truncate">
+                    <td className="border border-slate-700 px-1 py-0.5 text-center font-mono tabular-nums break-words leading-tight">
                       {display.vlEarned}
                     </td>
-                    <td className="border border-slate-700 px-1 py-0.5 text-center font-mono tabular-nums truncate">
+                    <td className="border border-slate-700 px-1 py-0.5 text-center font-mono tabular-nums break-words leading-tight">
                       {display.vlDeduction}
                     </td>
-                    <td className="border border-slate-700 px-1 py-0.5 text-center font-mono font-bold tabular-nums truncate">
+                    <td className="border border-slate-700 px-1 py-0.5 text-center font-mono font-bold tabular-nums break-words leading-tight">
                       {display.vlBalance}
                     </td>
-                    <td className="border border-slate-700 px-1 py-0.5 text-center font-mono tabular-nums truncate">
+                    <td className="border border-slate-700 px-1 py-0.5 text-center font-mono tabular-nums break-words leading-tight">
                       {display.vlWopay}
                     </td>
-                    <td className="border border-slate-700 px-1 py-0.5 text-left truncate">
+                    <td className="border border-slate-700 px-1 py-0.5 text-left break-words leading-tight">
                       {display.vlRemarks}
                     </td>
-                    <td className="border border-slate-700 px-1 py-0.5 text-center font-mono tabular-nums truncate">
+                    <td className="border border-slate-700 px-1 py-0.5 text-center font-mono tabular-nums break-words leading-tight">
                       {display.slEarned}
                     </td>
-                    <td className="border border-slate-700 px-1 py-0.5 text-center font-mono tabular-nums truncate">
+                    <td className="border border-slate-700 px-1 py-0.5 text-center font-mono tabular-nums break-words leading-tight">
                       {display.slDeduction}
                     </td>
-                    <td className="border border-slate-700 px-1 py-0.5 text-center font-mono font-bold tabular-nums truncate">
+                    <td className="border border-slate-700 px-1 py-0.5 text-center font-mono font-bold tabular-nums break-words leading-tight">
                       {display.slBalance}
                     </td>
-                    <td className="border border-slate-700 px-1 py-0.5 text-center font-mono tabular-nums truncate">
+                    <td className="border border-slate-700 px-1 py-0.5 text-center font-mono tabular-nums break-words leading-tight">
                       {display.slWopay}
                     </td>
-                    <td className="border border-slate-700 px-1 py-0.5 text-left truncate">
+                    <td className="border border-slate-700 px-1 py-0.5 text-left break-words leading-tight">
                       {display.slRemarks}
                     </td>
                   </tr>

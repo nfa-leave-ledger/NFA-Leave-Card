@@ -248,18 +248,18 @@ export function buildLeaveCardHtml(
 
     <table>
       <colgroup>
-        <col style="width: 7%;" />
-        <col style="width: 19%;" />
+        <col style="width: 8.5%;" />
+        <col style="width: 22.5%;" />
         <col style="width: 6.5%;" />
-        <col style="width: 8%;" />
         <col style="width: 7.5%;" />
-        <col style="width: 8%;" />
+        <col style="width: 7.5%;" />
         <col style="width: 7%;" />
+        <col style="width: 6%;" />
         <col style="width: 6.5%;" />
-        <col style="width: 8%;" />
         <col style="width: 7.5%;" />
-        <col style="width: 8%;" />
+        <col style="width: 7.5%;" />
         <col style="width: 7%;" />
+        <col style="width: 6%;" />
       </colgroup>
       <thead>
         <tr class="group-head">
@@ -381,7 +381,7 @@ export function buildLeaveCardHtml(
     }
     .meta-grid {
       display: grid;
-      grid-template-columns: 1.35fr 1.15fr 1fr;
+      grid-template-columns: 1.2fr 0.95fr 1.35fr;
       gap: 6px 10px;
       margin-bottom: 4px;
       font-size: 10.5px;
@@ -404,9 +404,8 @@ export function buildLeaveCardHtml(
       font-weight: 600;
       color: #111827;
       min-height: 14px;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
+      line-height: 1.2;
+      word-break: break-word;
     }
     .prev-positions {
       margin: 0 0 4px;
@@ -454,14 +453,14 @@ export function buildLeaveCardHtml(
       text-align: center;
       font-family: "Courier New", monospace;
       font-variant-numeric: tabular-nums;
-      white-space: nowrap;
+      line-height: 1.15;
+      word-break: break-word;
     }
     .part-cell {
       text-align: left;
       padding-left: 6px;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
+      line-height: 1.15;
+      word-break: break-word;
     }
     .num-cell {
       text-align: center;
