@@ -1,11 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Check, Pencil, Trash2, X } from 'lucide-react';
 import type {
+  CivilStatusHistoryEntry,
   ComputedLeaveRow,
   LeaveEntry,
   LeaveRowKind,
   PositionHistoryEntry,
 } from '../types/leave';
+import {
+  getCivilStatusTransitionsByYear,
+  type CivilStatusTransition,
+} from '../utils/civilStatusHistory';
 import {
   formatLeaveBalance,
   formatLeaveDelta,
@@ -26,6 +31,8 @@ interface LeaveLedgerTableProps {
   rows: ComputedLeaveRow[];
   currentPosition?: string;
   positionHistory?: PositionHistoryEntry[];
+  currentCivilStatus?: string;
+  civilStatusHistory?: CivilStatusHistoryEntry[];
   readOnly?: boolean;
   onUpdateEntry: (id: string, updated: Omit<LeaveEntry, 'id' | 'createdAt'>) => void;
   onDeleteEntry: (id: string) => void;
@@ -55,6 +62,8 @@ export function LeaveLedgerTable({
   rows,
   currentPosition = '',
   positionHistory,
+  currentCivilStatus = '',
+  civilStatusHistory,
   readOnly = false,
   onUpdateEntry,
   onDeleteEntry,
@@ -66,6 +75,10 @@ export function LeaveLedgerTable({
   const transitionsByYear = useMemo(
     () => getPositionTransitionsByYear(currentPosition, positionHistory),
     [currentPosition, positionHistory],
+  );
+  const civilStatusTransitionsByYear = useMemo(
+    () => getCivilStatusTransitionsByYear(currentCivilStatus, civilStatusHistory),
+    [currentCivilStatus, civilStatusHistory],
   );
 
   useEffect(() => {
@@ -339,6 +352,9 @@ export function LeaveLedgerTable({
                 const yearTransitions = showYearBanner
                   ? (transitionsByYear[normalizedBannerYear] ?? [])
                   : [];
+                const yearCivilStatusTransitions = showYearBanner
+                  ? (civilStatusTransitionsByYear[normalizedBannerYear] ?? [])
+                  : [];
 
                 return (
                   <FragmentRow
@@ -347,6 +363,7 @@ export function LeaveLedgerTable({
                     readOnly={readOnly}
                     showYearBanner={showYearBanner}
                     yearTransitions={yearTransitions}
+                    yearCivilStatusTransitions={yearCivilStatusTransitions}
                     isEditing={isEditing}
                     draft={draft}
                     editVlPreview={editVlPreview}
@@ -460,6 +477,7 @@ interface FragmentRowProps {
   readOnly: boolean;
   showYearBanner: boolean;
   yearTransitions: PositionTransition[];
+  yearCivilStatusTransitions: CivilStatusTransition[];
   isEditing: boolean;
   draft: EditDraft | null;
   editVlPreview: number;
@@ -476,6 +494,7 @@ function FragmentRow({
   readOnly,
   showYearBanner,
   yearTransitions,
+  yearCivilStatusTransitions,
   isEditing,
   draft,
   editVlPreview,
@@ -522,6 +541,24 @@ function FragmentRow({
                   </span>
                   <span>
                     Position changed: {transition.fromPosition} &rarr; {transition.toPosition}
+                    {transition.effectiveDate && transition.effectiveDate !== transition.year
+                      ? ` (${transition.effectiveDate})`
+                      : ''}
+                  </span>
+                </span>
+              ))}
+              {yearCivilStatusTransitions.map((transition, idx) => (
+                <span
+                  key={`civil-${transition.year}-${idx}`}
+                  data-testid={`civil-status-transition-${transition.year}`}
+                  className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#1E3A5F]"
+                >
+                  <span className="text-emerald-400" aria-hidden="true">
+                    ·
+                  </span>
+                  <span>
+                    Civil Status changed: {transition.fromCivilStatus} &rarr;{' '}
+                    {transition.toCivilStatus}
                     {transition.effectiveDate && transition.effectiveDate !== transition.year
                       ? ` (${transition.effectiveDate})`
                       : ''}

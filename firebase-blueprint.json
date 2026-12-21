@@ -265,6 +265,10 @@
           "maxLength": 60,
           "description": "Civil status of the employee."
         },
+        "civilStatusHistory": {
+          "type": "array",
+          "description": "Optional bounded chronological list (max 20) of CivilStatusHistoryEntry map objects recording prior and current civil statuses."
+        },
         "entranceToDuty": {
           "type": "string",
           "maxLength": 80,
@@ -354,6 +358,30 @@
         }
       },
       "required": ["position", "effectiveDate"]
+    },
+    "CivilStatusHistoryEntry": {
+      "title": "CivilStatusHistoryEntry",
+      "description": "Single chronological civil status record stored inside EmployeeCard.civilStatusHistory.",
+      "type": "object",
+      "properties": {
+        "civilStatus": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Civil status held during this period (e.g. Single, Married)."
+        },
+        "effectiveDate": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Effective year or date label as written on the card (e.g. 2015, November 2022), or empty string if unknown."
+        },
+        "cardNumber": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Optional leave card number where this civil status first appeared."
+        }
+      },
+      "required": ["civilStatus", "effectiveDate"]
     },
     "LeaveEntryRecord": {
       "title": "LeaveEntryRecord",

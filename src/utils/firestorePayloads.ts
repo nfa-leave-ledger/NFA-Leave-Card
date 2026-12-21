@@ -1,5 +1,6 @@
 import type {
   AdminRecord,
+  CivilStatusHistoryEntry,
   Employee,
   EmployeeSectionCode,
   LeaveEntry,
@@ -8,6 +9,10 @@ import type {
   UserAccessRole,
   UserProfile,
 } from '../types/leave';
+import {
+  MAX_CIVIL_STATUS_HISTORY_ENTRIES,
+  sanitizeCivilStatusHistory,
+} from './civilStatusHistory';
 import { roundLeave, sortEmployeesAlphabetically } from './leaveCalculator';
 import { parseScanBatchEntryId } from './leaveCardScanner';
 import {
@@ -48,6 +53,7 @@ export const BLUEPRINT_LIMITS = {
     positionHistoryMax: MAX_POSITION_HISTORY_ENTRIES,
     employmentStatusMax: 80,
     civilStatusMax: 60,
+    civilStatusHistoryMax: MAX_CIVIL_STATUS_HISTORY_ENTRIES,
     entranceToDutyMax: 80,
     directorateOfficeMax: 120,
   },
@@ -95,6 +101,7 @@ export interface EmployeeInputPayload {
   positionHistory?: PositionHistoryEntry[];
   employmentStatus: string;
   civilStatus: string;
+  civilStatusHistory?: CivilStatusHistoryEntry[];
   entranceToDuty: string;
   directorateOffice: string;
   section?: EmployeeSectionCode;
@@ -332,6 +339,10 @@ export function buildEmployeeUpdateFields(adminUid: string, data: EmployeeInputP
 
   const positionHistory =
     data.positionHistory !== undefined ? sanitizePositionHistory(data.positionHistory) : undefined;
+  const civilStatusHistory =
+    data.civilStatusHistory !== undefined
+      ? sanitizeCivilStatusHistory(data.civilStatusHistory)
+      : undefined;
 
   return {
     cardNumber: clampBoundedString(data.cardNumber, BLUEPRINT_LIMITS.employee.cardNumberMax),
@@ -344,6 +355,7 @@ export function buildEmployeeUpdateFields(adminUid: string, data: EmployeeInputP
       BLUEPRINT_LIMITS.employee.employmentStatusMax,
     ),
     civilStatus: clampBoundedString(data.civilStatus, BLUEPRINT_LIMITS.employee.civilStatusMax),
+    ...(civilStatusHistory !== undefined ? { civilStatusHistory } : {}),
     entranceToDuty: clampBoundedString(
       data.entranceToDuty,
       BLUEPRINT_LIMITS.employee.entranceToDutyMax,
@@ -555,6 +567,7 @@ export function mapStoredDocsToEmployees(
         : '';
 
     const positionHistory = sanitizePositionHistory(data.positionHistory);
+    const civilStatusHistory = sanitizeCivilStatusHistory(data.civilStatusHistory);
 
     return {
       id,
@@ -568,6 +581,7 @@ export function mapStoredDocsToEmployees(
       ...(positionHistory.length > 0 ? { positionHistory } : {}),
       employmentStatus: String(data.employmentStatus ?? ''),
       civilStatus: String(data.civilStatus ?? ''),
+      ...(civilStatusHistory.length > 0 ? { civilStatusHistory } : {}),
       entranceToDuty: String(data.entranceToDuty ?? ''),
       directorateOffice,
       section,

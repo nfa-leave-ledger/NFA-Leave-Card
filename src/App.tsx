@@ -65,6 +65,7 @@ import { usePwaInstallPrompt } from './hooks/usePwaInstallPrompt';
 import type {
   ActiveView,
   AdminRecord,
+  CivilStatusHistoryEntry,
   Employee,
   EmployeeSectionCode,
   LeaveEntry,
@@ -1539,6 +1540,7 @@ function NfaLeaveCardApp({
     positionHistory?: PositionHistoryEntry[];
     employmentStatus: string;
     civilStatus: string;
+    civilStatusHistory?: CivilStatusHistoryEntry[];
     entranceToDuty: string;
     directorateOffice: string;
     section: EmployeeSectionCode;
@@ -2560,6 +2562,8 @@ function NfaLeaveCardApp({
                   rows={computedRows}
                   currentPosition={selectedEmployee.position}
                   positionHistory={selectedEmployee.positionHistory}
+                  currentCivilStatus={selectedEmployee.civilStatus}
+                  civilStatusHistory={selectedEmployee.civilStatusHistory}
                   readOnly={!isAdmin}
                   onUpdateEntry={(entryId, data) => void handleUpdateEntry(entryId, data)}
                   onDeleteEntry={(entryId) => void handleDeleteEntry(entryId)}

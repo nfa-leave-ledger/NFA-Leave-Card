@@ -10,6 +10,10 @@ import {
   X,
 } from 'lucide-react';
 import type { Employee, LeaveBalanceSummary, UserProfile } from '../types/leave';
+import {
+  areCivilStatusesEquivalent,
+  getResolvedCivilStatusTimeline,
+} from '../utils/civilStatusHistory';
 import { formatLeaveBalance } from '../utils/leaveCalculator';
 import {
   arePositionsEquivalent,
@@ -68,6 +72,11 @@ export function EmployeeInfoModal({
   const maskedEmailHint = !emailAddress && employee.hasLinkedEmail ? employee.maskedLinkedEmail : '';
   const positionTimeline = getResolvedPositionTimeline(employee.position, employee.positionHistory);
   const showPositionTimeline = positionTimeline.length >= 2;
+  const civilStatusTimeline = getResolvedCivilStatusTimeline(
+    employee.civilStatus,
+    employee.civilStatusHistory,
+  );
+  const showCivilStatusTimeline = civilStatusTimeline.length >= 2;
 
   return (
     <div
@@ -236,6 +245,67 @@ export function EmployeeInfoModal({
                             }`}
                           >
                             {entry.position}
+                          </span>
+                          {(entry.cardNumber || isCurrent) && (
+                            <span className="block text-[10px] text-slate-500">
+                              {isCurrent && (
+                                <span className="font-semibold uppercase tracking-wide text-[#1E3A5F]">
+                                  Current
+                                </span>
+                              )}
+                              {isCurrent && entry.cardNumber ? ' · ' : ''}
+                              {entry.cardNumber ? `Card ${entry.cardNumber}` : ''}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      {entry.effectiveDate && (
+                        <span className="font-mono text-[11px] text-slate-600 tabular-nums shrink-0">
+                          {entry.effectiveDate}
+                        </span>
+                      )}
+                    </li>
+                  );
+                })}
+              </ol>
+            </div>
+          )}
+
+          {showCivilStatusTimeline && (
+            <div
+              data-testid="employee-info-civil-status-history"
+              className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2"
+            >
+              <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                Civil Status History
+              </h3>
+              <ol className="space-y-1.5">
+                {civilStatusTimeline.map((entry, idx) => {
+                  const isCurrent =
+                    idx === civilStatusTimeline.length - 1 &&
+                    (!employee.civilStatus ||
+                      areCivilStatusesEquivalent(entry.civilStatus, employee.civilStatus));
+                  return (
+                    <li
+                      key={`${entry.civilStatus}-${entry.effectiveDate}-${idx}`}
+                      className="flex items-start justify-between gap-3 text-xs"
+                    >
+                      <div className="flex items-start gap-2 min-w-0">
+                        <span
+                          aria-hidden="true"
+                          className={`mt-1.5 w-1.5 h-1.5 rounded-full shrink-0 ${
+                            isCurrent ? 'bg-[#1E3A5F]' : 'bg-slate-300'
+                          }`}
+                        />
+                        <div className="min-w-0">
+                          <span
+                            className={`block truncate ${
+                              isCurrent
+                                ? 'font-semibold text-slate-900'
+                                : 'font-medium text-slate-700'
+                            }`}
+                          >
+                            {entry.civilStatus}
                           </span>
                           {(entry.cardNumber || isCurrent) && (
                             <span className="block text-[10px] text-slate-500">

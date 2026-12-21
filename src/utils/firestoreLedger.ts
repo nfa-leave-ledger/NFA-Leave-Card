@@ -1349,6 +1349,9 @@ export async function createEmployeeInFirestore(
       : {}),
     employmentStatus: payload.employmentStatus,
     civilStatus: payload.civilStatus,
+    ...(payload.civilStatusHistory && payload.civilStatusHistory.length > 0
+      ? { civilStatusHistory: payload.civilStatusHistory }
+      : {}),
     entranceToDuty: payload.entranceToDuty,
     directorateOffice: payload.directorateOffice,
     section: payload.section,
@@ -1386,6 +1389,9 @@ export async function updateEmployeeInFirestore(
     ...(payload.positionHistory !== undefined ? { positionHistory: payload.positionHistory } : {}),
     employmentStatus: payload.employmentStatus,
     civilStatus: payload.civilStatus,
+    ...(payload.civilStatusHistory !== undefined
+      ? { civilStatusHistory: payload.civilStatusHistory }
+      : {}),
     entranceToDuty: payload.entranceToDuty,
     directorateOffice: payload.directorateOffice,
     section: payload.section,

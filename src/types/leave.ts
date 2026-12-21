@@ -37,6 +37,12 @@ export interface PositionHistoryEntry {
   cardNumber?: string;
 }
 
+export interface CivilStatusHistoryEntry {
+  civilStatus: string;
+  effectiveDate: string;
+  cardNumber?: string;
+}
+
 export interface Employee {
   id: string;
   cardNumber: string;
@@ -49,6 +55,7 @@ export interface Employee {
   positionHistory?: PositionHistoryEntry[];
   employmentStatus: string;
   civilStatus: string;
+  civilStatusHistory?: CivilStatusHistoryEntry[];
   entranceToDuty: string;
   directorateOffice: string;
   section?: EmployeeSectionCode;

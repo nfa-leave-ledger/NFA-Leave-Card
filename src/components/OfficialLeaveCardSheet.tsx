@@ -1,4 +1,5 @@
 import type { ComputedLeaveRow, Employee } from '../types/leave';
+import { formatPreviousCivilStatusesFull } from '../utils/civilStatusHistory';
 import { formatLeaveBalance, getLeaveRowDisplayValues } from '../utils/leaveCalculator';
 import { formatPreviousPositionsFull } from '../utils/positionHistory';
 import type { PrintFontSize } from '../utils/printOptions';
@@ -159,10 +160,16 @@ export function OfficialLeaveCardSheet({
             employee.position,
             employee.positionHistory,
           );
-          if (!previousPositions) return null;
+          const previousCivilStatuses = formatPreviousCivilStatusesFull(
+            employee.civilStatus,
+            employee.civilStatusHistory,
+          );
+          if (!previousPositions && !previousCivilStatuses) return null;
           return (
             <p className="sm:col-span-12 text-[9px] text-slate-600 leading-tight">
-              Previous Position(s): {previousPositions}
+              {previousPositions ? `Previous Position(s): ${previousPositions}` : ''}
+              {previousPositions && previousCivilStatuses ? ' · ' : ''}
+              {previousCivilStatuses ? `Previous Civil Status: ${previousCivilStatuses}` : ''}
             </p>
           );
         })()}

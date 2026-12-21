@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import type { ComputedLeaveRow, Employee } from '../types/leave';
+import { formatPreviousCivilStatusesFull } from './civilStatusHistory';
 import { formatLeaveBalance, getLeaveRowDisplayValues } from './leaveCalculator';
 import { NFA_LOGO_PNG_DATA_URL, buildNfaLogoHtmlSvg } from './nfaLogoAsset';
 import { formatPreviousPositionsFull } from './positionHistory';
@@ -44,6 +45,10 @@ export function buildLeaveCardCsv(
     employee.position,
     employee.positionHistory,
   );
+  const previousCivilStatuses = formatPreviousCivilStatusesFull(
+    employee.civilStatus,
+    employee.civilStatusHistory,
+  );
   const lines: string[][] = [
     ['NATIONAL FOOD AUTHORITY - EMPLOYEE\'S LEAVE CARD'],
     ['Card No.', employee.cardNumber || '', 'Name', employee.name],
@@ -61,6 +66,7 @@ export function buildLeaveCardCsv(
       'Directorate/Office',
       employee.directorateOffice,
       ...(previousPositions ? ['Previous Position(s)', previousPositions] : []),
+      ...(previousCivilStatuses ? ['Previous Civil Status', previousCivilStatuses] : []),
     ],
     [],
     [
@@ -423,9 +429,15 @@ export function buildLeaveCardHtml(
         employee.position,
         employee.positionHistory,
       );
-      return previousPositions
-        ? `<p class="prev-positions">Previous Position(s): ${escapeHtml(previousPositions)}</p>`
-        : '';
+      const previousCivilStatuses = formatPreviousCivilStatusesFull(
+        employee.civilStatus,
+        employee.civilStatusHistory,
+      );
+      const notes = [
+        previousPositions ? `Previous Position(s): ${escapeHtml(previousPositions)}` : '',
+        previousCivilStatuses ? `Previous Civil Status: ${escapeHtml(previousCivilStatuses)}` : '',
+      ].filter(Boolean);
+      return notes.length > 0 ? `<p class="prev-positions">${notes.join(' · ')}</p>` : '';
     })()}
 
     <table>
@@ -567,12 +579,20 @@ export function buildLeaveCardPdf(
     employee.position,
     employee.positionHistory,
   );
-  if (previousPositionsPdf) {
+  const previousCivilStatusesPdf = formatPreviousCivilStatusesFull(
+    employee.civilStatus,
+    employee.civilStatusHistory,
+  );
+  const prevHistoryParts = [
+    previousPositionsPdf ? `Previous Position(s): ${previousPositionsPdf}` : '',
+    previousCivilStatusesPdf ? `Previous Civil Status: ${previousCivilStatusesPdf}` : '',
+  ].filter(Boolean);
+  const prevHistoryPdf = prevHistoryParts.join('  ·  ');
+  if (prevHistoryPdf) {
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.2);
     doc.setTextColor(75, 85, 99);
-    const prevLine =
-      doc.splitTextToSize(`Previous Position(s): ${previousPositionsPdf}`, contentWidth)[0] || '';
+    const prevLine = doc.splitTextToSize(prevHistoryPdf, contentWidth)[0] || '';
     doc.text(prevLine, marginX, 105);
   }
 
@@ -646,7 +666,7 @@ export function buildLeaveCardPdf(
   }
 
   autoTable(doc, {
-    startY: previousPositionsPdf ? 112 : 102,
+    startY: prevHistoryPdf ? 112 : 102,
     margin: { left: marginX, right: marginX, bottom: 24 },
     tableWidth: contentWidth,
     theme: 'grid',

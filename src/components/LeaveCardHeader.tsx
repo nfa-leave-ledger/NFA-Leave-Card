@@ -1,6 +1,10 @@
 import { useState } from 'react';
 import { Download, Pencil, Printer, QrCode, ScanLine, Trash2, UserRound } from 'lucide-react';
 import type { Employee, LeaveBalanceSummary, UserProfile } from '../types/leave';
+import {
+  formatPreviousCivilStatusesFull,
+  formatPreviousCivilStatusesShort,
+} from '../utils/civilStatusHistory';
 import { formatLeaveBalance } from '../utils/leaveCalculator';
 import {
   formatPreviousPositionsFull,
@@ -49,6 +53,14 @@ export function LeaveCardHeader({
   const previousPositionFull = formatPreviousPositionsFull(
     employee.position,
     employee.positionHistory,
+  );
+  const previousCivilStatusShort = formatPreviousCivilStatusesShort(
+    employee.civilStatus,
+    employee.civilStatusHistory,
+  );
+  const previousCivilStatusFull = formatPreviousCivilStatusesFull(
+    employee.civilStatus,
+    employee.civilStatusHistory,
   );
 
   return (
@@ -240,7 +252,25 @@ export function LeaveCardHeader({
           </div>
           <div className="border-b border-slate-200 pb-1.5 min-w-0">
             <dt className="text-[11px] font-medium text-slate-500">Civil Status</dt>
-            <dd className="font-medium text-slate-900 mt-0.5 truncate">{employee.civilStatus || '—'}</dd>
+            <dd className="mt-0.5 min-w-0">
+              <span
+                className="block font-medium text-slate-900 truncate"
+                title={employee.civilStatus || 'Not specified'}
+              >
+                {employee.civilStatus || '—'}
+              </span>
+              {previousCivilStatusShort && (
+                <button
+                  type="button"
+                  onClick={() => setIsInfoModalOpen(true)}
+                  data-testid="previous-civil-status-summary"
+                  title={`Previous civil status: ${previousCivilStatusFull}`}
+                  className="mt-0.5 block max-w-full truncate text-left text-[11px] text-slate-500 hover:text-[#1E3A5F] hover:underline cursor-pointer"
+                >
+                  {previousCivilStatusShort}
+                </button>
+              )}
+            </dd>
           </div>
           <div className="border-b border-slate-200 pb-1.5 min-w-0">
             <dt className="text-[11px] font-medium text-slate-500">Directorate / Office</dt>

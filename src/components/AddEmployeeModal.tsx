@@ -1,11 +1,17 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Plus, ScanLine, X } from 'lucide-react';
 import type {
+  CivilStatusHistoryEntry,
   Employee,
   EmployeeFormInput,
   EmployeeSectionCode,
   PositionHistoryEntry,
 } from '../types/leave';
+import {
+  areCivilStatusesEquivalent,
+  reconcileFormCivilStatusHistory,
+  sanitizeCivilStatusHistory,
+} from '../utils/civilStatusHistory';
 import type { ScannedCredentialFields } from '../utils/credentialScanner';
 import { parseLeaveInput, validateEmployeeForm } from '../utils/leaveCalculator';
 import {
@@ -14,6 +20,7 @@ import {
   sanitizePositionHistory,
 } from '../utils/positionHistory';
 import { NFA_SECTIONS, normalizeSectionCode } from '../utils/sections';
+import { CivilStatusHistoryEditor } from './CivilStatusHistoryEditor';
 import { CredentialScannerModal } from './CredentialScannerModal';
 import { PositionHistoryEditor } from './PositionHistoryEditor';
 
@@ -31,6 +38,7 @@ interface AddEmployeeModalProps {
     positionHistory?: PositionHistoryEntry[];
     employmentStatus: string;
     civilStatus: string;
+    civilStatusHistory?: CivilStatusHistoryEntry[];
     entranceToDuty: string;
     directorateOffice: string;
     section: EmployeeSectionCode;
@@ -92,6 +100,14 @@ export function AddEmployeeModal({
   );
   const [preserveOriginalAsPrevious, setPreserveOriginalAsPrevious] = useState(true);
   const [newPositionEffectiveDate, setNewPositionEffectiveDate] = useState('');
+  const [civilStatusHistory, setCivilStatusHistory] = useState<CivilStatusHistoryEntry[]>(() =>
+    sanitizeCivilStatusHistory(editingEmployee?.civilStatusHistory ?? []),
+  );
+  const [showCivilStatusHistoryEditor, setShowCivilStatusHistoryEditor] = useState(
+    () => (editingEmployee?.civilStatusHistory?.length ?? 0) > 0,
+  );
+  const [preserveOriginalCivilStatus, setPreserveOriginalCivilStatus] = useState(true);
+  const [newCivilStatusEffectiveDate, setNewCivilStatusEffectiveDate] = useState('');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [isScannerOpen, setIsScannerOpen] = useState(false);
   const [scanSummary, setScanSummary] = useState<string | null>(null);
@@ -110,11 +126,18 @@ export function AddEmployeeModal({
     wasOpenRef.current = true;
     lastEditingIdRef.current = editingId;
     const initialHistory = sanitizePositionHistory(editingEmployee?.positionHistory ?? []);
+    const initialCivilStatusHistory = sanitizeCivilStatusHistory(
+      editingEmployee?.civilStatusHistory ?? [],
+    );
     setForm(getInitialFormState(editingEmployee, nextCardNumber));
     setPositionHistory(initialHistory);
     setShowHistoryEditor(initialHistory.length > 0);
     setPreserveOriginalAsPrevious(true);
     setNewPositionEffectiveDate('');
+    setCivilStatusHistory(initialCivilStatusHistory);
+    setShowCivilStatusHistoryEditor(initialCivilStatusHistory.length > 0);
+    setPreserveOriginalCivilStatus(true);
+    setNewCivilStatusEffectiveDate('');
     setErrors({});
     setIsScannerOpen(false);
     setScanSummary(null);
@@ -153,6 +176,18 @@ export function AddEmployeeModal({
       currentCardNumber: form.cardNumber.trim() || nextCardNumber,
     });
     const hadExistingHistory = (editingEmployee?.positionHistory?.length ?? 0) > 0;
+    const reconciledCivilStatusHistory = reconcileFormCivilStatusHistory({
+      currentCivilStatus: form.civilStatus,
+      originalCivilStatus: editingEmployee?.civilStatus,
+      originalEntranceToDuty: editingEmployee?.entranceToDuty || firstEntryYear,
+      originalCardNumber: editingEmployee?.cardNumber,
+      history: civilStatusHistory,
+      preserveOriginalAsPrevious: preserveOriginalCivilStatus,
+      newCivilStatusEffectiveDate,
+      currentCardNumber: form.cardNumber.trim() || nextCardNumber,
+    });
+    const hadExistingCivilStatusHistory =
+      (editingEmployee?.civilStatusHistory?.length ?? 0) > 0;
 
     onSave({
       cardNumber: form.cardNumber.trim() || nextCardNumber,
@@ -164,6 +199,9 @@ export function AddEmployeeModal({
         : {}),
       employmentStatus: form.employmentStatus.trim(),
       civilStatus: form.civilStatus.trim(),
+      ...(hadExistingCivilStatusHistory || reconciledCivilStatusHistory.length > 0
+        ? { civilStatusHistory: reconciledCivilStatusHistory }
+        : {}),
       entranceToDuty: form.entranceToDuty.trim(),
       directorateOffice: normalizedOffice,
       section: normalizeSectionCode(form.section, normalizedOffice),
@@ -537,6 +575,111 @@ export function AddEmployeeModal({
               <PositionHistoryEditor
                 entries={positionHistory}
                 onChange={setPositionHistory}
+                idPrefix="emp-modal"
+              />
+            )}
+          </div>
+
+          {(() => {
+            const originalCivilStatus = editingEmployee?.civilStatus.trim() ?? '';
+            const trimmedCurrent = form.civilStatus.trim();
+            const civilStatusChanged = Boolean(
+              originalCivilStatus &&
+                trimmedCurrent &&
+                !areCivilStatusesEquivalent(originalCivilStatus, trimmedCurrent),
+            );
+            const originalAlreadyInHistory =
+              civilStatusChanged &&
+              civilStatusHistory.some((entry) =>
+                areCivilStatusesEquivalent(entry.civilStatus, originalCivilStatus),
+              );
+
+            if (!civilStatusChanged) return null;
+
+            return (
+              <div
+                data-testid="edit-civil-status-change-prompt"
+                className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-md bg-slate-50 border border-[#1E3A5F]/20 text-xs"
+              >
+                {originalAlreadyInHistory ? (
+                  <p className="text-slate-700 font-medium">
+                    <span className="font-semibold text-[#1E3A5F]">{trimmedCurrent}</span> will be
+                    added to Civil Status History when you save.
+                  </p>
+                ) : (
+                  <label className="inline-flex items-center gap-2 text-slate-800 font-medium cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={preserveOriginalCivilStatus}
+                      onChange={(e) => setPreserveOriginalCivilStatus(e.target.checked)}
+                      data-testid="preserve-previous-civil-status-checkbox"
+                      className="rounded border-slate-300 text-[#1E3A5F] focus:ring-[#1E3A5F]"
+                    />
+                    <span>
+                      Keep <strong className="font-semibold">{originalCivilStatus}</strong> as a
+                      previous civil status
+                    </span>
+                  </label>
+                )}
+
+                {(preserveOriginalCivilStatus || originalAlreadyInHistory) && (
+                  <div className="flex items-center gap-2 shrink-0">
+                    <label
+                      htmlFor="emp-new-civil-date"
+                      className="text-[11px] font-medium text-slate-600 whitespace-nowrap"
+                    >
+                      Effective Year / Date
+                    </label>
+                    <input
+                      id="emp-new-civil-date"
+                      type="text"
+                      maxLength={40}
+                      value={newCivilStatusEffectiveDate}
+                      onChange={(e) => setNewCivilStatusEffectiveDate(e.target.value)}
+                      placeholder="e.g. Nov 2022"
+                      className="w-28 px-2.5 py-1 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-1 focus:ring-[#1E3A5F]/30 focus:border-[#1E3A5F]"
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          <div className="pt-4 border-t border-slate-200 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-semibold text-slate-700">Civil Status History</h3>
+                {showCivilStatusHistoryEditor && (
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    List civil statuses from oldest to current. Your current status is kept at the
+                    end automatically.
+                  </p>
+                )}
+              </div>
+              {!showCivilStatusHistoryEditor && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCivilStatusHistoryEditor(true);
+                    if (civilStatusHistory.length === 0) {
+                      setCivilStatusHistory([
+                        { civilStatus: '', effectiveDate: '', cardNumber: '' },
+                      ]);
+                    }
+                  }}
+                  data-testid="toggle-civil-status-history-button"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-[#1E3A5F] hover:text-[#294973] hover:underline cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Add previous or changed civil status</span>
+                </button>
+              )}
+            </div>
+
+            {showCivilStatusHistoryEditor && (
+              <CivilStatusHistoryEditor
+                entries={civilStatusHistory}
+                onChange={setCivilStatusHistory}
                 idPrefix="emp-modal"
               />
             )}

@@ -223,6 +223,40 @@ service cloud.firestore {
         (items.size() <= 19 || isValidPositionHistoryEntry(items[19]));
     }
 
+    function isValidCivilStatusHistoryEntry(entry) {
+      return entry is map &&
+        entry.keys().hasAll(['civilStatus', 'effectiveDate']) &&
+        entry.keys().hasOnly(['civilStatus', 'effectiveDate', 'cardNumber']) &&
+        isBoundedString(entry.civilStatus, 1, 60) &&
+        isBoundedString(entry.effectiveDate, 0, 40) &&
+        (!('cardNumber' in entry) || isBoundedString(entry.cardNumber, 0, 40));
+    }
+
+    function isValidCivilStatusHistoryList(items) {
+      return items is list &&
+        items.size() <= 20 &&
+        (items.size() <= 0 || isValidCivilStatusHistoryEntry(items[0])) &&
+        (items.size() <= 1 || isValidCivilStatusHistoryEntry(items[1])) &&
+        (items.size() <= 2 || isValidCivilStatusHistoryEntry(items[2])) &&
+        (items.size() <= 3 || isValidCivilStatusHistoryEntry(items[3])) &&
+        (items.size() <= 4 || isValidCivilStatusHistoryEntry(items[4])) &&
+        (items.size() <= 5 || isValidCivilStatusHistoryEntry(items[5])) &&
+        (items.size() <= 6 || isValidCivilStatusHistoryEntry(items[6])) &&
+        (items.size() <= 7 || isValidCivilStatusHistoryEntry(items[7])) &&
+        (items.size() <= 8 || isValidCivilStatusHistoryEntry(items[8])) &&
+        (items.size() <= 9 || isValidCivilStatusHistoryEntry(items[9])) &&
+        (items.size() <= 10 || isValidCivilStatusHistoryEntry(items[10])) &&
+        (items.size() <= 11 || isValidCivilStatusHistoryEntry(items[11])) &&
+        (items.size() <= 12 || isValidCivilStatusHistoryEntry(items[12])) &&
+        (items.size() <= 13 || isValidCivilStatusHistoryEntry(items[13])) &&
+        (items.size() <= 14 || isValidCivilStatusHistoryEntry(items[14])) &&
+        (items.size() <= 15 || isValidCivilStatusHistoryEntry(items[15])) &&
+        (items.size() <= 16 || isValidCivilStatusHistoryEntry(items[16])) &&
+        (items.size() <= 17 || isValidCivilStatusHistoryEntry(items[17])) &&
+        (items.size() <= 18 || isValidCivilStatusHistoryEntry(items[18])) &&
+        (items.size() <= 19 || isValidCivilStatusHistoryEntry(items[19]));
+    }
+
     function isValidEmployeeCard(data) {
       return data.keys().hasAll([
           'cardNumber',
@@ -249,6 +283,7 @@ service cloud.firestore {
           'positionHistory',
           'employmentStatus',
           'civilStatus',
+          'civilStatusHistory',
           'entranceToDuty',
           'directorateOffice',
           'section',
@@ -269,6 +304,7 @@ service cloud.firestore {
         (!('positionHistory' in data) || isValidPositionHistoryList(data.positionHistory)) &&
         isBoundedString(data.employmentStatus, 0, 80) &&
         isBoundedString(data.civilStatus, 0, 60) &&
+        (!('civilStatusHistory' in data) || isValidCivilStatusHistoryList(data.civilStatusHistory)) &&
         isBoundedString(data.entranceToDuty, 0, 80) &&
         isBoundedString(data.directorateOffice, 0, 120) &&
         (!('section' in data) || isValidEmployeeSection(data.section)) &&
@@ -672,6 +708,7 @@ service cloud.firestore {
               'positionHistory',
               'employmentStatus',
               'civilStatus',
+              'civilStatusHistory',
               'entranceToDuty',
               'directorateOffice',
               'section',
