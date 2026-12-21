@@ -8,6 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import type { ComputedLeaveRow, Employee } from '../types/leave';
+import { splitIntoLeaveCardSheets } from '../utils/leaveCardSheets';
 import {
   DEFAULT_PRINT_OPTIONS,
   buildPrintPageCss,
@@ -48,10 +49,13 @@ export function PrintLeaveCardModal({
 
   if (!isOpen) return null;
 
+  const sheetCount = splitIntoLeaveCardSheets(employee, rows).length;
   const marginMm = getMarginMm(options.margins);
-  const pageSummary = `${getPaperLabel(options.paperSize)} · ${
-    options.orientation === 'portrait' ? 'Portrait' : 'Landscape'
-  } · ${marginMm} mm margins · ${options.copies} ${options.copies === 1 ? 'copy' : 'copies'}`;
+  const pageSummary = `${sheetCount > 1 ? `${sheetCount} cards · ` : ''}${getPaperLabel(
+    options.paperSize,
+  )} · ${options.orientation === 'portrait' ? 'Portrait' : 'Landscape'} · ${marginMm} mm margins · ${
+    options.copies
+  } ${options.copies === 1 ? 'copy' : 'copies'}`;
 
   const handlePrintNow = () => {
     window.print();

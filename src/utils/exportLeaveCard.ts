@@ -3,6 +3,7 @@ import autoTable from 'jspdf-autotable';
 import type { ComputedLeaveRow, Employee } from '../types/leave';
 import { formatPreviousCivilStatusesFull } from './civilStatusHistory';
 import { formatLeaveBalance, getLeaveRowDisplayValues } from './leaveCalculator';
+import { splitIntoLeaveCardSheets } from './leaveCardSheets';
 import { NFA_LOGO_PNG_DATA_URL, buildNfaLogoHtmlSvg } from './nfaLogoAsset';
 import { formatPreviousPositionsFull } from './positionHistory';
 
@@ -131,33 +132,38 @@ export function buildLeaveCardHtml(
   employee: Employee,
   rows: ComputedLeaveRow[],
 ): string {
-  const openingYear = rows.find((r) => r.year)?.year || '';
-  let lastYear: string | null = openingYear || null;
-  let renderedBodyRowCount = 1; // BAL. BROUGHT FORWARD row
+  const sheets = splitIntoLeaveCardSheets(employee, rows);
+  const minRows = 30;
 
-  const rowsHtml = rows
-    .map((row) => {
-      let yearRow = '';
-      if (row.year && row.year !== lastYear) {
-        lastYear = row.year;
-        renderedBodyRowCount += 1;
-        yearRow = `<tr class="year-row">
+  const sheetsHtml = sheets
+    .map((sheet, sheetIdx) => {
+      const { openingYear } = sheet;
+      let lastYear: string | null = openingYear || null;
+      let renderedBodyRowCount = 1; // BAL. BROUGHT FORWARD row
+
+      const rowsHtml = sheet.rows
+        .map((row) => {
+          let yearRow = '';
+          if (row.year && row.year !== lastYear) {
+            lastYear = row.year;
+            renderedBodyRowCount += 1;
+            yearRow = `<tr class="year-row">
             <td class="period-cell year-badge">${escapeHtml(row.year)}</td>
             <td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td>
           </tr>`;
-      }
+          }
 
-      const display = getLeaveRowDisplayValues(row);
-      const rowClass =
-        row.rowKind === 'brought_forward'
-          ? ' class="brought-forward"'
-          : row.rowKind === 'subtotal'
-            ? ' class="subtotal-row"'
-            : row.rowKind === 'note'
-              ? ' class="note-row"'
-              : '';
-      renderedBodyRowCount += 1;
-      return `${yearRow}
+          const display = getLeaveRowDisplayValues(row);
+          const rowClass =
+            row.rowKind === 'brought_forward'
+              ? ' class="brought-forward"'
+              : row.rowKind === 'subtotal'
+                ? ' class="subtotal-row"'
+                : row.rowKind === 'note'
+                  ? ' class="note-row"'
+                  : '';
+          renderedBodyRowCount += 1;
+          return `${yearRow}
       <tr${rowClass}>
         <td class="period-cell">${escapeHtml(row.period)}</td>
         <td class="part-cell">${escapeHtml(row.particulars)}</td>
@@ -172,22 +178,131 @@ export function buildLeaveCardHtml(
         <td class="num-cell">${escapeHtml(display.slWopay)}</td>
         <td class="text-cell">${escapeHtml(display.slRemarks)}</td>
       </tr>`;
+        })
+        .join('\n');
+
+      const blankRowCount = Math.max(0, minRows - renderedBodyRowCount);
+      const blankRowsHtml = Array.from({ length: blankRowCount })
+        .map(
+          () =>
+            `<tr class="blank-row"><td>&nbsp;</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>`,
+        )
+        .join('\n');
+
+      const initialVlText = escapeHtml(
+        sheet.openingVlBalanceText ??
+          (sheet.initialVlBalance > 0 ? formatLeaveBalance(sheet.initialVlBalance) : ''),
+      );
+      const initialSlText = escapeHtml(
+        sheet.openingSlBalanceText ??
+          (sheet.initialSlBalance > 0 ? formatLeaveBalance(sheet.initialSlBalance) : ''),
+      );
+      const notes = [
+        sheet.previousPositions
+          ? `Previous Position(s): ${escapeHtml(sheet.previousPositions)}`
+          : '',
+        sheet.previousCivilStatuses
+          ? `Previous Civil Status: ${escapeHtml(sheet.previousCivilStatuses)}`
+          : '',
+      ].filter(Boolean);
+
+      return `<div class="sheet${sheetIdx > 0 ? ' sheet-break' : ''}">
+    <div class="top-header">
+      <div class="brand-center">
+        ${buildNfaLogoHtmlSvg(46)}
+        <div class="title-stack">
+          <p class="org">National Food Authority</p>
+          <h1>Employee&apos;s Leave Card</h1>
+        </div>
+      </div>
+      <div class="card-no-corner">${escapeHtml(sheet.cardNumber || '')}</div>
+    </div>
+
+    <div class="meta-grid">
+      <div class="meta-field">
+        <span class="meta-label">Name</span>
+        <span class="meta-line">${escapeHtml(employee.name)}</span>
+      </div>
+      <div class="meta-field">
+        <span class="meta-label">Employment Status</span>
+        <span class="meta-line">${escapeHtml(employee.employmentStatus || '')}</span>
+      </div>
+      <div class="meta-field">
+        <span class="meta-label">Entrance to Duty</span>
+        <span class="meta-line">${escapeHtml(employee.entranceToDuty || '')}</span>
+      </div>
+      <div class="meta-field">
+        <span class="meta-label">Position</span>
+        <span class="meta-line">${escapeHtml(sheet.position)}</span>
+      </div>
+      <div class="meta-field">
+        <span class="meta-label">Civil Status</span>
+        <span class="meta-line">${escapeHtml(sheet.civilStatus || '')}</span>
+      </div>
+      <div class="meta-field">
+        <span class="meta-label">Directorate/Office</span>
+        <span class="meta-line">${escapeHtml(employee.directorateOffice || '')}</span>
+      </div>
+    </div>
+    ${notes.length > 0 ? `<p class="prev-positions">${notes.join(' · ')}</p>` : ''}
+
+    <table>
+      <colgroup>
+        <col style="width: 7%;" />
+        <col style="width: 19%;" />
+        <col style="width: 6.5%;" />
+        <col style="width: 8%;" />
+        <col style="width: 7.5%;" />
+        <col style="width: 8%;" />
+        <col style="width: 7%;" />
+        <col style="width: 6.5%;" />
+        <col style="width: 8%;" />
+        <col style="width: 7.5%;" />
+        <col style="width: 8%;" />
+        <col style="width: 7%;" />
+      </colgroup>
+      <thead>
+        <tr class="group-head">
+          <th rowspan="2">PERIOD</th>
+          <th rowspan="2">PARTICULARS</th>
+          <th colspan="5">VACATION LEAVE</th>
+          <th colspan="5">SICK LEAVE</th>
+        </tr>
+        <tr class="sub-head">
+          <th class="bold-col">EARNED</th>
+          <th>Absence<br />Undertime<br />W/Pay</th>
+          <th class="bold-col">BALANCE</th>
+          <th>Absence<br />Undertime<br />W/O Pay</th>
+          <th>REMARKS</th>
+          <th class="bold-col">EARNED</th>
+          <th>Absence<br />Undertime<br />W/Pay</th>
+          <th class="bold-col">BALANCE</th>
+          <th>Absence<br />Undertime<br />W/O Pay</th>
+          <th>REMARKS</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr class="brought-forward">
+          <td class="period-cell ${openingYear ? 'year-badge' : ''}">${escapeHtml(openingYear)}</td>
+          <td class="part-cell">BAL. BROUGHT FORWARD:</td>
+          <td></td>
+          <td></td>
+          <td class="num-cell bal-cell">${initialVlText}</td>
+          <td></td>
+          <td></td>
+          <td></td>
+          <td></td>
+          <td class="num-cell bal-cell">${initialSlText}</td>
+          <td></td>
+          <td></td>
+        </tr>
+        ${rowsHtml}
+        ${blankRowsHtml}
+      </tbody>
+    </table>
+  </div>`;
     })
     .join('\n');
-
-  const minRows = 30;
-  const blankRowCount = Math.max(0, minRows - renderedBodyRowCount);
-  const blankRowsHtml = Array.from({ length: blankRowCount })
-    .map(
-      () =>
-        `<tr class="blank-row"><td>&nbsp;</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>`,
-    )
-    .join('\n');
-
-  const initialVlText =
-    employee.initialVlBalance > 0 ? escapeHtml(formatLeaveBalance(employee.initialVlBalance)) : '';
-  const initialSlText =
-    employee.initialSlBalance > 0 ? escapeHtml(formatLeaveBalance(employee.initialSlBalance)) : '';
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -379,122 +494,26 @@ export function buildLeaveCardHtml(
       background: #fef9c3;
       color: #713f12;
     }
+    .sheet-break {
+      margin-top: 24px;
+      padding-top: 20px;
+      border-top: 1px dashed #cbd5e1;
+    }
     @media print {
       body { padding: 0; }
       .sheet { max-width: none; }
+      .sheet-break {
+        margin-top: 0;
+        padding-top: 0;
+        border-top: 0;
+        page-break-before: always;
+        break-before: page;
+      }
     }
   </style>
 </head>
 <body>
-  <div class="sheet">
-    <div class="top-header">
-      <div class="brand-center">
-        ${buildNfaLogoHtmlSvg(46)}
-        <div class="title-stack">
-          <p class="org">National Food Authority</p>
-          <h1>Employee&apos;s Leave Card</h1>
-        </div>
-      </div>
-      <div class="card-no-corner">${escapeHtml(employee.cardNumber || '')}</div>
-    </div>
-
-    <div class="meta-grid">
-      <div class="meta-field">
-        <span class="meta-label">Name</span>
-        <span class="meta-line">${escapeHtml(employee.name)}</span>
-      </div>
-      <div class="meta-field">
-        <span class="meta-label">Employment Status</span>
-        <span class="meta-line">${escapeHtml(employee.employmentStatus || '')}</span>
-      </div>
-      <div class="meta-field">
-        <span class="meta-label">Entrance to Duty</span>
-        <span class="meta-line">${escapeHtml(employee.entranceToDuty || '')}</span>
-      </div>
-      <div class="meta-field">
-        <span class="meta-label">Position</span>
-        <span class="meta-line">${escapeHtml(employee.position)}</span>
-      </div>
-      <div class="meta-field">
-        <span class="meta-label">Civil Status</span>
-        <span class="meta-line">${escapeHtml(employee.civilStatus || '')}</span>
-      </div>
-      <div class="meta-field">
-        <span class="meta-label">Directorate/Office</span>
-        <span class="meta-line">${escapeHtml(employee.directorateOffice || '')}</span>
-      </div>
-    </div>
-    ${(() => {
-      const previousPositions = formatPreviousPositionsFull(
-        employee.position,
-        employee.positionHistory,
-      );
-      const previousCivilStatuses = formatPreviousCivilStatusesFull(
-        employee.civilStatus,
-        employee.civilStatusHistory,
-      );
-      const notes = [
-        previousPositions ? `Previous Position(s): ${escapeHtml(previousPositions)}` : '',
-        previousCivilStatuses ? `Previous Civil Status: ${escapeHtml(previousCivilStatuses)}` : '',
-      ].filter(Boolean);
-      return notes.length > 0 ? `<p class="prev-positions">${notes.join(' · ')}</p>` : '';
-    })()}
-
-    <table>
-      <colgroup>
-        <col style="width: 7%;" />
-        <col style="width: 19%;" />
-        <col style="width: 6.5%;" />
-        <col style="width: 8%;" />
-        <col style="width: 7.5%;" />
-        <col style="width: 8%;" />
-        <col style="width: 7%;" />
-        <col style="width: 6.5%;" />
-        <col style="width: 8%;" />
-        <col style="width: 7.5%;" />
-        <col style="width: 8%;" />
-        <col style="width: 7%;" />
-      </colgroup>
-      <thead>
-        <tr class="group-head">
-          <th rowspan="2">PERIOD</th>
-          <th rowspan="2">PARTICULARS</th>
-          <th colspan="5">VACATION LEAVE</th>
-          <th colspan="5">SICK LEAVE</th>
-        </tr>
-        <tr class="sub-head">
-          <th class="bold-col">EARNED</th>
-          <th>Absence<br />Undertime<br />W/Pay</th>
-          <th class="bold-col">BALANCE</th>
-          <th>Absence<br />Undertime<br />W/O Pay</th>
-          <th>REMARKS</th>
-          <th class="bold-col">EARNED</th>
-          <th>Absence<br />Undertime<br />W/Pay</th>
-          <th class="bold-col">BALANCE</th>
-          <th>Absence<br />Undertime<br />W/O Pay</th>
-          <th>REMARKS</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr class="brought-forward">
-          <td class="period-cell ${openingYear ? 'year-badge' : ''}">${escapeHtml(openingYear)}</td>
-          <td class="part-cell">BAL. BROUGHT FORWARD:</td>
-          <td></td>
-          <td></td>
-          <td class="num-cell bal-cell">${initialVlText}</td>
-          <td></td>
-          <td></td>
-          <td></td>
-          <td></td>
-          <td class="num-cell bal-cell">${initialSlText}</td>
-          <td></td>
-          <td></td>
-        </tr>
-        ${rowsHtml}
-        ${blankRowsHtml}
-      </tbody>
-    </table>
-  </div>
+  ${sheetsHtml}
 </body>
 </html>`;
 }
@@ -509,30 +528,12 @@ export function buildLeaveCardPdf(
     format: 'letter',
   });
 
+  const sheets = splitIntoLeaveCardSheets(employee, rows);
   const pageWidth = doc.internal.pageSize.getWidth(); // 612pt
   const marginX = 28;
   const contentWidth = pageWidth - marginX * 2; // 556pt
-
-  // Top Header: Original Official NFA Seal + Centered Title + Card No.
   const centerX = pageWidth / 2;
-  doc.addImage(NFA_LOGO_PNG_DATA_URL, 'PNG', centerX - 142, 24, 34, 34);
 
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(12);
-  doc.setTextColor(31, 41, 55);
-  doc.text('NATIONAL FOOD AUTHORITY', centerX + 8, 38, { align: 'center' });
-
-  doc.setFontSize(13.5);
-  doc.setTextColor(17, 24, 39);
-  doc.text("EMPLOYEE'S LEAVE CARD", centerX + 8, 54, { align: 'center' });
-
-  if (employee.cardNumber) {
-    doc.setFont('courier', 'bold');
-    doc.setFontSize(15);
-    doc.text(employee.cardNumber, pageWidth - marginX - 6, 44, { align: 'right' });
-  }
-
-  // 2x3 Inline Metadata Lines
   const col1X = marginX;
   const col1End = marginX + 218;
   const col2X = marginX + 226;
@@ -567,192 +568,211 @@ export function buildLeaveCardPdf(
     }
   };
 
-  drawMetaField('Name', employee.name, col1X, col1End, 78);
-  drawMetaField('Employment Status', employee.employmentStatus || '', col2X, col2End, 78);
-  drawMetaField('Entrance to Duty', employee.entranceToDuty || '', col3X, col3End, 78);
-
-  drawMetaField('Position', employee.position, col1X, col1End, 94);
-  drawMetaField('Civil Status', employee.civilStatus || '', col2X, col2End, 94);
-  drawMetaField('Directorate/Office', employee.directorateOffice || '', col3X, col3End, 94);
-
-  const previousPositionsPdf = formatPreviousPositionsFull(
-    employee.position,
-    employee.positionHistory,
-  );
-  const previousCivilStatusesPdf = formatPreviousCivilStatusesFull(
-    employee.civilStatus,
-    employee.civilStatusHistory,
-  );
-  const prevHistoryParts = [
-    previousPositionsPdf ? `Previous Position(s): ${previousPositionsPdf}` : '',
-    previousCivilStatusesPdf ? `Previous Civil Status: ${previousCivilStatusesPdf}` : '',
-  ].filter(Boolean);
-  const prevHistoryPdf = prevHistoryParts.join('  ·  ');
-  if (prevHistoryPdf) {
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.2);
-    doc.setTextColor(75, 85, 99);
-    const prevLine = doc.splitTextToSize(prevHistoryPdf, contentWidth)[0] || '';
-    doc.text(prevLine, marginX, 105);
-  }
-
-  // Table rows matching Official NFA Leave Card
-  const openingYear = rows.find((r) => r.year)?.year || '';
-  const initialVlText =
-    employee.initialVlBalance > 0 ? formatLeaveBalance(employee.initialVlBalance) : '';
-  const initialSlText =
-    employee.initialSlBalance > 0 ? formatLeaveBalance(employee.initialSlBalance) : '';
-
   type PdfRowKind = 'brought-forward' | 'year' | 'entry' | 'subtotal' | 'note' | 'blank';
-  const rowKinds: PdfRowKind[] = ['brought-forward'];
 
-  const bodyRows: string[][] = [
-    [
-      openingYear,
-      'BAL. BROUGHT FORWARD:',
-      '',
-      '',
-      initialVlText,
-      '',
-      '',
-      '',
-      '',
-      initialSlText,
-      '',
-      '',
-    ],
-  ];
-
-  let lastYear: string | null = openingYear || null;
-
-  for (const row of rows) {
-    if (row.year && row.year !== lastYear) {
-      lastYear = row.year;
-      rowKinds.push('year');
-      bodyRows.push([row.year, '', '', '', '', '', '', '', '', '', '', '']);
+  sheets.forEach((sheet, sheetIdx) => {
+    if (sheetIdx > 0) {
+      doc.addPage();
     }
 
-    const display = getLeaveRowDisplayValues(row);
-    const pdfKind: PdfRowKind =
-      row.rowKind === 'brought_forward'
-        ? 'brought-forward'
-        : row.rowKind === 'subtotal'
-          ? 'subtotal'
-          : row.rowKind === 'note'
-            ? 'note'
-            : 'entry';
-    rowKinds.push(pdfKind);
-    bodyRows.push([
-      row.period,
-      row.particulars,
-      display.vlEarned,
-      display.vlDeduction,
-      display.vlBalance,
-      display.vlWopay,
-      display.vlRemarks,
-      display.slEarned,
-      display.slDeduction,
-      display.slBalance,
-      display.slWopay,
-      display.slRemarks,
-    ]);
-  }
+    // Top Header: Original Official NFA Seal + Centered Title + Card No.
+    doc.addImage(NFA_LOGO_PNG_DATA_URL, 'PNG', centerX - 142, 24, 34, 34);
 
-  const minRows = 30;
-  const blankCount = Math.max(0, minRows - bodyRows.length);
-  for (let i = 0; i < blankCount; i += 1) {
-    rowKinds.push('blank');
-    bodyRows.push(['', '', '', '', '', '', '', '', '', '', '', '']);
-  }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(12);
+    doc.setTextColor(31, 41, 55);
+    doc.text('NATIONAL FOOD AUTHORITY', centerX + 8, 38, { align: 'center' });
 
-  autoTable(doc, {
-    startY: prevHistoryPdf ? 112 : 102,
-    margin: { left: marginX, right: marginX, bottom: 24 },
-    tableWidth: contentWidth,
-    theme: 'grid',
-    head: [
+    doc.setFontSize(13.5);
+    doc.setTextColor(17, 24, 39);
+    doc.text("EMPLOYEE'S LEAVE CARD", centerX + 8, 54, { align: 'center' });
+
+    if (sheet.cardNumber) {
+      doc.setFont('courier', 'bold');
+      doc.setFontSize(15);
+      doc.text(sheet.cardNumber, pageWidth - marginX - 6, 44, { align: 'right' });
+    }
+
+    // 2x3 Inline Metadata Lines
+    drawMetaField('Name', employee.name, col1X, col1End, 78);
+    drawMetaField('Employment Status', employee.employmentStatus || '', col2X, col2End, 78);
+    drawMetaField('Entrance to Duty', employee.entranceToDuty || '', col3X, col3End, 78);
+
+    drawMetaField('Position', sheet.position, col1X, col1End, 94);
+    drawMetaField('Civil Status', sheet.civilStatus || '', col2X, col2End, 94);
+    drawMetaField('Directorate/Office', employee.directorateOffice || '', col3X, col3End, 94);
+
+    const prevHistoryParts = [
+      sheet.previousPositions ? `Previous Position(s): ${sheet.previousPositions}` : '',
+      sheet.previousCivilStatuses ? `Previous Civil Status: ${sheet.previousCivilStatuses}` : '',
+    ].filter(Boolean);
+    const prevHistoryPdf = prevHistoryParts.join('  ·  ');
+    if (prevHistoryPdf) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.2);
+      doc.setTextColor(75, 85, 99);
+      const prevLine = doc.splitTextToSize(prevHistoryPdf, contentWidth)[0] || '';
+      doc.text(prevLine, marginX, 105);
+    }
+
+    // Table rows matching Official NFA Leave Card
+    const { openingYear } = sheet;
+    const initialVlText =
+      sheet.openingVlBalanceText ??
+      (sheet.initialVlBalance > 0 ? formatLeaveBalance(sheet.initialVlBalance) : '');
+    const initialSlText =
+      sheet.openingSlBalanceText ??
+      (sheet.initialSlBalance > 0 ? formatLeaveBalance(sheet.initialSlBalance) : '');
+
+    const rowKinds: PdfRowKind[] = ['brought-forward'];
+    const bodyRows: string[][] = [
       [
-        { content: 'PERIOD', rowSpan: 2, styles: { valign: 'middle', fontSize: 8 } },
-        { content: 'PARTICULARS', rowSpan: 2, styles: { valign: 'middle', fontSize: 8 } },
-        { content: 'VACATION LEAVE', colSpan: 5, styles: { halign: 'center', fontSize: 8 } },
-        { content: 'SICK LEAVE', colSpan: 5, styles: { halign: 'center', fontSize: 8 } },
+        openingYear,
+        'BAL. BROUGHT FORWARD:',
+        '',
+        '',
+        initialVlText,
+        '',
+        '',
+        '',
+        '',
+        initialSlText,
+        '',
+        '',
       ],
-      [
-        { content: 'EARNED', styles: { fontStyle: 'bold', fontSize: 6.5 } },
-        { content: 'Absence\nUndertime\nW/Pay', styles: { fontStyle: 'normal', fontSize: 6 } },
-        { content: 'BALANCE', styles: { fontStyle: 'bold', fontSize: 6.5 } },
-        { content: 'Absence\nUndertime\nW/O Pay', styles: { fontStyle: 'normal', fontSize: 6 } },
-        { content: 'REMARKS', styles: { fontStyle: 'normal', fontSize: 6 } },
-        { content: 'EARNED', styles: { fontStyle: 'bold', fontSize: 6.5 } },
-        { content: 'Absence\nUndertime\nW/Pay', styles: { fontStyle: 'normal', fontSize: 6 } },
-        { content: 'BALANCE', styles: { fontStyle: 'bold', fontSize: 6.5 } },
-        { content: 'Absence\nUndertime\nW/O Pay', styles: { fontStyle: 'normal', fontSize: 6 } },
-        { content: 'REMARKS', styles: { fontStyle: 'normal', fontSize: 6 } },
-      ],
-    ],
-    body: bodyRows,
-    styles: {
-      font: 'helvetica',
-      fontSize: 7.5,
-      textColor: [17, 24, 39],
-      lineColor: [55, 65, 81],
-      lineWidth: 0.5,
-      cellPadding: { top: 2.5, right: 2.5, bottom: 2.5, left: 2.5 },
-      valign: 'middle',
-      halign: 'center',
-      minCellHeight: 16,
-    },
-    headStyles: {
-      fillColor: [255, 255, 255],
-      textColor: [17, 24, 39],
-      fontStyle: 'bold',
-      halign: 'center',
-      valign: 'middle',
-      lineColor: [31, 41, 55],
-      lineWidth: 0.7,
-    },
-    columnStyles: {
-      0: { cellWidth: contentWidth * 0.07, font: 'courier', halign: 'center' },
-      1: { cellWidth: contentWidth * 0.19, halign: 'left' },
-      2: { cellWidth: contentWidth * 0.065, font: 'courier' },
-      3: { cellWidth: contentWidth * 0.08, font: 'courier' },
-      4: { cellWidth: contentWidth * 0.075, font: 'courier', fontStyle: 'bold' },
-      5: { cellWidth: contentWidth * 0.08 },
-      6: { cellWidth: contentWidth * 0.07 },
-      7: { cellWidth: contentWidth * 0.065, font: 'courier' },
-      8: { cellWidth: contentWidth * 0.08, font: 'courier' },
-      9: { cellWidth: contentWidth * 0.075, font: 'courier', fontStyle: 'bold' },
-      10: { cellWidth: contentWidth * 0.08 },
-      11: { cellWidth: contentWidth * 0.07 },
-    },
-    didParseCell: (data) => {
-      if (data.section !== 'body') return;
-      const kind = rowKinds[data.row.index];
-      if (kind === 'brought-forward') {
-        if (data.row.index === 0 && data.column.index === 0 && openingYear) {
-          data.cell.styles.fillColor = [254, 249, 195];
-          data.cell.styles.textColor = [113, 63, 18];
-          data.cell.styles.fontStyle = 'bold';
-        } else if (data.row.index > 0) {
-          data.cell.styles.fillColor = [248, 250, 252];
-          data.cell.styles.fontStyle = 'bold';
-        }
-        if (data.column.index === 1) {
-          data.cell.styles.halign = 'center';
-          data.cell.styles.fontStyle = 'bold';
-          data.cell.styles.fontSize = 7;
-        }
-      } else if (kind === 'subtotal') {
-        data.cell.styles.fillColor = [248, 250, 252];
-        data.cell.styles.fontStyle = 'bolditalic';
-      } else if (kind === 'note') {
-        data.cell.styles.fontStyle = 'italic';
-      } else if (kind === 'year' && data.column.index === 0) {
-        data.cell.styles.fillColor = [236, 253, 245];
-        data.cell.styles.textColor = [6, 95, 70];
-        data.cell.styles.fontStyle = 'bold';
+    ];
+
+    let lastYear: string | null = openingYear || null;
+
+    for (const row of sheet.rows) {
+      if (row.year && row.year !== lastYear) {
+        lastYear = row.year;
+        rowKinds.push('year');
+        bodyRows.push([row.year, '', '', '', '', '', '', '', '', '', '', '']);
       }
-    },
+
+      const display = getLeaveRowDisplayValues(row);
+      const pdfKind: PdfRowKind =
+        row.rowKind === 'brought_forward'
+          ? 'brought-forward'
+          : row.rowKind === 'subtotal'
+            ? 'subtotal'
+            : row.rowKind === 'note'
+              ? 'note'
+              : 'entry';
+      rowKinds.push(pdfKind);
+      bodyRows.push([
+        row.period,
+        row.particulars,
+        display.vlEarned,
+        display.vlDeduction,
+        display.vlBalance,
+        display.vlWopay,
+        display.vlRemarks,
+        display.slEarned,
+        display.slDeduction,
+        display.slBalance,
+        display.slWopay,
+        display.slRemarks,
+      ]);
+    }
+
+    const minRows = 30;
+    const blankCount = Math.max(0, minRows - bodyRows.length);
+    for (let i = 0; i < blankCount; i += 1) {
+      rowKinds.push('blank');
+      bodyRows.push(['', '', '', '', '', '', '', '', '', '', '', '']);
+    }
+
+    autoTable(doc, {
+      startY: prevHistoryPdf ? 112 : 102,
+      margin: { left: marginX, right: marginX, bottom: 24 },
+      tableWidth: contentWidth,
+      theme: 'grid',
+      head: [
+        [
+          { content: 'PERIOD', rowSpan: 2, styles: { valign: 'middle', fontSize: 8 } },
+          { content: 'PARTICULARS', rowSpan: 2, styles: { valign: 'middle', fontSize: 8 } },
+          { content: 'VACATION LEAVE', colSpan: 5, styles: { halign: 'center', fontSize: 8 } },
+          { content: 'SICK LEAVE', colSpan: 5, styles: { halign: 'center', fontSize: 8 } },
+        ],
+        [
+          { content: 'EARNED', styles: { fontStyle: 'bold', fontSize: 6.5 } },
+          { content: 'Absence\nUndertime\nW/Pay', styles: { fontStyle: 'normal', fontSize: 6 } },
+          { content: 'BALANCE', styles: { fontStyle: 'bold', fontSize: 6.5 } },
+          { content: 'Absence\nUndertime\nW/O Pay', styles: { fontStyle: 'normal', fontSize: 6 } },
+          { content: 'REMARKS', styles: { fontStyle: 'normal', fontSize: 6 } },
+          { content: 'EARNED', styles: { fontStyle: 'bold', fontSize: 6.5 } },
+          { content: 'Absence\nUndertime\nW/Pay', styles: { fontStyle: 'normal', fontSize: 6 } },
+          { content: 'BALANCE', styles: { fontStyle: 'bold', fontSize: 6.5 } },
+          { content: 'Absence\nUndertime\nW/O Pay', styles: { fontStyle: 'normal', fontSize: 6 } },
+          { content: 'REMARKS', styles: { fontStyle: 'normal', fontSize: 6 } },
+        ],
+      ],
+      body: bodyRows,
+      styles: {
+        font: 'helvetica',
+        fontSize: 7.5,
+        textColor: [17, 24, 39],
+        lineColor: [55, 65, 81],
+        lineWidth: 0.5,
+        cellPadding: { top: 2.5, right: 2.5, bottom: 2.5, left: 2.5 },
+        valign: 'middle',
+        halign: 'center',
+        minCellHeight: 16,
+      },
+      headStyles: {
+        fillColor: [255, 255, 255],
+        textColor: [17, 24, 39],
+        fontStyle: 'bold',
+        halign: 'center',
+        valign: 'middle',
+        lineColor: [31, 41, 55],
+        lineWidth: 0.7,
+      },
+      columnStyles: {
+        0: { cellWidth: contentWidth * 0.07, font: 'courier', halign: 'center' },
+        1: { cellWidth: contentWidth * 0.19, halign: 'left' },
+        2: { cellWidth: contentWidth * 0.065, font: 'courier' },
+        3: { cellWidth: contentWidth * 0.08, font: 'courier' },
+        4: { cellWidth: contentWidth * 0.075, font: 'courier', fontStyle: 'bold' },
+        5: { cellWidth: contentWidth * 0.08 },
+        6: { cellWidth: contentWidth * 0.07 },
+        7: { cellWidth: contentWidth * 0.065, font: 'courier' },
+        8: { cellWidth: contentWidth * 0.08, font: 'courier' },
+        9: { cellWidth: contentWidth * 0.075, font: 'courier', fontStyle: 'bold' },
+        10: { cellWidth: contentWidth * 0.08 },
+        11: { cellWidth: contentWidth * 0.07 },
+      },
+      didParseCell: (data) => {
+        if (data.section !== 'body') return;
+        const kind = rowKinds[data.row.index];
+        if (kind === 'brought-forward') {
+          if (data.row.index === 0 && data.column.index === 0 && openingYear) {
+            data.cell.styles.fillColor = [254, 249, 195];
+            data.cell.styles.textColor = [113, 63, 18];
+            data.cell.styles.fontStyle = 'bold';
+          } else if (data.row.index > 0) {
+            data.cell.styles.fillColor = [248, 250, 252];
+            data.cell.styles.fontStyle = 'bold';
+          }
+          if (data.column.index === 1) {
+            data.cell.styles.halign = 'center';
+            data.cell.styles.fontStyle = 'bold';
+            data.cell.styles.fontSize = 7;
+          }
+        } else if (kind === 'subtotal') {
+          data.cell.styles.fillColor = [248, 250, 252];
+          data.cell.styles.fontStyle = 'bolditalic';
+        } else if (kind === 'note') {
+          data.cell.styles.fontStyle = 'italic';
+        } else if (kind === 'year' && data.column.index === 0) {
+          data.cell.styles.fillColor = [236, 253, 245];
+          data.cell.styles.textColor = [6, 95, 70];
+          data.cell.styles.fontStyle = 'bold';
+        }
+      },
+    });
   });
 
   return doc;

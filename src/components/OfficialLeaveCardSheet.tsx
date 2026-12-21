@@ -1,7 +1,9 @@
 import type { ComputedLeaveRow, Employee } from '../types/leave';
-import { formatPreviousCivilStatusesFull } from '../utils/civilStatusHistory';
 import { formatLeaveBalance, getLeaveRowDisplayValues } from '../utils/leaveCalculator';
-import { formatPreviousPositionsFull } from '../utils/positionHistory';
+import {
+  splitIntoLeaveCardSheets,
+  type LeaveCardSheetData,
+} from '../utils/leaveCardSheets';
 import type { PrintFontSize } from '../utils/printOptions';
 import { NfaLogo } from './NfaLogo';
 
@@ -32,7 +34,90 @@ export function OfficialLeaveCardSheet({
   landscape = false,
   scale = 100,
 }: OfficialLeaveCardSheetProps) {
-  const openingYear = rows.find((r) => r.year)?.year || '';
+  const sheets = splitIntoLeaveCardSheets(employee, rows);
+
+  if (sheets.length === 1) {
+    return (
+      <SingleLeaveCardSheet
+        employee={employee}
+        sheet={sheets[0]}
+        ariaLabel={ariaLabel}
+        minRows={minRows}
+        monochrome={monochrome}
+        showYearHighlights={showYearHighlights}
+        fontSize={fontSize}
+        showPrintFooter={showPrintFooter}
+        landscape={landscape}
+        scale={scale}
+      />
+    );
+  }
+
+  return (
+    <div className="space-y-6 print:space-y-0" data-testid="multi-leave-card-sheets">
+      {sheets.map((sheet, idx) => (
+        <div
+          key={`card-sheet-${idx}`}
+          className={idx > 0 ? 'print:break-before-page' : ''}
+        >
+          <p
+            data-testid={`leave-card-sheet-label-${idx + 1}`}
+            className={`no-print mx-auto mb-1.5 flex items-center justify-between text-[11px] font-medium text-slate-600 px-1 ${
+              landscape ? 'max-w-[1040px]' : 'max-w-[840px]'
+            }`}
+          >
+            <span>
+              Card {idx + 1} of {sheets.length}
+              {sheet.cardNumber ? ` (Card No. ${sheet.cardNumber})` : ''}
+            </span>
+            <span className="text-slate-500">
+              {[sheet.position, sheet.civilStatus].filter(Boolean).join(' · ')}
+            </span>
+          </p>
+          <SingleLeaveCardSheet
+            employee={employee}
+            sheet={sheet}
+            ariaLabel={`${ariaLabel} — Card ${idx + 1} of ${sheets.length}`}
+            minRows={minRows}
+            monochrome={monochrome}
+            showYearHighlights={showYearHighlights}
+            fontSize={fontSize}
+            showPrintFooter={showPrintFooter}
+            landscape={landscape}
+            scale={scale}
+          />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+interface SingleLeaveCardSheetProps {
+  employee: Employee;
+  sheet: LeaveCardSheetData;
+  ariaLabel: string;
+  minRows: number;
+  monochrome: boolean;
+  showYearHighlights: boolean;
+  fontSize: PrintFontSize;
+  showPrintFooter: boolean;
+  landscape: boolean;
+  scale: number;
+}
+
+function SingleLeaveCardSheet({
+  employee,
+  sheet,
+  ariaLabel,
+  minRows,
+  monochrome,
+  showYearHighlights,
+  fontSize,
+  showPrintFooter,
+  landscape,
+  scale,
+}: SingleLeaveCardSheetProps) {
+  const { openingYear } = sheet;
   let lastYear: string | null = openingYear || null;
 
   const renderedRows: Array<
@@ -40,7 +125,7 @@ export function OfficialLeaveCardSheet({
     | { type: 'entry'; key: string; row: ComputedLeaveRow }
   > = [];
 
-  for (const row of rows) {
+  for (const row of sheet.rows) {
     if (row.year && row.year !== lastYear) {
       renderedRows.push({
         type: 'year',
@@ -84,9 +169,17 @@ export function OfficialLeaveCardSheet({
 
   const zoomRatio = scale !== 100 ? scale / 100 : undefined;
 
+  const openingVlDisplay =
+    sheet.openingVlBalanceText ??
+    (sheet.initialVlBalance > 0 ? formatLeaveBalance(sheet.initialVlBalance) : '');
+  const openingSlDisplay =
+    sheet.openingSlBalanceText ??
+    (sheet.initialSlBalance > 0 ? formatLeaveBalance(sheet.initialSlBalance) : '');
+
   return (
     <article
       aria-label={ariaLabel}
+      data-testid={`official-leave-card-sheet-${sheet.sheetIndex + 1}`}
       style={zoomRatio ? { zoom: zoomRatio } : undefined}
       className={`bg-white border border-slate-300 shadow-sm mx-auto p-4 sm:p-6 text-slate-900 print:border-0 print:shadow-none print:p-0 print:max-w-none ${
         landscape ? 'max-w-[1040px]' : 'max-w-[840px]'
@@ -106,12 +199,12 @@ export function OfficialLeaveCardSheet({
           </div>
         </div>
 
-        {employee.cardNumber && (
+        {sheet.cardNumber && (
           <span
             aria-label="Card number"
             className="absolute right-2 sm:right-4 top-1 text-lg sm:text-xl font-mono font-bold tabular-nums text-slate-900"
           >
-            {employee.cardNumber}
+            {sheet.cardNumber}
           </span>
         )}
       </header>
@@ -140,13 +233,13 @@ export function OfficialLeaveCardSheet({
         <div className="sm:col-span-5 flex items-baseline gap-1.5 min-w-0">
           <span className="text-slate-800 shrink-0">Position</span>
           <span className="flex-1 border-b border-slate-700 px-1.5 pb-0.5 font-semibold text-slate-900 truncate min-h-[16px]">
-            {employee.position}
+            {sheet.position}
           </span>
         </div>
         <div className="sm:col-span-4 flex items-baseline gap-1.5 min-w-0">
           <span className="text-slate-800 shrink-0">Civil Status</span>
           <span className="flex-1 border-b border-slate-700 px-1.5 pb-0.5 font-semibold text-slate-900 truncate min-h-[16px]">
-            {employee.civilStatus}
+            {sheet.civilStatus}
           </span>
         </div>
         <div className="sm:col-span-3 flex items-baseline gap-1.5 min-w-0">
@@ -155,24 +248,15 @@ export function OfficialLeaveCardSheet({
             {employee.directorateOffice}
           </span>
         </div>
-        {(() => {
-          const previousPositions = formatPreviousPositionsFull(
-            employee.position,
-            employee.positionHistory,
-          );
-          const previousCivilStatuses = formatPreviousCivilStatusesFull(
-            employee.civilStatus,
-            employee.civilStatusHistory,
-          );
-          if (!previousPositions && !previousCivilStatuses) return null;
-          return (
-            <p className="sm:col-span-12 text-[9px] text-slate-600 leading-tight">
-              {previousPositions ? `Previous Position(s): ${previousPositions}` : ''}
-              {previousPositions && previousCivilStatuses ? ' · ' : ''}
-              {previousCivilStatuses ? `Previous Civil Status: ${previousCivilStatuses}` : ''}
-            </p>
-          );
-        })()}
+        {(sheet.previousPositions || sheet.previousCivilStatuses) && (
+          <p className="sm:col-span-12 text-[9px] text-slate-600 leading-tight">
+            {sheet.previousPositions ? `Previous Position(s): ${sheet.previousPositions}` : ''}
+            {sheet.previousPositions && sheet.previousCivilStatuses ? ' · ' : ''}
+            {sheet.previousCivilStatuses
+              ? `Previous Civil Status: ${sheet.previousCivilStatuses}`
+              : ''}
+          </p>
+        )}
       </div>
 
       {/* Official 12-Column NFA Leave Card Grid */}
@@ -261,18 +345,14 @@ export function OfficialLeaveCardSheet({
               <td className="border border-slate-700 px-1 py-0.5" />
               <td className="border border-slate-700 px-1 py-0.5" />
               <td className="border border-slate-700 px-1 py-0.5 text-center font-mono font-bold tabular-nums">
-                {employee.initialVlBalance > 0
-                  ? formatLeaveBalance(employee.initialVlBalance)
-                  : ''}
+                {openingVlDisplay}
               </td>
               <td className="border border-slate-700 px-1 py-0.5" />
               <td className="border border-slate-700 px-1 py-0.5" />
               <td className="border border-slate-700 px-1 py-0.5" />
               <td className="border border-slate-700 px-1 py-0.5" />
               <td className="border border-slate-700 px-1 py-0.5 text-center font-mono font-bold tabular-nums">
-                {employee.initialSlBalance > 0
-                  ? formatLeaveBalance(employee.initialSlBalance)
-                  : ''}
+                {openingSlDisplay}
               </td>
               <td className="border border-slate-700 px-1 py-0.5" />
               <td className="border border-slate-700 px-1 py-0.5" />
@@ -373,7 +453,10 @@ export function OfficialLeaveCardSheet({
 
       {showPrintFooter && (
         <footer className="mt-2.5 flex items-center justify-between text-[9.5px] text-slate-600">
-          <span>National Food Authority — Employee&apos;s Leave Card</span>
+          <span>
+            National Food Authority — Employee&apos;s Leave Card
+            {sheet.totalSheets > 1 ? ` (Card ${sheet.sheetIndex + 1} of ${sheet.totalSheets})` : ''}
+          </span>
           <span>
             Printed {new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}
           </span>
