@@ -9,9 +9,11 @@ import {
 } from './printOptions.ts';
 
 test('buildPrintPageCss produces valid @page rule for default and custom printer options', () => {
+  assert.equal(DEFAULT_PRINT_OPTIONS.showPrintFooter, true);
+
   assert.equal(
     buildPrintPageCss(DEFAULT_PRINT_OPTIONS),
-    '@page { size: letter portrait; margin: 10mm; }',
+    '@page { size: letter portrait; margin: 0; } .print-page-sheet { padding: 10mm !important; box-sizing: border-box !important; }',
   );
 
   assert.equal(
@@ -21,7 +23,7 @@ test('buildPrintPageCss produces valid @page rule for default and custom printer
       orientation: 'landscape',
       margins: 'narrow',
     }),
-    '@page { size: legal landscape; margin: 5mm; }',
+    '@page { size: legal landscape; margin: 0; } .print-page-sheet { padding: 5mm !important; box-sizing: border-box !important; }',
   );
 
   assert.equal(
@@ -30,7 +32,7 @@ test('buildPrintPageCss produces valid @page rule for default and custom printer
       paperSize: 'a4',
       margins: 'wide',
     }),
-    '@page { size: a4 portrait; margin: 18mm; }',
+    '@page { size: a4 portrait; margin: 0; } .print-page-sheet { padding: 18mm !important; box-sizing: border-box !important; }',
   );
 });
 

@@ -2617,7 +2617,8 @@ function NfaLeaveCardApp({
 
       {/* Dedicated Print Sheet for "Print Card" when modals are closed */}
       {activeView === 'card' && selectedEmployee && !isExportModalOpen && !isPrintModalOpen && (
-        <div className="hidden print:block p-2 bg-white">
+        <div className="hidden print:block bg-white">
+          <style>{`@media print { @page { size: letter portrait; margin: 0; } .print-page-sheet { padding: 10mm !important; box-sizing: border-box !important; } }`}</style>
           <OfficialLeaveCardSheet
             employee={selectedEmployee}
             rows={computedRows}

@@ -358,7 +358,7 @@ export function PrintLeaveCardModal({
                         }
                         className="rounded border-slate-300 text-[#1E3A5F] focus:ring-[#1E3A5F]"
                       />
-                      <span>Include print date footer</span>
+                      <span>Include leave card footer</span>
                     </label>
                   </div>
                 </div>

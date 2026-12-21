@@ -300,6 +300,9 @@ export function buildLeaveCardHtml(
         ${blankRowsHtml}
       </tbody>
     </table>
+    <footer class="sheet-footer">
+      National Food Authority &mdash; Employee&#39;s Leave Card${sheets.length > 1 ? ` (Card ${sheet.sheetIndex + 1} of ${sheets.length})` : ''}
+    </footer>
   </div>`;
     })
     .join('\n');
@@ -311,7 +314,7 @@ export function buildLeaveCardHtml(
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>NFA Employee's Leave Card - ${escapeHtml(employee.name)}</title>
   <style>
-    @page { size: letter portrait; margin: 10mm; }
+    @page { size: letter portrait; margin: 0; }
     * { box-sizing: border-box; }
     body {
       margin: 0;
@@ -499,12 +502,20 @@ export function buildLeaveCardHtml(
       padding-top: 20px;
       border-top: 1px dashed #cbd5e1;
     }
+    .sheet-footer {
+      margin-top: 10px;
+      font-size: 9.5px;
+      color: #475569;
+    }
     @media print {
       body { padding: 0; }
-      .sheet { max-width: none; }
+      .sheet {
+        max-width: none;
+        padding: 10mm;
+      }
       .sheet-break {
         margin-top: 0;
-        padding-top: 0;
+        padding-top: 10mm;
         border-top: 0;
         page-break-before: always;
         break-before: page;

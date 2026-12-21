@@ -30,7 +30,7 @@ export function OfficialLeaveCardSheet({
   monochrome = false,
   showYearHighlights = true,
   fontSize = 'standard',
-  showPrintFooter = false,
+  showPrintFooter = true,
   landscape = false,
   scale = 100,
 }: OfficialLeaveCardSheetProps) {
@@ -180,11 +180,11 @@ function SingleLeaveCardSheet({
     <article
       aria-label={ariaLabel}
       data-testid={`official-leave-card-sheet-${sheet.sheetIndex + 1}`}
-      style={zoomRatio ? { zoom: zoomRatio } : undefined}
-      className={`bg-white border border-slate-300 shadow-sm mx-auto p-4 sm:p-6 text-slate-900 print:border-0 print:shadow-none print:p-0 print:max-w-none ${
+      className={`print-page-sheet bg-white border border-slate-300 shadow-sm mx-auto p-4 sm:p-6 text-slate-900 print:border-0 print:shadow-none print:max-w-none print:mx-0 print:w-full ${
         landscape ? 'max-w-[1040px]' : 'max-w-[840px]'
       } ${monochrome ? 'grayscale' : ''}`}
     >
+      <div style={zoomRatio ? { zoom: zoomRatio } : undefined}>
       {/* Centered Official NFA Header matching physical form */}
       <header className="relative flex items-center justify-center py-1 mb-4">
         <div className="flex items-center gap-3.5">
@@ -452,16 +452,17 @@ function SingleLeaveCardSheet({
       </div>
 
       {showPrintFooter && (
-        <footer className="mt-2.5 flex items-center justify-between text-[9.5px] text-slate-600">
+        <footer
+          data-testid="leave-card-print-footer"
+          className="mt-2.5 flex items-center justify-between text-[9.5px] text-slate-600"
+        >
           <span>
-            National Food Authority — Employee&apos;s Leave Card
+            National Food Authority &mdash; Employee&apos;s Leave Card
             {sheet.totalSheets > 1 ? ` (Card ${sheet.sheetIndex + 1} of ${sheet.totalSheets})` : ''}
-          </span>
-          <span>
-            Printed {new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}
           </span>
         </footer>
       )}
+      </div>
     </article>
   );
 }

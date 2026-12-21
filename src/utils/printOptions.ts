@@ -27,7 +27,7 @@ export const DEFAULT_PRINT_OPTIONS: PrintOptions = {
   padBlankRows: true,
   showYearHighlights: true,
   fontSize: 'standard',
-  showPrintFooter: false,
+  showPrintFooter: true,
 };
 
 export function getMarginMm(preset: PrintMarginPreset): number {
@@ -61,5 +61,5 @@ export function clampCopies(value: number): number {
 
 export function buildPrintPageCss(options: PrintOptions): string {
   const marginMm = getMarginMm(options.margins);
-  return `@page { size: ${options.paperSize} ${options.orientation}; margin: ${marginMm}mm; }`;
+  return `@page { size: ${options.paperSize} ${options.orientation}; margin: 0; } .print-page-sheet { padding: ${marginMm}mm !important; box-sizing: border-box !important; }`;
 }
