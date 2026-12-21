@@ -49,6 +49,7 @@ import { OfflineModeToggle } from './components/OfflineModeToggle';
 import { OfflineUnlockGate } from './components/OfflineUnlockGate';
 import { OfficialLeaveCardSheet } from './components/OfficialLeaveCardSheet';
 import { PrintLeaveCardModal } from './components/PrintLeaveCardModal';
+import { DEFAULT_PRINT_OPTIONS, buildPrintPageCss } from './utils/printOptions';
 import {
   ProfileModal,
   type EmailVerificationDraft,
@@ -2618,7 +2619,7 @@ function NfaLeaveCardApp({
       {/* Dedicated Print Sheet for "Print Card" when modals are closed */}
       {activeView === 'card' && selectedEmployee && !isExportModalOpen && !isPrintModalOpen && (
         <div className="hidden print:block bg-white">
-          <style>{`@media print { @page { size: letter portrait; margin: 0; } .print-page-sheet { padding: 10mm !important; box-sizing: border-box !important; } }`}</style>
+          <style>{buildPrintPageCss(DEFAULT_PRINT_OPTIONS)}</style>
           <OfficialLeaveCardSheet
             employee={selectedEmployee}
             rows={computedRows}

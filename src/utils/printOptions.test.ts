@@ -8,32 +8,30 @@ import {
   getPaperLabel,
 } from './printOptions.ts';
 
-test('buildPrintPageCss produces valid @page rule for default and custom printer options', () => {
+test('buildPrintPageCss produces valid top-level @page rule that suppresses browser URL footers', () => {
   assert.equal(DEFAULT_PRINT_OPTIONS.showPrintFooter, true);
 
-  assert.equal(
-    buildPrintPageCss(DEFAULT_PRINT_OPTIONS),
-    '@page { size: letter portrait; margin: 0; } .print-page-sheet { padding: 10mm !important; box-sizing: border-box !important; }',
-  );
+  const defaultCss = buildPrintPageCss(DEFAULT_PRINT_OPTIONS);
+  assert.ok(defaultCss.startsWith('@page { size: letter portrait; margin: 0;'));
+  assert.ok(defaultCss.includes('@bottom-left { content: none; }'));
+  assert.ok(defaultCss.includes('@media print { .print-page-sheet { padding: 10mm !important; box-sizing: border-box !important; } }'));
 
-  assert.equal(
-    buildPrintPageCss({
-      ...DEFAULT_PRINT_OPTIONS,
-      paperSize: 'legal',
-      orientation: 'landscape',
-      margins: 'narrow',
-    }),
-    '@page { size: legal landscape; margin: 0; } .print-page-sheet { padding: 5mm !important; box-sizing: border-box !important; }',
-  );
+  const legalCss = buildPrintPageCss({
+    ...DEFAULT_PRINT_OPTIONS,
+    paperSize: 'legal',
+    orientation: 'landscape',
+    margins: 'narrow',
+  });
+  assert.ok(legalCss.startsWith('@page { size: legal landscape; margin: 0;'));
+  assert.ok(legalCss.includes('padding: 5mm !important;'));
 
-  assert.equal(
-    buildPrintPageCss({
-      ...DEFAULT_PRINT_OPTIONS,
-      paperSize: 'a4',
-      margins: 'wide',
-    }),
-    '@page { size: a4 portrait; margin: 0; } .print-page-sheet { padding: 18mm !important; box-sizing: border-box !important; }',
-  );
+  const a4Css = buildPrintPageCss({
+    ...DEFAULT_PRINT_OPTIONS,
+    paperSize: 'a4',
+    margins: 'wide',
+  });
+  assert.ok(a4Css.startsWith('@page { size: a4 portrait; margin: 0;'));
+  assert.ok(a4Css.includes('padding: 18mm !important;'));
 });
 
 test('clampCopies enforces bounds between 1 and 20', () => {

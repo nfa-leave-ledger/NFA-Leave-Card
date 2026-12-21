@@ -3,6 +3,7 @@ import {
   areCivilStatusesEquivalent,
   formatCivilStatusHistoryEntryLabel,
   getResolvedCivilStatusTimeline,
+  sanitizeCivilStatusHistory,
 } from './civilStatusHistory';
 import { parseSignedLeaveBalance } from './leaveCalculator';
 import {
@@ -10,6 +11,7 @@ import {
   extractPositionHistoryYear,
   formatPositionHistoryEntryLabel,
   getResolvedPositionTimeline,
+  sanitizePositionHistory,
 } from './positionHistory';
 
 export interface LeaveCardSheetData {
@@ -120,11 +122,34 @@ function getBroughtForwardBalance(row: ComputedLeaveRow, kind: 'vl' | 'sl'): {
   return { numeric: fallback };
 }
 
+function compareYearMonth(
+  a: { year: number; month: number | null },
+  b: { year: number; month: number | null },
+): number {
+  if (a.year !== b.year) return a.year - b.year;
+  if (a.month === null || b.month === null) return 0;
+  return a.month - b.month;
+}
+
+function sortTimelineChronologically<T extends { effectiveDate: string }>(
+  timeline: readonly T[],
+): T[] {
+  if (timeline.length <= 1) return [...timeline];
+  const allDated = timeline.every((entry) => parseEffectiveYearMonth(entry.effectiveDate) !== null);
+  if (!allDated) return [...timeline];
+  return [...timeline].sort((a, b) => {
+    const pa = parseEffectiveYearMonth(a.effectiveDate)!;
+    const pb = parseEffectiveYearMonth(b.effectiveDate)!;
+    return compareYearMonth(pa, pb);
+  });
+}
+
 function findTimelineEntryIndexForSheet(
   timeline: ReadonlyArray<{ effectiveDate: string }>,
   sheetIndex: number,
   totalSheets: number,
-  sheetAnchorYear: number | null,
+  sheetAnchor: { year: number; month: number | null } | null,
+  options?: { alignedIndex?: number; alignedTotal?: number },
 ): number {
   if (timeline.length === 0) return -1;
   if (timeline.length === 1) return 0;
@@ -135,15 +160,34 @@ function findTimelineEntryIndexForSheet(
     return sheetIndex;
   }
 
-  if (sheetAnchorYear !== null) {
+  if (sheetAnchor !== null) {
     let bestIdx = -1;
+    let firstFutureIdx = -1;
     for (let i = 0; i < timeline.length; i += 1) {
       const parsed = parseEffectiveYearMonth(timeline[i].effectiveDate);
-      if (parsed && parsed.year <= sheetAnchorYear) {
+      if (!parsed) continue;
+      if (compareYearMonth(parsed, sheetAnchor) <= 0) {
         bestIdx = i;
+      } else if (firstFutureIdx === -1) {
+        firstFutureIdx = i;
       }
     }
     if (bestIdx >= 0) return bestIdx;
+    // If a future dated entry exists (e.g., Married in Nov 2022) and the sheet
+    // is earlier than that date, stay on the prior entry (e.g., Single) even
+    // when the prior entry has a blank effective date.
+    if (firstFutureIdx > 0) return firstFutureIdx - 1;
+    if (firstFutureIdx === 0) return 0;
+  }
+
+  // If this timeline lacks dates but a companion timeline (e.g., positionHistory)
+  // matched the same transition count, keep the two aligned.
+  if (
+    options?.alignedIndex !== undefined &&
+    options.alignedIndex >= 0 &&
+    options.alignedTotal === timeline.length
+  ) {
+    return Math.min(timeline.length - 1, options.alignedIndex);
   }
 
   // Proportional index fallback when dates aren't available.
@@ -223,10 +267,13 @@ export function splitIntoLeaveCardSheets(
   >,
   rows: ComputedLeaveRow[],
 ): LeaveCardSheetData[] {
-  const positionTimeline = getResolvedPositionTimeline(employee.position, employee.positionHistory);
+  const positionTimeline = getResolvedPositionTimeline(
+    employee.position,
+    sortTimelineChronologically(sanitizePositionHistory(employee.positionHistory ?? [])),
+  );
   const civilStatusTimeline = getResolvedCivilStatusTimeline(
     employee.civilStatus,
-    employee.civilStatusHistory,
+    sortTimelineChronologically(sanitizeCivilStatusHistory(employee.civilStatusHistory ?? [])),
   );
 
   // Detect mid-ledger "BAL. BROUGHT FORWARD:" rows as explicit card breaks.
@@ -332,20 +379,27 @@ export function splitIntoLeaveCardSheets(
     const anchorYearNum = openingYear
       ? Number.parseInt(extractPositionHistoryYear(openingYear) || openingYear, 10)
       : null;
-    const validAnchorYear =
-      anchorYearNum !== null && Number.isFinite(anchorYearNum) ? anchorYearNum : null;
+    const firstPeriodRow = bodyRows.find((r) => parseRowMonth(r.period) !== null);
+    const sheetAnchor =
+      anchorYearNum !== null && Number.isFinite(anchorYearNum)
+        ? {
+            year: anchorYearNum,
+            month: firstPeriodRow ? parseRowMonth(firstPeriodRow.period) : null,
+          }
+        : null;
 
     const posIdx = findTimelineEntryIndexForSheet(
       positionTimeline,
       sheetIndex,
       totalSheets,
-      validAnchorYear,
+      sheetAnchor,
     );
     const civilIdx = findTimelineEntryIndexForSheet(
       civilStatusTimeline,
       sheetIndex,
       totalSheets,
-      validAnchorYear,
+      sheetAnchor,
+      { alignedIndex: posIdx, alignedTotal: positionTimeline.length },
     );
 
     const activePosEntry = posIdx >= 0 ? positionTimeline[posIdx] : undefined;

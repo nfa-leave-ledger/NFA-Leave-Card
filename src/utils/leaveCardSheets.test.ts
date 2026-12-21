@@ -188,4 +188,67 @@ test('buildLeaveCardHtml emits separate leave card sheets with page break when s
   assert.match(html, /Married/);
   assert.match(html, /32\.160/);
   assert.match(html, /85\.170/);
+  assert.match(html, /@bottom-left \{ content: none; \}/);
+});
+
+test('splitIntoLeaveCardSheets keeps Single on all pre-transition CLERK III sheets across 5 cards', () => {
+  const emp = {
+    cardNumber: '5',
+    position: 'ENGINEER II',
+    positionHistory: [
+      { position: 'CLERK III', effectiveDate: '2015', cardNumber: '1' },
+      { position: 'ENGINEER II', effectiveDate: 'November 2022', cardNumber: '5' },
+    ],
+    civilStatus: 'Married',
+    civilStatusHistory: [
+      // Undated initial Single entry + future dated Married entry
+      { civilStatus: 'Single', effectiveDate: '', cardNumber: '1' },
+      { civilStatus: 'Married', effectiveDate: 'November 2022', cardNumber: '5' },
+    ],
+    initialVlBalance: 0.417,
+    initialSlBalance: 0,
+  };
+  const rows: ComputedLeaveRow[] = [
+    makeRow({ id: 'r1', year: '2015', period: '08/31' }),
+    makeRow({ id: 'bf2', year: '2017', particulars: 'BAL. BROUGHT FORWARD:', rowKind: 'brought_forward' }),
+    makeRow({ id: 'r2', year: '2017', period: '01/31' }),
+    makeRow({ id: 'bf3', year: '2019', particulars: 'BAL. BROUGHT FORWARD:', rowKind: 'brought_forward' }),
+    makeRow({ id: 'r3', year: '2019', period: '01/31' }),
+    makeRow({ id: 'bf4', year: '2022', particulars: 'BAL. BROUGHT FORWARD:', rowKind: 'brought_forward' }),
+    makeRow({ id: 'r4', year: '2022', period: '01/31' }),
+    makeRow({ id: 'bf5', year: '2022', particulars: 'BAL. BROUGHT FORWARD:', rowKind: 'brought_forward' }),
+    makeRow({ id: 'r5', year: '2022', period: '11/12' }),
+  ];
+
+  const sheets = splitIntoLeaveCardSheets(emp, rows);
+  assert.equal(sheets.length, 5);
+  // Cards 1-4 (including Jan 2022 before Nov 2022) must stay CLERK III / Single
+  for (let i = 0; i < 4; i += 1) {
+    assert.equal(sheets[i].position, 'CLERK III');
+    assert.equal(sheets[i].civilStatus, 'Single');
+  }
+  // Card 5 (Nov 2022) switches to ENGINEER II / Married
+  assert.equal(sheets[4].position, 'ENGINEER II');
+  assert.equal(sheets[4].civilStatus, 'Married');
+});
+
+test('splitIntoLeaveCardSheets sorts reversed civilStatusHistory entries chronologically', () => {
+  const emp = {
+    ...amoyanBase,
+    civilStatusHistory: [
+      { civilStatus: 'Married', effectiveDate: 'November 2022', cardNumber: '2' },
+      { civilStatus: 'Single', effectiveDate: '2015', cardNumber: '1' },
+    ],
+  };
+  const rows: ComputedLeaveRow[] = [
+    makeRow({ id: 'r1', year: '2015', period: '08/31' }),
+    makeRow({ id: 'bf', particulars: 'BAL. BROUGHT FORWARD:', rowKind: 'brought_forward' }),
+    makeRow({ id: 'r2', year: '2022', period: '11/12' }),
+  ];
+  const sheets = splitIntoLeaveCardSheets(emp, rows);
+  assert.equal(sheets.length, 2);
+  assert.equal(sheets[0].position, 'CLERK III');
+  assert.equal(sheets[0].civilStatus, 'Single');
+  assert.equal(sheets[1].position, 'ENGINEER II');
+  assert.equal(sheets[1].civilStatus, 'Married');
 });

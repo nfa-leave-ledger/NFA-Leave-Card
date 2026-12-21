@@ -72,8 +72,8 @@ export function PrintLeaveCardModal({
       aria-modal="true"
       aria-labelledby="print-modal-title"
     >
-      {/* Dynamic @page settings for the active Print Card configuration */}
-      <style>{`@media print { ${buildPrintPageCss(options)} }`}</style>
+      {/* Dynamic top-level @page settings for the active Print Card configuration */}
+      <style>{buildPrintPageCss(options)}</style>
 
       <div className="w-full max-w-6xl max-h-[92vh] bg-white border border-slate-200 rounded-lg shadow-2xl flex flex-col lg:flex-row overflow-hidden print:block print:max-w-none print:max-h-none print:border-0 print:rounded-none print:shadow-none print:overflow-visible">
         {/* Left Pane: Printer Options & Advanced Options */}

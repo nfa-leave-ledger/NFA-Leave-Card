@@ -314,7 +314,16 @@ export function buildLeaveCardHtml(
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>NFA Employee's Leave Card - ${escapeHtml(employee.name)}</title>
   <style>
-    @page { size: letter portrait; margin: 0; }
+    @page {
+      size: letter portrait;
+      margin: 0;
+      @top-left { content: none; }
+      @top-center { content: none; }
+      @top-right { content: none; }
+      @bottom-left { content: none; }
+      @bottom-center { content: none; }
+      @bottom-right { content: none; }
+    }
     * { box-sizing: border-box; }
     body {
       margin: 0;

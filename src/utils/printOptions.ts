@@ -61,5 +61,5 @@ export function clampCopies(value: number): number {
 
 export function buildPrintPageCss(options: PrintOptions): string {
   const marginMm = getMarginMm(options.margins);
-  return `@page { size: ${options.paperSize} ${options.orientation}; margin: 0; } .print-page-sheet { padding: ${marginMm}mm !important; box-sizing: border-box !important; }`;
+  return `@page { size: ${options.paperSize} ${options.orientation}; margin: 0; @top-left { content: none; } @top-center { content: none; } @top-right { content: none; } @bottom-left { content: none; } @bottom-center { content: none; } @bottom-right { content: none; } } @media print { .print-page-sheet { padding: ${marginMm}mm !important; box-sizing: border-box !important; } }`;
 }

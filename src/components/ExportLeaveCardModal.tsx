@@ -8,6 +8,7 @@ import {
   downloadLeaveCardPdf,
   triggerFileDownload,
 } from '../utils/exportLeaveCard';
+import { DEFAULT_PRINT_OPTIONS, buildPrintPageCss } from '../utils/printOptions';
 import { OfficialLeaveCardSheet } from './OfficialLeaveCardSheet';
 
 interface ExportLeaveCardModalProps {
@@ -120,6 +121,7 @@ export function ExportLeaveCardModal({
 
         {/* Paper Form Preview Area */}
         <div className="flex-1 overflow-y-auto bg-slate-100 p-3 sm:p-6 print:bg-white print:p-0 print:overflow-visible">
+          <style>{buildPrintPageCss(DEFAULT_PRINT_OPTIONS)}</style>
           <OfficialLeaveCardSheet
             employee={employee}
             rows={rows}
