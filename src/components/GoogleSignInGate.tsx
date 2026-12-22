@@ -29,6 +29,7 @@ import { validateEmployeeNameQuery } from '../utils/employeeNameAuth';
 import { CredentialScannerModal } from './CredentialScannerModal';
 import { NfaLogo } from './NfaLogo';
 import { OfflineIndicator } from './OfflineIndicator';
+import { PwaInstallAction } from './PwaInstallControl';
 
 type RolePortal = 'employee' | 'admin';
 type AdminAuthMode = 'signin' | 'signup' | 'forgot';
@@ -822,6 +823,10 @@ export function GoogleSignInGate({
               )}
             </div>
           )}
+
+          <div className="pt-3 border-t border-slate-200">
+            <PwaInstallAction variant="subtle" testId="signin-pwa-install-button" />
+          </div>
         </div>
       </div>
       <CredentialScannerModal

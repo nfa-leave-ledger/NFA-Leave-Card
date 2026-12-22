@@ -249,7 +249,7 @@ function SingleLeaveCardSheet({
           </span>
         </div>
         {(sheet.previousPositions || sheet.previousCivilStatuses) && (
-          <p className="sm:col-span-12 text-[9px] text-slate-600 leading-tight">
+          <p className="col-span-full text-[9px] text-slate-600 leading-tight">
             {sheet.previousPositions ? `Previous Position(s): ${sheet.previousPositions}` : ''}
             {sheet.previousPositions && sheet.previousCivilStatuses ? ' · ' : ''}
             {sheet.previousCivilStatuses

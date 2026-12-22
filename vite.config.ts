@@ -22,6 +22,7 @@ export default defineConfig(({mode}) => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
+        includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'nfa-logo.svg'],
         manifest: {
           id: './',
           name: 'NFA Leave Card',
@@ -31,6 +32,9 @@ export default defineConfig(({mode}) => {
           theme_color: '#1E3A5F',
           background_color: '#F4F6F9',
           display: 'standalone',
+          orientation: 'any',
+          lang: 'en',
+          categories: ['business', 'productivity'],
           start_url: './',
           scope: './',
           icons: [

@@ -6,6 +6,7 @@ import {
 } from '../utils/offlineUnlock';
 import { NfaLogo } from './NfaLogo';
 import { OfflineIndicator } from './OfflineIndicator';
+import { PwaInstallAction } from './PwaInstallControl';
 
 interface OfflineUnlockGateProps {
   expectedUid: string;
@@ -188,6 +189,7 @@ export function OfflineUnlockGate({
                 ? 'Forgot your offline PIN/password? Sign out above and sign in online to reset it.'
                 : 'Reconnect to the internet only if you forgot your offline PIN/password or need to switch accounts.'}
             </p>
+            <PwaInstallAction variant="subtle" testId="offline-pwa-install-button" />
           </div>
         </div>
       </div>

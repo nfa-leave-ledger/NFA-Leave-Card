@@ -19,7 +19,6 @@ import {
 import { waitForPendingWrites } from 'firebase/firestore';
 import {
   CheckCircle2,
-  Download,
   Eye,
   FileSpreadsheet,
   LogOut,
@@ -61,8 +60,8 @@ import { SignOutConfirmModal } from './components/SignOutConfirmModal';
 import { UnauthorizedAccessView } from './components/UnauthorizedAccessView';
 import { WorkbookWorkspace } from './components/workbook/WorkbookWorkspace';
 import { createDefaultWorkbookSheets } from './data/seedWorkbook';
+import { PwaInstallAction } from './components/PwaInstallControl';
 import { useOfflineMode } from './hooks/useOnlineStatus';
-import { usePwaInstallPrompt } from './hooks/usePwaInstallPrompt';
 import type {
   ActiveView,
   AdminRecord,
@@ -315,7 +314,6 @@ function NfaLeaveCardApp({
     setManualOffline,
     toggleManualOffline,
   } = useOfflineMode();
-  const { canInstall: canInstallPwa, promptInstall: promptInstallPwa } = usePwaInstallPrompt();
   const wasOfflineRef = useRef(!isOnline);
   const isSyncingOfflineRef = useRef(false);
   const hasAttemptedStartupSyncRef = useRef(false);
@@ -2316,19 +2314,7 @@ function NfaLeaveCardApp({
 
         {/* Zone 3: Primary Actions + Signed-in Personal Account */}
         <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-          {canInstallPwa && (
-            <button
-              type="button"
-              onClick={() => void promptInstallPwa()}
-              aria-label="Install app for offline use"
-              title="Install app on this device for offline access"
-              data-testid="pwa-install-button"
-              className="hidden sm:inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#1E3A5F] bg-white border border-slate-300 rounded-md hover:bg-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span className="hidden xl:inline">Install</span>
-            </button>
-          )}
+          <PwaInstallAction variant="header" testId="pwa-install-button" />
           {isAdmin && (
             <OfflineModeToggle
               isBrowserOnline={isBrowserOnline}

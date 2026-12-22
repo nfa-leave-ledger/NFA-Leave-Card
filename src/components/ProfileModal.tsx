@@ -28,6 +28,7 @@ import {
   validateContactNumber,
 } from '../utils/profileHelpers';
 import { CredentialScannerModal } from './CredentialScannerModal';
+import { PwaInstallAction } from './PwaInstallControl';
 
 export interface EmailVerificationDraft {
   email: string;
@@ -683,6 +684,8 @@ export function ProfileModal({
               </p>
             </div>
           </div>
+
+          <PwaInstallAction variant="card" testId="profile-pwa-install-button" />
 
           <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-200">
             <button

@@ -41,6 +41,7 @@ import {
   normalizeContactNumber,
   validateContactNumber,
 } from '../utils/profileHelpers';
+import { PwaInstallAction } from './PwaInstallControl';
 
 interface AdminSettingsModalProps {
   isOpen: boolean;
@@ -541,6 +542,8 @@ export function AdminSettingsModal({
                   />
                 </div>
               </div>
+
+              <PwaInstallAction variant="card" testId="admin-settings-pwa-install-button" />
 
               <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-200">
                 <button
