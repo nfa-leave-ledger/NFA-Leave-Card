@@ -1,0 +1,40 @@
+{
+  "packageId": "io.github.nfa_leave_ledger.leavecard",
+  "host": "nfa-leave-ledger.github.io",
+  "name": "NFA Leave Card",
+  "launcherName": "NFA Leave",
+  "display": "standalone",
+  "themeColor": "#1E3A5F",
+  "themeColorDark": "#162D4A",
+  "navigationColor": "#1E3A5F",
+  "navigationColorDark": "#162D4A",
+  "navigationDividerColor": "#1E3A5F",
+  "navigationDividerColorDark": "#162D4A",
+  "backgroundColor": "#F4F6F9",
+  "enableNotifications": false,
+  "startUrl": "/NFA-Leave-Card/",
+  "iconUrl": "https://nfa-leave-ledger.github.io/NFA-Leave-Card/pwa-512x512.png",
+  "maskableIconUrl": "https://nfa-leave-ledger.github.io/NFA-Leave-Card/pwa-maskable-512x512.png",
+  "splashScreenFadeOutDuration": 300,
+  "signingKey": {
+    "path": "./android.keystore",
+    "alias": "nfa-leave-card"
+  },
+  "appVersionName": "1.0.0",
+  "appVersionCode": 1,
+  "shortcuts": [],
+  "generatorApp": "bubblewrap-cli",
+  "webManifestUrl": "https://nfa-leave-ledger.github.io/NFA-Leave-Card/manifest.webmanifest",
+  "fallbackType": "customtabs",
+  "features": {},
+  "alphaDependencies": {
+    "enabled": false
+  },
+  "enableSiteSettingsShortcut": true,
+  "isChromeOSOnly": false,
+  "isMetaQuest": false,
+  "fullScopeUrl": "https://nfa-leave-ledger.github.io/NFA-Leave-Card/",
+  "minSdkVersion": 21,
+  "orientation": "default",
+  "fingerprints": []
+}
