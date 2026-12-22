@@ -76,6 +76,14 @@ test('Attendance sheet formulas match April 2026 screenshot values for all key e
 
   const rate = computeAbsenteeismRate(2, 31, 18.5);
   assert.equal(rate.ratio, 0.003);
+
+  const attExport = buildFlatExportForSheet(SEED_ATTENDANCE_SHEET);
+  const totalRows = attExport.rows.filter((r) => r[7] === 'TOTAL');
+  assert.equal(totalRows.length, 15);
+  assert.equal(totalRows[0][8], '137');
+  assert.equal(totalRows[0][9], '0.285 d');
+  assert.equal(totalRows[totalRows.length - 1][8], '880');
+  assert.equal(totalRows[totalRows.length - 1][9], '1.833 d');
 });
 
 test('Statement of Leave Credits totals match Excel screenshot checksum', () => {

@@ -304,6 +304,10 @@ export function AttendanceSheetView({
         {visibleRows.map((row) => {
           const calc = computeAttendanceRow(row);
           const lineCount = Math.max(1, row.leaves.length, row.tardies.length);
+          const hasTotalMinutesRow = calc.totalMinutes > 0;
+          const totalMinutesLabel = Number.isInteger(calc.totalMinutes)
+            ? String(calc.totalMinutes)
+            : String(Number(calc.totalMinutes.toFixed(2)));
           const bgClass = getRowColorBgClass(row.color);
           const isSelected = selectedRowId === row.id;
 
@@ -314,7 +318,8 @@ export function AttendanceSheetView({
               const isLast = idx === lineCount - 1;
               const lv = row.leaves[idx];
               const td = row.tardies[idx];
-              const bottomBorder = isLast ? 'border-b-slate-900' : 'border-b-slate-300';
+              const bottomBorder =
+                isLast && !hasTotalMinutesRow ? 'border-b-slate-900' : 'border-b-slate-300';
               const topBorder = isFirst ? 'border-t-slate-900' : 'border-t-slate-300';
 
               return (
@@ -579,6 +584,48 @@ export function AttendanceSheetView({
                 </tr>
               );
               })}
+              {hasTotalMinutesRow && (
+                <tr
+                  data-testid={`att-total-min-row-${row.id}`}
+                  onClick={() => onSelectRow(row.id)}
+                  className={bgClass}
+                >
+                  <td className="border-x border-x-slate-900 border-t border-t-slate-300 border-b border-b-slate-900 p-0" />
+                  <td className="border-x border-x-slate-900 border-t border-t-slate-300 border-b border-b-slate-900 p-0" />
+                  <td className="border-x border-x-slate-900 border-t border-t-slate-300 border-b border-b-slate-900 p-0" />
+                  <td className="border-x border-x-slate-900 border-t border-t-slate-300 border-b border-b-slate-900 p-0" />
+                  <td className="border-x border-x-slate-900 border-t border-t-slate-300 border-b border-b-slate-900 p-0" />
+                  <td className="border-x border-x-slate-900 border-t border-t-slate-300 border-b border-b-slate-900 p-0" />
+                  <td className="border-x border-x-slate-900 border-t border-t-slate-300 border-b border-b-slate-900 p-0" />
+                  <td className="border-x border-x-slate-900 border-t border-t-slate-400 border-b border-b-slate-900 bg-slate-100 px-1 py-0.5 text-right text-[9.5px] font-bold uppercase tracking-tight text-slate-700">
+                    Total
+                  </td>
+                  <td
+                    data-testid={`att-total-min-${row.id}`}
+                    title={`${totalMinutesLabel} min ÷ 480 = ${formatFixed3(calc.minutesEquiv)} day(s)`}
+                    className="border-x border-x-slate-900 border-t border-t-slate-400 border-b border-b-slate-900 bg-[#E2EFDA] px-0.5 py-0.5 text-center text-[10.5px] font-bold tabular-nums text-slate-950"
+                  >
+                    {totalMinutesLabel}
+                  </td>
+                  <td
+                    title={`${totalMinutesLabel} ÷ 480`}
+                    className="border-x border-x-slate-900 border-t border-t-slate-400 border-b border-b-slate-900 bg-slate-100 px-0.5 py-0.5 text-center text-[9.5px] font-medium tabular-nums text-slate-700"
+                  >
+                    {formatFixed3(calc.minutesEquiv)} d
+                  </td>
+                  <td className="border-x border-x-slate-900 border-t border-t-slate-300 border-b border-b-slate-900 p-0" />
+                  <td className="border-x border-x-slate-900 border-t border-t-slate-300 border-b border-b-slate-900 p-0" />
+                  <td className="border-x border-x-slate-900 border-t border-t-slate-300 border-b border-b-slate-900 p-0" />
+                  <td className="border-x border-x-slate-900 border-t border-t-slate-300 border-b border-b-slate-900 p-0 bg-slate-50/50" />
+                  <td className="border-x border-x-slate-900 border-t border-t-slate-300 border-b border-b-slate-900 p-0 bg-slate-50/50" />
+                  <td className="border-x border-x-slate-900 border-t border-t-slate-300 border-b border-b-slate-900 p-0" />
+                  <td className="border-x border-x-slate-900 border-t border-t-slate-300 border-b border-b-slate-900 p-0" />
+                  <td className="border-x border-x-slate-900 border-t border-t-slate-300 border-b border-b-slate-900 p-0 bg-slate-50/50" />
+                  <td className="border-x border-x-slate-900 border-t border-t-slate-300 border-b border-b-slate-900 p-0 bg-slate-50/50" />
+                  <td className="border-x border-x-slate-900 border-t border-t-slate-300 border-b border-b-slate-900 p-0" />
+                  <td className="no-print border-0 bg-white" />
+                </tr>
+              )}
             </tbody>
           );
         })}

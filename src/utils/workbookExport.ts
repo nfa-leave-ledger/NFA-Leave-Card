@@ -150,6 +150,33 @@ function buildAttendanceExport(sheet: AttendanceSheet, titleLines: string[]): Fl
         calc.remarksLines[i] ?? '',
       ]);
     }
+    if (calc.totalMinutes > 0) {
+      const totalLabel = Number.isInteger(calc.totalMinutes)
+        ? String(calc.totalMinutes)
+        : String(Number(calc.totalMinutes.toFixed(2)));
+      rows.push([
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        'TOTAL',
+        totalLabel,
+        `${formatFixed3(calc.minutesEquiv)} d`,
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+      ]);
+    }
   }
   return {
     filenameBase: `NFA-${slugifyFilename(sheet.tabLabel)}-${slugifyFilename(sheet.subtitle)}`,
