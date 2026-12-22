@@ -55,6 +55,7 @@ import {
   downloadFlatExportExcelHtml,
   downloadWorkbookSheetPdf,
 } from '../../utils/workbookExport';
+import { loadActiveSheetId, saveActiveSheetId } from '../../utils/storage';
 import {
   AnnualLeaveBalancesSheetView,
   getAnnualBalanceCellColor,
@@ -167,7 +168,7 @@ export function WorkbookWorkspace({
   onDismissStatus,
 }: WorkbookWorkspaceProps) {
   const [activeSheetId, setActiveSheetId] = useState<string>(
-    () => sheets[0]?.sheetId ?? 'leave-balances-2026',
+    () => loadActiveSheetId() ?? sheets[0]?.sheetId ?? 'leave-balances-2026',
   );
   const [highlightEmployeeName, setHighlightEmployeeName] = useState<string | null>(null);
   const [viewStateBySheet, setViewStateBySheet] = useState<Record<string, SheetViewMeta>>({});
@@ -235,6 +236,12 @@ export function WorkbookWorkspace({
       setSelectedColKey(null);
     }
   }, [focusRequest, sheets]);
+
+  useEffect(() => {
+    if (sheets.some((s) => s.sheetId === activeSheetId)) {
+      saveActiveSheetId(activeSheetId);
+    }
+  }, [activeSheetId, sheets]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {

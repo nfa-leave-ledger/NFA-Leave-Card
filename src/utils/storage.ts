@@ -1,10 +1,13 @@
 import { SEED_EMPLOYEES } from '../data/seedEmployees';
-import type { Employee } from '../types/leave';
+import type { ActiveView, Employee } from '../types/leave';
 import type { EmployeeNameSession } from './employeeNameAuth';
+import { parseStoredActiveView } from './navigationState';
 
 const STORAGE_KEY = 'nfa_leave_card_employees_v1';
 const SELECTED_EMPLOYEE_KEY = 'nfa_leave_card_selected_employee_v1';
 const EMPLOYEE_NAME_SESSION_KEY = 'nfa_leave_card_employee_name_session_v1';
+const ACTIVE_VIEW_KEY = 'nfa_leave_card_active_view_v1';
+const ACTIVE_SHEET_KEY = 'nfa_leave_card_active_sheet_v1';
 
 export function loadEmployees(): Employee[] {
   try {
@@ -45,6 +48,47 @@ export function saveSelectedEmployeeId(id: string | null): void {
       window.localStorage.setItem(SELECTED_EMPLOYEE_KEY, id);
     } else {
       window.localStorage.removeItem(SELECTED_EMPLOYEE_KEY);
+    }
+  } catch {
+    // Ignore storage errors gracefully
+  }
+}
+
+export function loadActiveView(): ActiveView | null {
+  try {
+    return parseStoredActiveView(window.localStorage.getItem(ACTIVE_VIEW_KEY));
+  } catch {
+    return null;
+  }
+}
+
+export function saveActiveView(view: ActiveView | null): void {
+  try {
+    if (view) {
+      window.localStorage.setItem(ACTIVE_VIEW_KEY, view);
+    } else {
+      window.localStorage.removeItem(ACTIVE_VIEW_KEY);
+    }
+  } catch {
+    // Ignore storage errors gracefully
+  }
+}
+
+export function loadActiveSheetId(): string | null {
+  try {
+    const raw = window.localStorage.getItem(ACTIVE_SHEET_KEY);
+    return raw && raw.trim().length > 0 ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveActiveSheetId(sheetId: string | null): void {
+  try {
+    if (sheetId) {
+      window.localStorage.setItem(ACTIVE_SHEET_KEY, sheetId);
+    } else {
+      window.localStorage.removeItem(ACTIVE_SHEET_KEY);
     }
   } catch {
     // Ignore storage errors gracefully

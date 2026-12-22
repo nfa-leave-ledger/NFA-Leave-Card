@@ -151,10 +151,17 @@ import {
   summarizeLeaveBalances,
 } from './utils/leaveCalculator';
 import {
+  resolveSelectedEmployeeId,
+  resolveViewForRole,
+} from './utils/navigationState';
+import {
+  loadActiveView,
   loadEmployeeNameSession,
   loadLocalEmployeeProfileDraft,
   loadPendingEmployeeVerification,
   loadSelectedEmployeeId,
+  saveActiveSheetId,
+  saveActiveView,
   saveEmployeeNameSession,
   saveLocalEmployeeProfileDraft,
   savePendingEmployeeVerification,
@@ -325,7 +332,7 @@ function NfaLeaveCardApp({
   const hasAutoRoutedDashboardRef = useRef(false);
   const skipNextNameSessionFetchRef = useRef(false);
 
-  const [activeView, setActiveView] = useState<ActiveView>('card');
+  const [activeView, setActiveView] = useState<ActiveView>(() => loadActiveView() ?? 'card');
   const [isEmployeeModalOpen, setIsEmployeeModalOpen] = useState(false);
   const [isAdminModalOpen, setIsAdminModalOpen] = useState(false);
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
@@ -489,6 +496,8 @@ function NfaLeaveCardApp({
           setAdmins([]);
           setLinkedProfilesByEmail({});
           setDbError(null);
+          hasAutoRoutedDashboardRef.current = false;
+          setActiveView('card');
         }
         setWorkbookSheets(createDefaultWorkbookSheets());
         setDirtySheetIds([]);
@@ -500,8 +509,6 @@ function NfaLeaveCardApp({
         setIsSigningOut(false);
         setIsAdminSettingsModalOpen(false);
         setFullCardScannerState({ open: false, targetEmployee: null });
-        hasAutoRoutedDashboardRef.current = false;
-        setActiveView('card');
       }
     });
     return unsubscribe;
@@ -571,7 +578,9 @@ function NfaLeaveCardApp({
       if (session.role === 'admin') {
         if (!hasAutoRoutedDashboardRef.current) {
           hasAutoRoutedDashboardRef.current = true;
-          setActiveView('dashboard');
+          setActiveView(
+            resolveViewForRole(loadActiveView(), 'admin', session.employees.length),
+          );
         }
         if (isEffectiveOffline() && session.employees.length === 0) {
           setDbError(
@@ -611,15 +620,13 @@ function NfaLeaveCardApp({
         }
       } else {
         hasAutoRoutedDashboardRef.current = false;
-        setActiveView('card');
+        setActiveView(
+          resolveViewForRole(loadActiveView(), session.role, session.employees.length),
+        );
       }
-      setSelectedEmployeeId((prevId) => {
-        const savedId = prevId ?? loadSelectedEmployeeId();
-        if (savedId && session.employees.some((emp) => emp.id === savedId)) {
-          return savedId;
-        }
-        return session.employees[0]?.id ?? null;
-      });
+      setSelectedEmployeeId((prevId) =>
+        resolveSelectedEmployeeId(prevId ?? loadSelectedEmployeeId(), session.employees),
+      );
     } catch (error) {
       const message = parseReadableError(error, 'Failed to load your leave cards from Firestore.');
       if (message.includes('Missing or insufficient permissions')) {
@@ -657,11 +664,12 @@ function NfaLeaveCardApp({
       setLinkedProfilesByEmail({});
       setEmployees(loaded);
       hasAutoRoutedDashboardRef.current = false;
-      setActiveView('card');
+      setActiveView(resolveViewForRole(loadActiveView(), 'employee', loaded.length));
       setSelectedEmployeeId(
-        loaded.some((emp) => emp.id === session.selectedEmployeeId)
-          ? session.selectedEmployeeId
-          : loaded[0].id,
+        resolveSelectedEmployeeId(
+          loadSelectedEmployeeId() ?? session.selectedEmployeeId,
+          loaded,
+        ),
       );
     } catch (error) {
       const message = parseReadableError(error, 'Failed to load your leave card from Firestore.');
@@ -806,20 +814,33 @@ function NfaLeaveCardApp({
   }, [isOnline, authReady, user, isEmailVerified, employeeNameSession, runOfflineSync]);
 
   useEffect(() => {
-    saveSelectedEmployeeId(selectedEmployeeId);
     setLocalEmployeeProfileDraft(loadLocalEmployeeProfileDraft(selectedEmployeeId));
+    if (selectedEmployeeId) {
+      saveSelectedEmployeeId(selectedEmployeeId);
+    }
   }, [selectedEmployeeId]);
 
   useEffect(() => {
+    if (!authReady) return;
+    if (!user && !employeeNameSession) return;
+    if (user && (!isEmailVerified || userRole === null || userRole === 'unauthorized')) return;
+    if (!user && employeeNameSession && userRole === null) return;
+    saveActiveView(activeView);
+  }, [authReady, user, employeeNameSession, isEmailVerified, userRole, activeView]);
+
+  useEffect(() => {
     if (employees.length === 0) {
-      if (selectedEmployeeId !== null) setSelectedEmployeeId(null);
+      if (userRole !== null && !isDbLoading && selectedEmployeeId !== null) {
+        setSelectedEmployeeId(null);
+        saveSelectedEmployeeId(null);
+      }
       return;
     }
     const exists = employees.some((emp) => emp.id === selectedEmployeeId);
     if (!exists) {
       setSelectedEmployeeId(employees[0].id);
     }
-  }, [employees, selectedEmployeeId]);
+  }, [employees, selectedEmployeeId, userRole, isDbLoading]);
 
   const activateEmployeeNameSession = useCallback((emp: Employee, queryName: string) => {
     const nextSession: EmployeeNameSession = {
@@ -1040,6 +1061,9 @@ function NfaLeaveCardApp({
       setProfileNotice(null);
       savePendingEmployeeVerification(null);
       saveEmployeeNameSession(null);
+      saveActiveView(null);
+      saveActiveSheetId(null);
+      saveSelectedEmployeeId(null);
       setEmployeeNameSession(null);
       setCandidateEmployees([]);
       setUserRole(null);
@@ -1212,10 +1236,15 @@ function NfaLeaveCardApp({
   }, []);
 
   useEffect(() => {
-    if (!isAdmin && activeView === 'sheets') {
+    if (userRole === null) return;
+    if (!isAdmin && (activeView === 'sheets' || activeView === 'dashboard')) {
+      setActiveView('card');
+      return;
+    }
+    if (userRole === 'employee' && !isDbLoading && activeView === 'employees' && employees.length <= 1) {
       setActiveView('card');
     }
-  }, [isAdmin, activeView]);
+  }, [isAdmin, userRole, isDbLoading, activeView, employees.length]);
 
   useEffect(() => {
     if (
