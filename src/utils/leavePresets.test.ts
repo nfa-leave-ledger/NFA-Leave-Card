@@ -4,7 +4,10 @@ import {
   LEAVE_PRESET_OPTIONS,
   addDaysToIsoDate,
   calculateInclusiveLeaveDays,
+  computeTardiDayEquivalent,
+  formatLeaveCardPeriod,
   formatPresetParticulars,
+  formatTardiParticulars,
   getAutoLeaveDeductions,
   getLeavePresetById,
   getPresetCodeOrLabel,
@@ -78,3 +81,34 @@ test('getAutoLeaveDeductions populates the matching VL or SL deduction field fro
   assert.deepEqual(getAutoLeaveDeductions(sl, '0'), { vlDeduction: '0', slDeduction: '0' });
   assert.deepEqual(getAutoLeaveDeductions(vl, '-1'), { vlDeduction: '0', slDeduction: '0' });
 });
+
+test('computeTardiDayEquivalent converts 169 minutes ÷ 480 to 0.352 and handles combined d-h-m', () => {
+  const res169 = computeTardiDayEquivalent('0', '0', '169');
+  assert.equal(res169.totalEquivalent, 0.352);
+  assert.equal(res169.formatted, '0.352');
+  assert.equal(res169.formulaLabel, '169 min ÷ 480 = 0.352');
+
+  const resHours = computeTardiDayEquivalent('0', '4', '0');
+  assert.equal(resHours.totalEquivalent, 0.5);
+  assert.equal(resHours.formatted, '0.500');
+
+  const resMixed = computeTardiDayEquivalent('1', '2', '60');
+  // 1 + 0.25 + 0.125 = 1.375
+  assert.equal(resMixed.totalEquivalent, 1.375);
+  assert.equal(resMixed.formatted, '1.375');
+
+  const resEmpty = computeTardiDayEquivalent('', '', '');
+  assert.equal(resEmpty.totalEquivalent, 0);
+  assert.equal(resEmpty.formatted, '0');
+});
+
+test('formatTardiParticulars and formatLeaveCardPeriod match NFA Leave Card notation', () => {
+  assert.equal(formatTardiParticulars('0', '0', '169', '1'), 'LC/Tardi 0-0-169 1x');
+  assert.equal(formatTardiParticulars('0', '0', '169', ''), 'LC/Tardi 0-0-169');
+  assert.equal(formatTardiParticulars('', '', '', ''), 'LC/Tardi');
+
+  assert.equal(formatLeaveCardPeriod('2026-07-01', '2026-07-31'), '07/1-31');
+  assert.equal(formatLeaveCardPeriod('2026-07-15', '2026-07-15'), '07/15');
+  assert.equal(formatLeaveCardPeriod('', ''), '');
+});
+

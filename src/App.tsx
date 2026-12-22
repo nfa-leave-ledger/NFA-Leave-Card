@@ -58,8 +58,13 @@ import { RemotePhoneScannerView } from './components/RemotePhoneScannerView';
 import { RosterSummaryView } from './components/RosterSummaryView';
 import { SignOutConfirmModal } from './components/SignOutConfirmModal';
 import { UnauthorizedAccessView } from './components/UnauthorizedAccessView';
-import { WorkbookWorkspace } from './components/workbook/WorkbookWorkspace';
+import { LinkedSheetsPanel } from './components/LinkedSheetsPanel';
+import {
+  WorkbookWorkspace,
+  type WorkbookFocusRequest,
+} from './components/workbook/WorkbookWorkspace';
 import { createDefaultWorkbookSheets } from './data/seedWorkbook';
+import { isAnnualBalancesSheet } from './utils/workbookEngine';
 import { PwaInstallAction } from './components/PwaInstallControl';
 import { useOfflineMode } from './hooks/useOnlineStatus';
 import type {
@@ -362,6 +367,8 @@ function NfaLeaveCardApp({
   const [isSavingWorkbook, setIsSavingWorkbook] = useState(false);
   const [workbookError, setWorkbookError] = useState<string | null>(null);
   const [workbookStatus, setWorkbookStatus] = useState<string | null>(null);
+  const [workbookFocusRequest, setWorkbookFocusRequest] =
+    useState<WorkbookFocusRequest | null>(null);
 
   const hasLoadedWorkbookRef = useRef(hasLoadedWorkbook);
   hasLoadedWorkbookRef.current = hasLoadedWorkbook;
@@ -1211,7 +1218,13 @@ function NfaLeaveCardApp({
   }, [isAdmin, activeView]);
 
   useEffect(() => {
-    if (isAdmin && user && activeView === 'sheets' && !hasLoadedWorkbook && !isWorkbookLoading) {
+    if (
+      isAdmin &&
+      user &&
+      (activeView === 'sheets' || activeView === 'card') &&
+      !hasLoadedWorkbook &&
+      !isWorkbookLoading
+    ) {
       void loadWorkbookSheets();
     }
   }, [isAdmin, user, activeView, hasLoadedWorkbook, isWorkbookLoading, loadWorkbookSheets]);
@@ -1318,7 +1331,7 @@ function NfaLeaveCardApp({
     let updatedCount = 0;
     const syncedSheetIds: string[] = [];
     const nextSheets = workbookSheets.map((sheet) => {
-      if (sheet.sheetType !== 'balances') return sheet;
+      if (sheet.sheetType !== 'balances' || isAnnualBalancesSheet(sheet)) return sheet;
       let sheetChanged = false;
       const nextRows = sheet.rows.map((row) => {
         const match = cardBalances.get(normalizeKey(row.name));
@@ -2492,6 +2505,7 @@ function NfaLeaveCardApp({
                 isSaving={isSavingWorkbook}
                 errorMessage={workbookError}
                 statusMessage={workbookStatus}
+                focusRequest={workbookFocusRequest}
                 onChangeSheet={handleChangeWorkbookSheet}
                 onAddSheet={handleAddWorkbookSheet}
                 onDeleteSheet={handleDeleteWorkbookSheet}
@@ -2555,6 +2569,22 @@ function NfaLeaveCardApp({
                   onUpdateEntry={(entryId, data) => void handleUpdateEntry(entryId, data)}
                   onDeleteEntry={(entryId) => void handleDeleteEntry(entryId)}
                 />
+
+                {isAdmin && user && (
+                  <LinkedSheetsPanel
+                    employeeName={selectedEmployee.name}
+                    sheets={workbookSheets}
+                    isLoading={isWorkbookLoading}
+                    onOpenSheet={(sheetId, employeeName) => {
+                      setWorkbookFocusRequest({
+                        sheetId,
+                        employeeName,
+                        nonce: Date.now(),
+                      });
+                      setActiveView('sheets');
+                    }}
+                  />
+                )}
               </>
             ) : (
               <section className="bg-white border border-slate-200 rounded-lg p-12 text-center space-y-4">

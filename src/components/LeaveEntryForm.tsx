@@ -10,7 +10,10 @@ import {
 } from '../utils/leaveCalculator';
 import {
   LEAVE_PRESET_OPTIONS,
+  computeTardiDayEquivalent,
+  formatLeaveCardPeriod,
   formatPresetParticulars,
+  formatTardiParticulars,
   getAutoLeaveDeductions,
   getLeavePresetById,
   parseIsoDateParts,
@@ -47,6 +50,20 @@ const EMPTY_SCHEDULE: LeaveSchedule = {
   days: '',
 };
 
+interface TardiInputs {
+  days: string;
+  hours: string;
+  minutes: string;
+  times: string;
+}
+
+const EMPTY_TARDI: TardiInputs = {
+  days: '0',
+  hours: '0',
+  minutes: '',
+  times: '1',
+};
+
 export function LeaveEntryForm({
   currentVlBalance,
   currentSlBalance,
@@ -55,6 +72,7 @@ export function LeaveEntryForm({
 }: LeaveEntryFormProps) {
   const [selectedPresetId, setSelectedPresetId] = useState<string>(LEAVE_PRESET_OPTIONS[0].id);
   const [schedulesByPreset, setSchedulesByPreset] = useState<Record<string, LeaveSchedule>>({});
+  const [tardiInputs, setTardiInputs] = useState<TardiInputs>(EMPTY_TARDI);
   const [form, setForm] = useState<EntryFormInput>(() => ({
     year: defaultYear || '2026',
     period: '',
@@ -75,13 +93,48 @@ export function LeaveEntryForm({
 
   const activePreset = getLeavePresetById(selectedPresetId);
   const activeSchedule = schedulesByPreset[selectedPresetId] ?? EMPTY_SCHEDULE;
+  const isLcTardiPreset = activePreset.id === 'lc-tardi';
+  const tardiCalc = computeTardiDayEquivalent(
+    tardiInputs.days,
+    tardiInputs.hours,
+    tardiInputs.minutes,
+  );
 
   const applyScheduleAndPreset = (
     preset: LeavePresetOption,
     schedule: LeaveSchedule,
     syncYearAndPeriod: boolean,
+    nextTardi: TardiInputs = tardiInputs,
   ) => {
     const startParts = parseIsoDateParts(schedule.startDate);
+    if (preset.id === 'lc-tardi') {
+      const calc = computeTardiDayEquivalent(nextTardi.days, nextTardi.hours, nextTardi.minutes);
+      const nextPeriod =
+        syncYearAndPeriod && startParts
+          ? formatLeaveCardPeriod(schedule.startDate, schedule.endDate)
+          : undefined;
+      setForm((prev) => ({
+        ...prev,
+        year: syncYearAndPeriod && startParts ? startParts.year : prev.year,
+        period: nextPeriod !== undefined ? nextPeriod : prev.period,
+        particulars: formatTardiParticulars(
+          nextTardi.days,
+          nextTardi.hours,
+          nextTardi.minutes,
+          nextTardi.times,
+        ),
+        vlDeduction: calc.formatted,
+        slDeduction: '0',
+      }));
+      setErrors((prev) => ({
+        ...prev,
+        ...(syncYearAndPeriod && startParts ? { year: '', period: '' } : {}),
+        vlDeduction: '',
+        slDeduction: '',
+      }));
+      return;
+    }
+
     const autoDeductions = getAutoLeaveDeductions(preset, schedule.days);
 
     setForm((prev) => ({
@@ -104,6 +157,12 @@ export function LeaveEntryForm({
       vlDeduction: '',
       slDeduction: '',
     }));
+  };
+
+  const handleTardiFieldChange = (field: keyof TardiInputs, value: string) => {
+    const nextTardi: TardiInputs = { ...tardiInputs, [field]: value };
+    setTardiInputs(nextTardi);
+    applyScheduleAndPreset(activePreset, activeSchedule, Boolean(activeSchedule.startDate), nextTardi);
   };
 
   const handleSelectPreset = (nextPresetId: string) => {
@@ -173,7 +232,7 @@ export function LeaveEntryForm({
         endDate: nextEnd,
         days: String(calc.workingDays),
       },
-      false,
+      isLcTardiPreset,
     );
   };
 
@@ -242,10 +301,15 @@ export function LeaveEntryForm({
       ...prev,
       [selectedPresetId]: EMPTY_SCHEDULE,
     }));
+    if (isLcTardiPreset) {
+      setTardiInputs(EMPTY_TARDI);
+    }
     setForm((prev) => ({
       ...prev,
       period: '',
-      particulars: formatPresetParticulars(activePreset, '', '', ''),
+      particulars: isLcTardiPreset
+        ? 'LC/Tardi'
+        : formatPresetParticulars(activePreset, '', '', ''),
       vlEarned: String(STANDARD_DAILY_CREDIT),
       vlDeduction: '0',
       slEarned: String(STANDARD_DAILY_CREDIT),
@@ -351,18 +415,92 @@ export function LeaveEntryForm({
 
             <div className="sm:col-span-4">
               <label htmlFor="leave-days" className="block text-xs font-medium text-slate-700 mb-1">
-                Days on Leave
+                {isLcTardiPreset ? 'Auto Deduction (÷ 480)' : 'Days on Leave'}
               </label>
               <input
                 id="leave-days"
                 type="text"
                 readOnly
                 aria-readonly="true"
-                value={activeSchedule.days}
+                value={isLcTardiPreset ? tardiCalc.formatted : activeSchedule.days}
                 className="w-full px-3 py-1.5 text-sm font-mono tabular-nums bg-slate-50 text-slate-700 border border-slate-200 rounded-md cursor-default focus:outline-none"
               />
             </div>
           </div>
+          {isLcTardiPreset && (
+            <div
+              data-testid="tardi-calculator"
+              className="mt-3 pt-3 border-t border-slate-200 space-y-2.5"
+            >
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div>
+                  <label htmlFor="tardi-days" className="block text-[11px] font-medium text-slate-700 mb-1">
+                    Days
+                  </label>
+                  <input
+                    id="tardi-days"
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={tardiInputs.days}
+                    onChange={(e) => handleTardiFieldChange('days', e.target.value)}
+                    className="w-full px-2.5 py-1.5 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="tardi-hours" className="block text-[11px] font-medium text-slate-700 mb-1">
+                    Hours (÷ 8)
+                  </label>
+                  <input
+                    id="tardi-hours"
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={tardiInputs.hours}
+                    onChange={(e) => handleTardiFieldChange('hours', e.target.value)}
+                    className="w-full px-2.5 py-1.5 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="tardi-minutes" className="block text-[11px] font-medium text-slate-700 mb-1">
+                    Minutes (÷ 480)
+                  </label>
+                  <input
+                    id="tardi-minutes"
+                    data-testid="tardi-minutes-input"
+                    type="number"
+                    min="0"
+                    step="1"
+                    placeholder="e.g. 169"
+                    value={tardiInputs.minutes}
+                    onChange={(e) => handleTardiFieldChange('minutes', e.target.value)}
+                    className="w-full px-2.5 py-1.5 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="tardi-times" className="block text-[11px] font-medium text-slate-700 mb-1">
+                    Occurrences (x)
+                  </label>
+                  <input
+                    id="tardi-times"
+                    type="number"
+                    min="0"
+                    step="1"
+                    placeholder="e.g. 1"
+                    value={tardiInputs.times}
+                    onChange={(e) => handleTardiFieldChange('times', e.target.value)}
+                    className="w-full px-2.5 py-1.5 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
+                  />
+                </div>
+              </div>
+              <p
+                data-testid="tardi-formula-preview"
+                className="text-xs font-mono tabular-nums text-[#1E3A5F] bg-blue-50/70 border border-blue-200/80 rounded px-2.5 py-1.5"
+              >
+                {tardiCalc.formulaLabel}
+              </p>
+            </div>
+          )}
           {isDateRangeInvalid && (
             <p className="mt-2 text-xs text-red-600">
               End Date must be on or after Start Date.

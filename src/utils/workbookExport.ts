@@ -12,7 +12,9 @@ import {
 } from '../types/workbook';
 import {
   MONTH_SHORT_LABELS,
+  computeAnnualBalanceRow,
   computeAttendanceRow,
+  computeSoloParentRow,
   computeStatementRow,
   computeStatementTotals,
   countPerfectMonths,
@@ -20,6 +22,7 @@ import {
   formatCurrency,
   formatFixed2,
   formatFixed3,
+  isAnnualBalancesSheet,
 } from './workbookEngine';
 
 function escapeCsv(value: string | number | null | undefined): string {
@@ -158,6 +161,66 @@ function buildAttendanceExport(sheet: AttendanceSheet, titleLines: string[]): Fl
 }
 
 function buildBalancesExport(sheet: BalanceSheet, titleLines: string[]): FlatSheetExport {
+  if (isAnnualBalancesSheet(sheet)) {
+    const rows = sheet.rows.map((r) => {
+      const calc = computeAnnualBalanceRow(r, sheet.meta);
+      return [
+        r.name,
+        r.novFl ?? '',
+        r.novSpcl ?? '',
+        r.novWl ?? '',
+        r.decFl ?? '',
+        r.decSpcl ?? '',
+        r.decWl ?? '',
+        String(r.availedFl ?? ''),
+        String(r.availedSpcl ?? ''),
+        String(r.availedWl ?? ''),
+        String(calc.remFl),
+        String(calc.remSpcl),
+        String(calc.remWl),
+        String(calc.totalRemaining),
+        r.office ?? '',
+      ];
+    });
+    const spRows = sheet.meta.soloParentRows ?? [];
+    if (spRows.length > 0) {
+      rows.push(['', '', '', '', '', '', '', '', '', '', '', '', '', '', '']);
+      rows.push(['SOLO PARENT', '', '', '', '', '', '', 'AVAILED', '', '', 'REMAINING BAL.', '', '', 'TOTAL LEAVE', '']);
+      for (const sp of spRows) {
+        const calcSp = computeSoloParentRow(sp, sheet.meta.soloParentEntitlement);
+        rows.push([
+          sp.name,
+          '', '', '', '', '', '',
+          String(calcSp.availed), '', '',
+          String(calcSp.remaining), '', '',
+          String(calcSp.remaining), '',
+        ]);
+      }
+    }
+    return {
+      filenameBase: `NFA-${slugifyFilename(sheet.tabLabel)}-${slugifyFilename(sheet.meta.year ?? '2026')}`,
+      titleLines,
+      headers: [
+        'NAME OF EMPLOYEES',
+        'NOV FL',
+        'NOV SPCL',
+        'NOV WL',
+        'DEC FL',
+        'DEC SPCL',
+        'DEC WL',
+        'AVAILED FL',
+        'AVAILED SPCL',
+        'AVAILED WL',
+        'REM. FL',
+        'REM. SPCL',
+        'REM. WL',
+        'TOTAL LEAVE',
+        'OFFICE',
+      ],
+      rows,
+      landscape: true,
+    };
+  }
   return {
     filenameBase: `NFA-${slugifyFilename(sheet.tabLabel)}-${slugifyFilename(sheet.subtitle)}`,
     titleLines,

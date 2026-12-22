@@ -135,3 +135,94 @@ export function getAutoLeaveDeductions(
   }
   return { vlDeduction: '0', slDeduction: '0' };
 }
+
+export const TARDI_HOURS_PER_WORKDAY = 8;
+export const TARDI_MINUTES_PER_WORKDAY = 480;
+
+function parseNonNegativeNumber(raw: string | number | undefined): number {
+  if (typeof raw === 'number') return Number.isFinite(raw) && raw > 0 ? raw : 0;
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return 0;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+export interface TardiCalculationResult {
+  days: number;
+  hours: number;
+  minutes: number;
+  totalEquivalent: number;
+  formatted: string;
+  formulaLabel: string;
+}
+
+/**
+ * Converts Days-Hours-Minutes (d-h-m) tardiness/undertime into leave-credit days:
+ *   days + (hours / 8) + (minutes / 480), rounded to 3 decimal places.
+ * Example: 0d 0h 169m -> 169 / 480 = 0.352083... -> 0.352
+ */
+export function computeTardiDayEquivalent(
+  daysRaw: string | number | undefined,
+  hoursRaw: string | number | undefined,
+  minutesRaw: string | number | undefined,
+): TardiCalculationResult {
+  const days = parseNonNegativeNumber(daysRaw);
+  const hours = parseNonNegativeNumber(hoursRaw);
+  const minutes = parseNonNegativeNumber(minutesRaw);
+
+  const rawTotal = days + hours / TARDI_HOURS_PER_WORKDAY + minutes / TARDI_MINUTES_PER_WORKDAY;
+  const totalEquivalent = Math.round((rawTotal + Number.EPSILON) * 1000) / 1000;
+  const formatted = totalEquivalent > 0 ? totalEquivalent.toFixed(3) : '0';
+
+  const parts: string[] = [];
+  if (days > 0) parts.push(`${days}d`);
+  if (hours > 0) parts.push(`${hours}h ÷ 8`);
+  if (minutes > 0) parts.push(`${minutes} min ÷ 480`);
+
+  const formulaLabel =
+    parts.length > 0 ? `${parts.join(' + ')} = ${formatted}` : 'Enter minutes (÷ 480) or hours (÷ 8)';
+
+  return {
+    days,
+    hours,
+    minutes,
+    totalEquivalent,
+    formatted,
+    formulaLabel,
+  };
+}
+
+export function formatTardiParticulars(
+  daysRaw: string | undefined,
+  hoursRaw: string | undefined,
+  minutesRaw: string | undefined,
+  timesRaw?: string | undefined,
+): string {
+  const d = parseNonNegativeNumber(daysRaw);
+  const h = parseNonNegativeNumber(hoursRaw);
+  const m = parseNonNegativeNumber(minutesRaw);
+  const times = parseNonNegativeNumber(timesRaw);
+
+  if (d === 0 && h === 0 && m === 0 && times === 0) {
+    return 'LC/Tardi';
+  }
+
+  const base = `LC/Tardi ${d}-${h}-${m}`;
+  return times > 0 ? `${base} ${times}x` : base;
+}
+
+export function formatLeaveCardPeriod(startIso: string, endIso: string): string {
+  const startParts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(startIso.trim());
+  if (!startParts) return '';
+  const endParts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(endIso.trim());
+  if (!endParts || startIso === endIso) {
+    return `${startParts[2]}/${startParts[3]}`;
+  }
+  if (startParts[1] === endParts[1] && startParts[2] === endParts[2]) {
+    const startDay = Number.parseInt(startParts[3], 10);
+    const endDay = Number.parseInt(endParts[3], 10);
+    return `${startParts[2]}/${startDay}-${endDay}`;
+  }
+  return `${startParts[2]}/${startParts[3]}`;
+}
+

@@ -26,6 +26,7 @@ function makeMonths(active: MonthKey[]): Record<MonthKey, boolean> {
 
 export const WORKBOOK_SHEET_IDS = {
   attendance: 'attendance-april-2026',
+  annualBalances2026: 'leave-balances-2026',
   balances: 'balances-october-2025',
   statement: 'statement-leave-credits-2023',
   perfectAttendance: 'perfect-attendance-2025',
@@ -811,14 +812,163 @@ export const SEED_LEAVE_SCHEDULE_SHEET: LeaveScheduleSheet = {
   ],
 };
 
+function makeAnnualBalanceRow(
+  empNo: number,
+  name: string,
+  nov: [string, string, string],
+  dec: [string, string, string],
+  availed: [string, string, string],
+  office: string,
+  cellColors?: Record<string, SheetRowColor>,
+) {
+  return {
+    id: `bal26-${empNo}`,
+    empNo,
+    name,
+    sl: 0,
+    vl: 0,
+    remarks: '',
+    novFl: nov[0],
+    novSpcl: nov[1],
+    novWl: nov[2],
+    decFl: dec[0],
+    decSpcl: dec[1],
+    decWl: dec[2],
+    availedFl: availed[0],
+    availedSpcl: availed[1],
+    availedWl: availed[2],
+    office,
+    ...(cellColors ? { cellColors } : {}),
+  };
+}
+
+export const SEED_ANNUAL_BALANCES_2026_SHEET: BalanceSheet = {
+  sheetId: WORKBOOK_SHEET_IDS.annualBalances2026,
+  sheetType: 'balances',
+  tabLabel: 'Leave Balances 2026',
+  officeName: 'Davao del Norte Branch Office',
+  officeAddress: 'Brgy. Magdum, Tagum City',
+  title: 'LEAVE BALANCES 2026',
+  subtitle: 'Updated as of 12/16/2026 8:45am',
+  meta: {
+    asOfLabel: '12/16/2026 8:45am',
+    variant: 'annual_2026',
+    year: '2026',
+    flEntitlement: 5,
+    spclEntitlement: 3,
+    wlEntitlement: 5,
+    soloParentEntitlement: 7,
+    soloParentRows: [
+      { id: 'sp-1', name: 'ORDISTA, IRENE P.', availed: '7' },
+      { id: 'sp-2', name: 'POSTRANO, MARVIN S.', availed: '5' },
+    ],
+  },
+  rows: [
+    makeAnnualBalanceRow(1, 'AMOYAN, GLADYS O.', ['2', '', ''], ['1', '', '2'], ['5', '3', '5'], 'AGS'),
+    makeAnnualBalanceRow(2, 'AMOYAN, MARK RAY E.', ['1', '2', ''], ['3', '1', ''], ['5', '3', '5'], 'FM'),
+    makeAnnualBalanceRow(3, 'ASEJO, SUSANA M.', ['1', '', ''], ['1', '1', '1'], ['5', '3', '5'], 'OBM'),
+    makeAnnualBalanceRow(4, 'BARAN, FHEL JR. U.', ['', '1', ''], ['5', '1', '1'], ['5', '3', '5'], 'AGS'),
+    makeAnnualBalanceRow(5, 'CALIAO, IVY ROSE C.', ['', '', '1'], ['5', '', '1'], ['5', '3', '5'], 'FIN'),
+    makeAnnualBalanceRow(6, 'CARCOSIA, SENEN T.', ['', '', '1'], ['', '', '3'], ['5', '3', '5'], 'BSM'),
+    makeAnnualBalanceRow(7, 'CASAS, RENELLE JEANNE D.', ['', '', ''], ['1', '3', ''], ['5', '3', '5'], 'BSM'),
+    makeAnnualBalanceRow(8, 'CASAS, ROLAND L.', ['1', '1', ''], ['1', '2', ''], ['5', '3', '5'], 'QA'),
+    makeAnnualBalanceRow(9, 'CONVICTO, JESSELYN ANNE L.', ['', '2', ''], ['2', '', '3'], ['5', '3', '5'], 'QA'),
+    makeAnnualBalanceRow(10, 'DAQUIPIL, JANETTE C.', ['2', '', ''], ['1', '2', ''], ['5', '3', '5'], 'QA'),
+    makeAnnualBalanceRow(11, 'DAQUIPIL, JOEBERT S.', ['', '', ''], ['1', '', '1'], ['5', '3', '5'], 'FM'),
+    makeAnnualBalanceRow(12, 'DARAY, RENIL G.', ['3', '', ''], ['', '', ''], ['5', '0', '5'], 'QA'),
+    makeAnnualBalanceRow(13, 'DAWAL, CYNTHIA M.', ['2', '', ''], ['1', '1', '2'], ['5', '3', '5'], 'QA', { decWl: 'yellow' }),
+    makeAnnualBalanceRow(14, 'DY, CRYSYL JEAN R.', ['2', '', ''], ['1', '', '2'], ['5', '3', '5'], 'QA'),
+    makeAnnualBalanceRow(15, 'FUENTES, RAMONITO S.', ['', '', '3'], ['3', '2', ''], ['5', '3', '4'], 'FM'),
+    makeAnnualBalanceRow(16, 'GUMAPAC, CRISTOPHER R.', ['1', '', '2'], ['', '2', ''], ['4', '3', '5'], 'BSM'),
+    makeAnnualBalanceRow(17, 'INVENTO, ROGIE D.', ['', '', ''], ['5', '', '3'], ['5', '3', '5'], 'BSM'),
+    makeAnnualBalanceRow(18, 'LAMA, BRYAN V.', ['2', '1', ''], ['', '2', '5'], ['5', '3', '5'], 'FM'),
+    makeAnnualBalanceRow(19, 'LEGASPI, MARY JANE L.', ['3', '', ''], ['2', '', '1'], ['5', '3', '5'], 'FIN'),
+    makeAnnualBalanceRow(20, 'LOGROÑO, MA. LOIDA FE B.', ['', '', ''], ['', '', ''], ['5', '3', '5'], 'FIN'),
+    makeAnnualBalanceRow(21, 'MANATAD, ANNA DEZA C.', ['', '1', ''], ['', '2', ''], ['5', '3', '5'], 'BSM'),
+    makeAnnualBalanceRow(22, 'MARZO, VIVIEN H.', ['', '', '2'], ['1', '', '3'], ['5', '3', '5'], 'BSM'),
+    makeAnnualBalanceRow(23, 'MIRAFLOR, NIÑA JOYCE B.', ['', '2', ''], ['5', '', ''], ['5', '3', '5'], 'FIN'),
+    makeAnnualBalanceRow(24, 'ORDISTA, IRENE P.', ['2', '1', ''], ['3', '', '1'], ['5', '3', '5'], 'OBM'),
+    makeAnnualBalanceRow(25, 'PALMARES, MONALIZA GRACE E.', ['1', '', ''], ['4', '', ''], ['5', '3', '5'], 'AGSD'),
+    makeAnnualBalanceRow(26, 'POLICIOS, EDEN CHARITY M.', ['1', '', ''], ['', '1', '4'], ['5', '3', '5'], 'BSM'),
+    makeAnnualBalanceRow(27, 'POSTRANO, MARVIN S.', ['', '', ''], ['5', '', ''], ['5', '3', '5'], 'AGS'),
+    makeAnnualBalanceRow(28, 'RIVAS, DIOSVEL B.', ['', '2', ''], ['', '1', ''], ['5', '3', '5'], 'FM'),
+    makeAnnualBalanceRow(29, 'SANTOS, MICHELLE T.', ['', '2', ''], ['5', '', ''], ['5', '2', '5'], 'AGS'),
+    makeAnnualBalanceRow(30, 'SANCHEZ, MARLON V.', ['', '', ''], ['3', '', '2'], ['5', '3', '5'], 'BSM'),
+    makeAnnualBalanceRow(31, 'SILAGAN, ROY A.', ['', '', ''], ['', '2', ''], ['4', '3', '5'], 'FM'),
+    makeAnnualBalanceRow(32, 'SOTOMAYOR, MARIO N.', ['1', '', ''], ['', '', '2'], ['5', '3', '5'], 'AGS'),
+    makeAnnualBalanceRow(33, 'SUMALPONG, ANDRE BONN M.', ['', '', '2'], ['4', '', ''], ['4', '1', '5'], 'AGS'),
+    makeAnnualBalanceRow(34, 'TICON, JOMAR S.', ['', '2', ''], ['', '', ''], ['3', '3', '5'], 'AGS'),
+    makeAnnualBalanceRow(35, 'TORTOGO, ORLEN L.', ['2', '', ''], ['2', '', '3'], ['5', '3', '5'], 'AGS'),
+  ],
+  signatories: [],
+  footerNotes: [],
+};
+
 export function createDefaultWorkbookSheets(): WorkbookSheet[] {
   return [
+    structuredClone(SEED_ANNUAL_BALANCES_2026_SHEET),
     structuredClone(SEED_ATTENDANCE_SHEET),
     structuredClone(SEED_BALANCES_SHEET),
     structuredClone(SEED_STATEMENT_SHEET),
     structuredClone(SEED_PERFECT_ATTENDANCE_SHEET),
     structuredClone(SEED_LEAVE_SCHEDULE_SHEET),
   ];
+}
+
+export function createBlankAnnualBalancesSheet(options?: {
+  tabLabel?: string;
+  existingSheets?: WorkbookSheet[];
+}): BalanceSheet {
+  const existingSheets = options?.existingSheets ?? [];
+  const existingLabels = existingSheets.map((s) => s.tabLabel);
+  const existingIds = existingSheets.map((s) => s.sheetId);
+  const currentYear = String(new Date().getFullYear());
+  const tabLabel = makeUniqueTabLabel(
+    options?.tabLabel?.trim() || `Leave Balances ${currentYear}`,
+    existingLabels,
+  );
+  const sheetId = makeUniqueSheetId('leave-balances', existingIds);
+  return {
+    sheetId,
+    sheetType: 'balances',
+    tabLabel,
+    officeName: 'Davao del Norte Branch Office',
+    officeAddress: 'Brgy. Magdum, Tagum City',
+    title: `LEAVE BALANCES ${currentYear}`,
+    subtitle: `Updated as of ${new Date().toLocaleDateString('en-US')}`,
+    meta: {
+      asOfLabel: new Date().toLocaleDateString('en-US'),
+      variant: 'annual_2026',
+      year: currentYear,
+      flEntitlement: 5,
+      spclEntitlement: 3,
+      wlEntitlement: 5,
+      soloParentEntitlement: 7,
+      soloParentRows: [],
+    },
+    rows: [
+      {
+        id: createWorkbookRowId('bal26'),
+        empNo: 1,
+        name: '',
+        sl: 0,
+        vl: 0,
+        remarks: '',
+        novFl: '',
+        novSpcl: '',
+        novWl: '',
+        decFl: '',
+        decSpcl: '',
+        decWl: '',
+        availedFl: '0',
+        availedSpcl: '0',
+        availedWl: '0',
+        office: '',
+      },
+    ],
+    signatories: [],
+    footerNotes: [],
+  };
 }
 
 export function makeDefaultCustomColumns(): CustomSheetColumn[] {

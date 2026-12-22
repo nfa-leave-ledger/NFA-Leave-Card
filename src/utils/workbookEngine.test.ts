@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   DEFAULT_WORKBOOK_SHEET_IDS,
+  SEED_ANNUAL_BALANCES_2026_SHEET,
   SEED_ATTENDANCE_SHEET,
   SEED_BALANCES_SHEET,
   SEED_LEAVE_SCHEDULE_SHEET,
   SEED_PERFECT_ATTENDANCE_SHEET,
   SEED_STATEMENT_SHEET,
+  createBlankAnnualBalancesSheet,
   createBlankWorkbookSheet,
   createDefaultWorkbookSheets,
   duplicateWorkbookSheet,
@@ -17,12 +19,15 @@ import {
   applySheetFiltersAndSort,
   buildDateFilterTree,
   computeAbsenteeismRate,
+  computeAnnualBalanceRow,
   computeAttendanceRow,
   computePerfectAttendanceRecap,
+  computeSoloParentRow,
   computeStatementRow,
   computeStatementTotals,
   countPerfectMonths,
   formatFixed3,
+  isAnnualBalancesSheet,
   parseSheetDate,
 } from './workbookEngine';
 
@@ -152,7 +157,7 @@ test('Tentative Leave Schedule FL #1 date tree matches screenshot month counts a
 
 test('createBlankWorkbookSheet and duplicateWorkbookSheet generate valid unique IDs, labels, and deep clones', () => {
   const existing = createDefaultWorkbookSheets();
-  assert.equal(DEFAULT_WORKBOOK_SHEET_IDS.size, 5);
+  assert.equal(DEFAULT_WORKBOOK_SHEET_IDS.size, 6);
   const idPattern = /^[a-zA-Z0-9_-]{1,128}$/;
 
   const allTypes: WorkbookSheetType[] = [
@@ -172,7 +177,7 @@ test('createBlankWorkbookSheet and duplicateWorkbookSheet generate valid unique 
     assert.equal(sheet.updatedAt, undefined);
     createdIds.add(sheet.sheetId);
     if (sheet.sheetType === 'custom') {
-      assert.equal(sheet.tabLabel, 'Sheet 6');
+      assert.equal(sheet.tabLabel, 'Sheet 7');
       assert.equal(sheet.meta.columns.length, 5);
       assert.equal(sheet.rows.length, 8);
     } else {
@@ -180,8 +185,13 @@ test('createBlankWorkbookSheet and duplicateWorkbookSheet generate valid unique 
     }
   }
 
+  // Blank annual balances sheet uses variant annual_2026
+  const blankAnnual = createBlankAnnualBalancesSheet({ existingSheets: existing });
+  assert.equal(isAnnualBalancesSheet(blankAnnual), true);
+  assert.equal(createdIds.has(blankAnnual.sheetId), false);
+
   // Duplicate label deduplication + deep clone independence
-  const source = existing[0];
+  const source = existing[1];
   assert.equal(source.sheetType, 'attendance');
   const copy1 = duplicateWorkbookSheet(source, existing);
   assert.equal(copy1.sheetType, 'attendance');
@@ -205,4 +215,54 @@ test('createBlankWorkbookSheet and duplicateWorkbookSheet generate valid unique 
   const flat = buildFlatExportForSheet(custom);
   assert.deepEqual(flat.headers, ['NO', 'Column A', 'Column B', 'Column C', 'Column D', 'Column E']);
   assert.equal(flat.rows[0][1], 'Memo 1');
+});
+
+test('LEAVE BALANCES 2026 seed sheet matches all 35 rows, yellow highlight, Solo Parent, and export', () => {
+  assert.equal(isAnnualBalancesSheet(SEED_ANNUAL_BALANCES_2026_SHEET), true);
+  assert.equal(SEED_ANNUAL_BALANCES_2026_SHEET.rows.length, 35);
+
+  const byName = new Map(SEED_ANNUAL_BALANCES_2026_SHEET.rows.map((r) => [r.name, r]));
+
+  // Yellow highlight on DAWAL, CYNTHIA M. -> DEC WL
+  const dawal = byName.get('DAWAL, CYNTHIA M.');
+  assert.ok(dawal);
+  assert.equal(dawal.decWl, '2');
+  assert.equal(dawal.cellColors?.decWl, 'yellow');
+
+  // Verify all 7 employees with remaining leave balances > 0
+  const expectedNonZero: Record<string, number> = {
+    'DARAY, RENIL G.': 3,
+    'FUENTES, RAMONITO S.': 1,
+    'GUMAPAC, CRISTOPHER R.': 1,
+    'SANTOS, MICHELLE T.': 1,
+    'SILAGAN, ROY A.': 1,
+    'SUMALPONG, ANDRE BONN M.': 3,
+    'TICON, JOMAR S.': 2,
+  };
+  for (const [name, total] of Object.entries(expectedNonZero)) {
+    const row = byName.get(name);
+    assert.ok(row, `Missing ${name}`);
+    assert.equal(
+      computeAnnualBalanceRow(row, SEED_ANNUAL_BALANCES_2026_SHEET.meta).totalRemaining,
+      total,
+      `Mismatch for ${name}`,
+    );
+  }
+
+  // Everyone else has 0 remaining
+  const actualNonZeroCount = SEED_ANNUAL_BALANCES_2026_SHEET.rows.filter(
+    (r) => computeAnnualBalanceRow(r, SEED_ANNUAL_BALANCES_2026_SHEET.meta).totalRemaining !== 0,
+  ).length;
+  assert.equal(actualNonZeroCount, 7);
+
+  // Solo parent sub-table
+  const spRows = SEED_ANNUAL_BALANCES_2026_SHEET.meta.soloParentRows ?? [];
+  assert.equal(spRows.length, 2);
+  assert.equal(computeSoloParentRow(spRows[0], 7).remaining, 0);
+  assert.equal(computeSoloParentRow(spRows[1], 7).remaining, 2);
+
+  // Export includes all 35 rows + Solo Parent rows
+  const flat = buildFlatExportForSheet(SEED_ANNUAL_BALANCES_2026_SHEET);
+  assert.equal(flat.headers.length, 15);
+  assert.ok(flat.rows.length >= 37);
 });

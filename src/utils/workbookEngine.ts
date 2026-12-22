@@ -289,6 +289,88 @@ export function computeStatementTotals(rows: StatementRow[]): {
   };
 }
 
+export interface AnnualBalanceEntitlements {
+  flEntitlement: number;
+  spclEntitlement: number;
+  wlEntitlement: number;
+  soloParentEntitlement: number;
+}
+
+export const DEFAULT_ANNUAL_ENTITLEMENTS: AnnualBalanceEntitlements = {
+  flEntitlement: 5,
+  spclEntitlement: 3,
+  wlEntitlement: 5,
+  soloParentEntitlement: 7,
+};
+
+export interface ComputedAnnualBalanceRow {
+  availedFl: number;
+  availedSpcl: number;
+  availedWl: number;
+  remFl: number;
+  remSpcl: number;
+  remWl: number;
+  totalRemaining: number;
+}
+
+export function isAnnualBalancesSheet(sheet: {
+  sheetType: string;
+  meta?: object | null;
+}): boolean {
+  return (
+    sheet.sheetType === 'balances' &&
+    Boolean(sheet.meta && 'variant' in sheet.meta && (sheet.meta as { variant?: string }).variant === 'annual_2026')
+  );
+}
+
+export function computeAnnualBalanceRow(
+  row: { availedFl?: string; availedSpcl?: string; availedWl?: string },
+  meta?: { flEntitlement?: number; spclEntitlement?: number; wlEntitlement?: number } | null,
+): ComputedAnnualBalanceRow {
+  const flMax = Number.isFinite(meta?.flEntitlement)
+    ? Number(meta?.flEntitlement)
+    : DEFAULT_ANNUAL_ENTITLEMENTS.flEntitlement;
+  const spclMax = Number.isFinite(meta?.spclEntitlement)
+    ? Number(meta?.spclEntitlement)
+    : DEFAULT_ANNUAL_ENTITLEMENTS.spclEntitlement;
+  const wlMax = Number.isFinite(meta?.wlEntitlement)
+    ? Number(meta?.wlEntitlement)
+    : DEFAULT_ANNUAL_ENTITLEMENTS.wlEntitlement;
+
+  const availedFl = parseNumericText(row.availedFl);
+  const availedSpcl = parseNumericText(row.availedSpcl);
+  const availedWl = parseNumericText(row.availedWl);
+
+  const remFl = roundTo(flMax - availedFl, 3);
+  const remSpcl = roundTo(spclMax - availedSpcl, 3);
+  const remWl = roundTo(wlMax - availedWl, 3);
+  const totalRemaining = roundTo(remFl + remSpcl + remWl, 3);
+
+  return {
+    availedFl,
+    availedSpcl,
+    availedWl,
+    remFl,
+    remSpcl,
+    remWl,
+    totalRemaining,
+  };
+}
+
+export function computeSoloParentRow(
+  row: { availed: number | string },
+  entitlement = DEFAULT_ANNUAL_ENTITLEMENTS.soloParentEntitlement,
+): { availed: number; remaining: number } {
+  const availed = parseNumericText(row.availed);
+  const max = Number.isFinite(entitlement)
+    ? entitlement
+    : DEFAULT_ANNUAL_ENTITLEMENTS.soloParentEntitlement;
+  return {
+    availed,
+    remaining: roundTo(max - availed, 3),
+  };
+}
+
 export function countPerfectMonths(row: PerfectAttendanceRow): number {
   let total = 0;
   for (const key of PERFECT_ATTENDANCE_MONTHS) {

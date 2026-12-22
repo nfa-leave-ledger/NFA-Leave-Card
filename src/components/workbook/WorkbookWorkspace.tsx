@@ -21,6 +21,7 @@ import {
   DEFAULT_WORKBOOK_SHEET_IDS,
   MAX_CUSTOM_COLUMNS,
   MAX_WORKBOOK_SHEETS,
+  createBlankAnnualBalancesSheet,
   createBlankWorkbookSheet,
   duplicateWorkbookSheet,
 } from '../../data/seedWorkbook';
@@ -45,6 +46,7 @@ import {
   SHEET_COLOR_OPTIONS,
   applySheetFiltersAndSort,
   createWorkbookRowId,
+  isAnnualBalancesSheet,
   isColumnFilterActive,
 } from '../../utils/workbookEngine';
 import {
@@ -53,6 +55,12 @@ import {
   downloadFlatExportExcelHtml,
   downloadWorkbookSheetPdf,
 } from '../../utils/workbookExport';
+import {
+  AnnualLeaveBalancesSheetView,
+  getAnnualBalanceCellColor,
+  getAnnualBalanceCellValue,
+  getAnnualBalanceColumnKind,
+} from './AnnualLeaveBalancesSheetView';
 import {
   AttendanceSheetView,
   getAttendanceCellValue,
@@ -104,6 +112,12 @@ function nextColumnLetter(index: number): string {
   return out;
 }
 
+export interface WorkbookFocusRequest {
+  sheetId: string;
+  employeeName?: string;
+  nonce: number;
+}
+
 interface WorkbookWorkspaceProps {
   sheets: WorkbookSheet[];
   dirtySheetIds: string[];
@@ -111,6 +125,7 @@ interface WorkbookWorkspaceProps {
   isSaving: boolean;
   errorMessage: string | null;
   statusMessage: string | null;
+  focusRequest?: WorkbookFocusRequest | null;
   onChangeSheet: (next: WorkbookSheet) => void;
   onAddSheet?: (sheet: WorkbookSheet) => void;
   onDeleteSheet?: (sheetId: string) => Promise<boolean | void> | boolean | void;
@@ -140,6 +155,7 @@ export function WorkbookWorkspace({
   isSaving,
   errorMessage,
   statusMessage,
+  focusRequest,
   onChangeSheet,
   onAddSheet,
   onDeleteSheet,
@@ -151,8 +167,9 @@ export function WorkbookWorkspace({
   onDismissStatus,
 }: WorkbookWorkspaceProps) {
   const [activeSheetId, setActiveSheetId] = useState<string>(
-    () => sheets[0]?.sheetId ?? 'attendance-april-2026',
+    () => sheets[0]?.sheetId ?? 'leave-balances-2026',
   );
+  const [highlightEmployeeName, setHighlightEmployeeName] = useState<string | null>(null);
   const [viewStateBySheet, setViewStateBySheet] = useState<Record<string, SheetViewMeta>>({});
   const [selectedRowId, setSelectedRowId] = useState<string | null>(null);
   const [selectedColKey, setSelectedColKey] = useState<string | null>(null);
@@ -208,6 +225,16 @@ export function WorkbookWorkspace({
     document.addEventListener('mousedown', handleOutside);
     return () => document.removeEventListener('mousedown', handleOutside);
   }, []);
+
+  useEffect(() => {
+    if (!focusRequest) return;
+    if (sheets.some((s) => s.sheetId === focusRequest.sheetId)) {
+      setActiveSheetId(focusRequest.sheetId);
+      setHighlightEmployeeName(focusRequest.employeeName ?? null);
+      setSelectedRowId(null);
+      setSelectedColKey(null);
+    }
+  }, [focusRequest, sheets]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -284,6 +311,19 @@ export function WorkbookWorkspace({
           }),
         };
       case 'balances':
+        if (isAnnualBalancesSheet(activeSheet)) {
+          return {
+            ...activeSheet,
+            rows: applySheetFiltersAndSort({
+              rows: activeSheet.rows,
+              filters,
+              sort,
+              getCellValue: (r, k) => getAnnualBalanceCellValue(r, k, activeSheet.meta),
+              getCellColor: getAnnualBalanceCellColor,
+              getColumnKind: getAnnualBalanceColumnKind,
+            }),
+          };
+        }
         return {
           ...activeSheet,
           rows: applySheetFiltersAndSort({
@@ -395,16 +435,37 @@ export function WorkbookWorkspace({
       case 'balances': {
         const nextNo =
           activeSheet.rows.reduce((max, r) => Math.max(max, r.empNo), 0) + 1;
-        const newRow: BalanceRow = {
-          id: createWorkbookRowId('bal'),
-          empNo: nextNo,
-          name: '',
-          sl: 0,
-          vl: 0,
-          remarks: '',
-        };
+        const annual = isAnnualBalancesSheet(activeSheet);
+        const newRow: BalanceRow = annual
+          ? {
+              id: createWorkbookRowId('bal26'),
+              empNo: nextNo,
+              name: '',
+              sl: 0,
+              vl: 0,
+              remarks: '',
+              novFl: '',
+              novSpcl: '',
+              novWl: '',
+              decFl: '',
+              decSpcl: '',
+              decWl: '',
+              availedFl: '',
+              availedSpcl: '',
+              availedWl: '',
+              office: '',
+            }
+          : {
+              id: createWorkbookRowId('bal'),
+              empNo: nextNo,
+              name: '',
+              sl: 0,
+              vl: 0,
+              remarks: '',
+            };
         onChangeSheet({ ...activeSheet, rows: [...activeSheet.rows, newRow] });
         setSelectedRowId(newRow.id);
+        setSelectedColKey(annual ? 'name' : null);
         break;
       }
       case 'statement': {
@@ -520,6 +581,29 @@ export function WorkbookWorkspace({
     });
   };
 
+  const handleCreateAnnualBalancesSheet = () => {
+    if (!onAddSheet || sheets.length >= MAX_WORKBOOK_SHEETS) return;
+    const created = createBlankAnnualBalancesSheet({
+      tabLabel: newSheetName.trim() || undefined,
+      existingSheets: sheets,
+    });
+    onAddSheet(created);
+    setActiveSheetId(created.sheetId);
+    setSelectedRowId(null);
+    setSelectedColKey(null);
+    setHighlightEmployeeName(null);
+    setConfirmingReset(false);
+    setConfirmingDeleteSheetId(null);
+    setRenamingSheetId(null);
+    setNewSheetName('');
+    setShowAddSheetMenu(false);
+    requestAnimationFrame(() => {
+      if (tabStripRef.current) {
+        tabStripRef.current.scrollLeft = tabStripRef.current.scrollWidth;
+      }
+    });
+  };
+
   const handleDuplicateCurrentSheet = () => {
     if (!onAddSheet || !activeSheet || sheets.length >= MAX_WORKBOOK_SHEETS) return;
     const copy = duplicateWorkbookSheet(activeSheet, sheets, newSheetName.trim() || undefined);
@@ -569,8 +653,11 @@ export function WorkbookWorkspace({
     }
   };
 
+  const isActiveAnnualBalances = activeSheet ? isAnnualBalancesSheet(activeSheet) : false;
   const supportsCellFill =
-    activeSheet?.sheetType === 'leave_schedule' || activeSheet?.sheetType === 'custom';
+    activeSheet?.sheetType === 'leave_schedule' ||
+    activeSheet?.sheetType === 'custom' ||
+    isActiveAnnualBalances;
 
   const applyFillColor = (color: SheetRowColor, scope: 'auto' | 'row' = 'auto') => {
     if (!activeSheet || !selectedRowId) {
@@ -578,7 +665,9 @@ export function WorkbookWorkspace({
       return;
     }
     if (
-      (activeSheet.sheetType === 'leave_schedule' || activeSheet.sheetType === 'custom') &&
+      (activeSheet.sheetType === 'leave_schedule' ||
+        activeSheet.sheetType === 'custom' ||
+        (activeSheet.sheetType === 'balances' && isAnnualBalancesSheet(activeSheet))) &&
       selectedColKey &&
       scope === 'auto'
     ) {
@@ -625,7 +714,7 @@ export function WorkbookWorkspace({
     ? (sheets.find((s) => s.sheetId === confirmingDeleteSheetId) ?? null)
     : null;
   const isPortraitPrint =
-    activeSheet.sheetType === 'balances' ||
+    (activeSheet.sheetType === 'balances' && !isActiveAnnualBalances) ||
     (activeSheet.sheetType === 'custom' && activeSheet.meta.columns.length <= 5);
 
   return (
@@ -753,7 +842,7 @@ export function WorkbookWorkspace({
             )}
           </div>
 
-          {activeSheet.sheetType === 'balances' && onSyncBalancesFromCards && (
+          {activeSheet.sheetType === 'balances' && !isActiveAnnualBalances && onSyncBalancesFromCards && (
             <button
               type="button"
               onClick={onSyncBalancesFromCards}
@@ -996,7 +1085,26 @@ export function WorkbookWorkspace({
               onExportVisibleExcel={handleExportExcel}
             />
           )}
-          {activeSheet.sheetType === 'balances' && (
+          {activeSheet.sheetType === 'balances' && isActiveAnnualBalances && (
+            <AnnualLeaveBalancesSheetView
+              sheet={activeSheet}
+              filters={currentView.filters}
+              sort={currentView.sort}
+              selectedRowId={selectedRowId}
+              selectedColKey={selectedColKey}
+              highlightEmployeeName={highlightEmployeeName}
+              onSelectCell={(rowId, colKey) => {
+                setSelectedRowId(rowId);
+                setSelectedColKey(colKey);
+              }}
+              onUpdateSheet={onChangeSheet}
+              onSetFilter={setSheetFilter}
+              onSetSort={setSheetSort}
+              onExportVisibleCsv={handleExportCsv}
+              onExportVisibleExcel={handleExportExcel}
+            />
+          )}
+          {activeSheet.sheetType === 'balances' && !isActiveAnnualBalances && (
             <BalancesSheetView
               sheet={activeSheet}
               filters={currentView.filters}
@@ -1100,7 +1208,10 @@ export function WorkbookWorkspace({
             const isDefault = DEFAULT_WORKBOOK_SHEET_IDS.has(sheet.sheetId);
             const canDelete = isActive && !isDefault && Boolean(onDeleteSheet) && sheets.length > 1;
             const isRenaming = renamingSheetId === sheet.sheetId;
-            const testId = isDefault ? `sheet-tab-${sheet.sheetType}` : `sheet-tab-${sheet.sheetId}`;
+            const testId =
+              isDefault && !isAnnualBalancesSheet(sheet)
+                ? `sheet-tab-${sheet.sheetType}`
+                : `sheet-tab-${sheet.sheetId}`;
 
             return (
               <div
@@ -1141,6 +1252,7 @@ export function WorkbookWorkspace({
                     title={isActive ? 'Double-click to rename sheet' : sheet.tabLabel}
                     onClick={() => {
                       setActiveSheetId(sheet.sheetId);
+                      setHighlightEmployeeName(null);
                       setSelectedRowId(null);
                       setSelectedColKey(null);
                       setConfirmingReset(false);
@@ -1282,6 +1394,15 @@ export function WorkbookWorkspace({
                   <p className="px-2 pb-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
                     From NFA Template
                   </p>
+                  <button
+                    type="button"
+                    onClick={handleCreateAnnualBalancesSheet}
+                    data-testid="add-sheet-option-annual-balances"
+                    className="wb-cell-btn w-full flex items-center gap-2 px-2 py-1 rounded-md text-left text-xs text-slate-700 hover:bg-slate-100 hover:text-slate-900"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-[#107C41] shrink-0" aria-hidden="true" />
+                    <span className="truncate">Annual Leave Balances (FL/SPCL/WL)</span>
+                  </button>
                   {NFA_TEMPLATE_OPTIONS.map((tpl) => (
                     <button
                       key={tpl.type}

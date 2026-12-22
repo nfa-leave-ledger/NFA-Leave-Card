@@ -57,6 +57,12 @@ export interface AttendanceMeta {
   friOut: string;
 }
 
+export interface SoloParentBalanceRow {
+  id: string;
+  name: string;
+  availed: number | string;
+}
+
 export interface BalanceRow {
   id: string;
   empNo: number;
@@ -65,10 +71,29 @@ export interface BalanceRow {
   vl: number;
   remarks: string;
   color?: SheetRowColor;
+  cellColors?: Record<string, SheetRowColor>;
+  // Optional fields for the annual FL / SPCL / WL Leave Balances tracker
+  novFl?: string;
+  novSpcl?: string;
+  novWl?: string;
+  decFl?: string;
+  decSpcl?: string;
+  decWl?: string;
+  availedFl?: string;
+  availedSpcl?: string;
+  availedWl?: string;
+  office?: string;
 }
 
 export interface BalanceMeta {
   asOfLabel?: string;
+  variant?: 'standard' | 'annual_2026';
+  year?: string;
+  flEntitlement?: number;
+  spclEntitlement?: number;
+  wlEntitlement?: number;
+  soloParentEntitlement?: number;
+  soloParentRows?: SoloParentBalanceRow[];
 }
 
 export interface StatementRow {
