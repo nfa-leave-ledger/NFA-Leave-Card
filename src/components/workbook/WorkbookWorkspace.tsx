@@ -176,7 +176,7 @@ export function WorkbookWorkspace({
   const [selectedColKey, setSelectedColKey] = useState<string | null>(null);
   const [showColorMenu, setShowColorMenu] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
-  const [showAddSheetMenu, setShowAddSheetMenu] = useState(false);
+  const [addSheetMenuAnchor, setAddSheetMenuAnchor] = useState<'top' | 'bottom' | null>(null);
   const [addMenuAlignRight, setAddMenuAlignRight] = useState(false);
   const [newSheetName, setNewSheetName] = useState('');
   const [confirmingReset, setConfirmingReset] = useState(false);
@@ -186,6 +186,7 @@ export function WorkbookWorkspace({
 
   const colorMenuRef = useRef<HTMLDivElement | null>(null);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const topAddSheetWrapRef = useRef<HTMLDivElement | null>(null);
   const addSheetWrapRef = useRef<HTMLDivElement | null>(null);
   const tabStripRef = useRef<HTMLDivElement | null>(null);
 
@@ -219,8 +220,11 @@ export function WorkbookWorkspace({
       if (exportMenuRef.current && !exportMenuRef.current.contains(target)) {
         setShowExportMenu(false);
       }
-      if (addSheetWrapRef.current && !addSheetWrapRef.current.contains(target)) {
-        setShowAddSheetMenu(false);
+      if (
+        (!addSheetWrapRef.current || !addSheetWrapRef.current.contains(target)) &&
+        (!topAddSheetWrapRef.current || !topAddSheetWrapRef.current.contains(target))
+      ) {
+        setAddSheetMenuAnchor(null);
       }
     };
     document.addEventListener('mousedown', handleOutside);
@@ -245,8 +249,8 @@ export function WorkbookWorkspace({
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && showAddSheetMenu) {
-        setShowAddSheetMenu(false);
+      if (e.key === 'Escape' && addSheetMenuAnchor !== null) {
+        setAddSheetMenuAnchor(null);
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
@@ -257,7 +261,7 @@ export function WorkbookWorkspace({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [activeSheet, isSaving, onSaveSheet, showAddSheetMenu]);
+  }, [activeSheet, isSaving, onSaveSheet, addSheetMenuAnchor]);
 
   const setSheetFilter = useCallback(
     (columnKey: string, next: ColumnFilterState | undefined) => {
@@ -580,7 +584,7 @@ export function WorkbookWorkspace({
     setConfirmingDeleteSheetId(null);
     setRenamingSheetId(null);
     setNewSheetName('');
-    setShowAddSheetMenu(false);
+    setAddSheetMenuAnchor(null);
     requestAnimationFrame(() => {
       if (tabStripRef.current) {
         tabStripRef.current.scrollLeft = tabStripRef.current.scrollWidth;
@@ -603,7 +607,7 @@ export function WorkbookWorkspace({
     setConfirmingDeleteSheetId(null);
     setRenamingSheetId(null);
     setNewSheetName('');
-    setShowAddSheetMenu(false);
+    setAddSheetMenuAnchor(null);
     requestAnimationFrame(() => {
       if (tabStripRef.current) {
         tabStripRef.current.scrollLeft = tabStripRef.current.scrollWidth;
@@ -622,7 +626,7 @@ export function WorkbookWorkspace({
     setConfirmingDeleteSheetId(null);
     setRenamingSheetId(null);
     setNewSheetName('');
-    setShowAddSheetMenu(false);
+    setAddSheetMenuAnchor(null);
     requestAnimationFrame(() => {
       if (tabStripRef.current) {
         tabStripRef.current.scrollLeft = tabStripRef.current.scrollWidth;
@@ -771,6 +775,131 @@ export function WorkbookWorkspace({
             <Plus className="w-3.5 h-3.5 text-[#107C41]" aria-hidden="true" />
             <span>Add Row</span>
           </button>
+
+          {onAddSheet && (
+            <div className="relative" ref={topAddSheetWrapRef}>
+              <button
+                type="button"
+                disabled={sheets.length >= MAX_WORKBOOK_SHEETS}
+                data-testid="workbook-add-sheet-top-button"
+                aria-label="Add new sheet"
+                aria-haspopup="dialog"
+                aria-expanded={addSheetMenuAnchor === 'top'}
+                title={
+                  sheets.length >= MAX_WORKBOOK_SHEETS
+                    ? `Maximum ${MAX_WORKBOOK_SHEETS} sheets reached`
+                    : 'Add another sheet page (like Excel)'
+                }
+                onClick={() => {
+                  const next = addSheetMenuAnchor === 'top' ? null : 'top';
+                  if (next === 'top' && topAddSheetWrapRef.current) {
+                    const rect = topAddSheetWrapRef.current.getBoundingClientRect();
+                    setAddMenuAlignRight(rect.left + 272 > window.innerWidth - 12);
+                  }
+                  setAddSheetMenuAnchor(next);
+                }}
+                className="wb-cell-btn inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium text-[#0C6132] bg-emerald-50 border border-emerald-300 hover:bg-emerald-100 disabled:opacity-50 transition-colors"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-[#107C41]" aria-hidden="true" />
+                <span>Add Sheet</span>
+              </button>
+              {addSheetMenuAnchor === 'top' && (
+                <div
+                  role="dialog"
+                  aria-label="Add new sheet"
+                  data-testid="workbook-add-sheet-menu"
+                  className={`absolute top-full mt-1.5 w-64 bg-white border border-slate-200 rounded-lg shadow-xl p-2 z-50 space-y-1.5 ${
+                    addMenuAlignRight ? 'right-0' : 'left-0'
+                  }`}
+                >
+                  <div className="flex items-center justify-between px-1">
+                    <span className="text-[11px] font-semibold text-slate-900">Add New Sheet</span>
+                    <span className="text-[10px] text-slate-500 tabular-nums">
+                      {sheets.length}/{MAX_WORKBOOK_SHEETS}
+                    </span>
+                  </div>
+                  <input
+                    type="text"
+                    maxLength={60}
+                    value={newSheetName}
+                    onChange={(e) => setNewSheetName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleCreateSheet('custom');
+                      }
+                    }}
+                    placeholder={`Sheet ${sheets.length + 1} (optional name)`}
+                    aria-label="New sheet name"
+                    data-testid="workbook-new-sheet-name-input"
+                    className="w-full px-2 py-1.5 text-xs text-slate-900 bg-slate-50 border border-slate-300 rounded-md focus:bg-white focus:border-[#107C41] focus:outline-none"
+                  />
+
+                  <div className="space-y-0.5 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => handleCreateSheet('custom')}
+                      data-testid="add-sheet-option-custom"
+                      className="wb-cell-btn w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-left hover:bg-emerald-50 text-slate-800"
+                    >
+                      <Plus className="w-3.5 h-3.5 text-[#107C41] shrink-0" aria-hidden="true" />
+                      <span className="min-w-0">
+                        <span className="block text-xs font-semibold text-slate-900">
+                          Blank Custom Sheet
+                        </span>
+                        <span className="block text-[10px] text-slate-500">
+                          Editable columns and rows
+                        </span>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDuplicateCurrentSheet}
+                      data-testid="add-sheet-option-duplicate"
+                      className="wb-cell-btn w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-left hover:bg-slate-100 text-slate-800"
+                    >
+                      <Copy className="w-3.5 h-3.5 text-[#1E3A5F] shrink-0" aria-hidden="true" />
+                      <span className="min-w-0">
+                        <span className="block text-xs font-medium text-slate-900">
+                          Duplicate Current Sheet
+                        </span>
+                        <span className="block text-[10px] text-slate-500 truncate">
+                          Copy of &ldquo;{activeSheet.tabLabel}&rdquo;
+                        </span>
+                      </span>
+                    </button>
+                  </div>
+
+                  <div className="border-t border-slate-100 pt-1">
+                    <p className="px-2 pb-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                      From NFA Template
+                    </p>
+                    <button
+                      type="button"
+                      onClick={handleCreateAnnualBalancesSheet}
+                      data-testid="add-sheet-option-annual-balances"
+                      className="wb-cell-btn w-full flex items-center gap-2 px-2 py-1 rounded-md text-left text-xs text-slate-700 hover:bg-slate-100 hover:text-slate-900"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-[#107C41] shrink-0" aria-hidden="true" />
+                      <span className="truncate">Annual Leave Balances (FL/SPCL/WL)</span>
+                    </button>
+                    {NFA_TEMPLATE_OPTIONS.map((tpl) => (
+                      <button
+                        key={tpl.type}
+                        type="button"
+                        onClick={() => handleCreateSheet(tpl.type)}
+                        data-testid={`add-sheet-option-${tpl.type}`}
+                        className="wb-cell-btn w-full flex items-center gap-2 px-2 py-1 rounded-md text-left text-xs text-slate-700 hover:bg-slate-100 hover:text-slate-900"
+                      >
+                        <FileSpreadsheet className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
+                        <span className="truncate">{tpl.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           {activeSheet.sheetType === 'custom' && (
             <button
@@ -1311,26 +1440,27 @@ export function WorkbookWorkspace({
               data-testid="workbook-add-sheet-button"
               aria-label="Add new sheet"
               aria-haspopup="dialog"
-              aria-expanded={showAddSheetMenu}
+              aria-expanded={addSheetMenuAnchor === 'bottom'}
               title={
                 sheets.length >= MAX_WORKBOOK_SHEETS
                   ? `Maximum ${MAX_WORKBOOK_SHEETS} sheets reached`
-                  : 'Add sheet'
+                  : 'Add another sheet page'
               }
               onClick={() => {
-                const next = !showAddSheetMenu;
-                if (next && addSheetWrapRef.current) {
+                const next = addSheetMenuAnchor === 'bottom' ? null : 'bottom';
+                if (next === 'bottom' && addSheetWrapRef.current) {
                   const rect = addSheetWrapRef.current.getBoundingClientRect();
                   setAddMenuAlignRight(rect.left + 272 > window.innerWidth - 12);
                 }
-                setShowAddSheetMenu(next);
+                setAddSheetMenuAnchor(next);
               }}
-              className="wb-cell-btn inline-flex items-center justify-center w-7 h-7 rounded-md text-slate-600 hover:bg-slate-200 hover:text-[#107C41] disabled:opacity-40 transition-colors"
+              className="wb-cell-btn inline-flex items-center gap-1 px-2.5 h-7 rounded-md text-xs font-semibold text-[#0C6132] bg-emerald-50/90 border border-emerald-300 hover:bg-emerald-100 disabled:opacity-40 whitespace-nowrap transition-colors"
             >
-              <Plus className="w-4 h-4" aria-hidden="true" />
+              <Plus className="w-3.5 h-3.5 text-[#107C41]" aria-hidden="true" />
+              <span>Add Sheet</span>
             </button>
 
-            {showAddSheetMenu && (
+            {addSheetMenuAnchor === 'bottom' && (
               <div
                 role="dialog"
                 aria-label="Add new sheet"

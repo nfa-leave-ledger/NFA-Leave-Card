@@ -135,6 +135,68 @@ export function summarizeLeaveBalances(
   };
 }
 
+export interface LeaveCardTotals {
+  totalVlEarned: number;
+  totalVlDeduction: number;
+  endingVlBalance: number;
+  totalVlWopay: number;
+  totalSlEarned: number;
+  totalSlDeduction: number;
+  endingSlBalance: number;
+  totalSlWopay: number;
+  entryCount: number;
+}
+
+/**
+ * Computes column totals across all leave transaction rows (`entry` kind),
+ * excluding brought-forward dividers, subtotals, notes, and year markers so
+ * values are never double-counted.
+ */
+export function summarizeLeaveCardTotals(
+  initialVlBalance: number,
+  initialSlBalance: number,
+  rows: ReadonlyArray<ComputedLeaveRow>,
+): LeaveCardTotals {
+  let totalVlEarned = 0;
+  let totalVlDeduction = 0;
+  let totalVlWopay = 0;
+  let totalSlEarned = 0;
+  let totalSlDeduction = 0;
+  let totalSlWopay = 0;
+  let entryCount = 0;
+
+  for (const row of rows) {
+    if (row.rowKind && row.rowKind !== 'entry') continue;
+    entryCount += 1;
+    totalVlEarned = roundLeave(totalVlEarned + row.vl.earned);
+    totalVlDeduction = roundLeave(totalVlDeduction + row.vl.deduction);
+    totalSlEarned = roundLeave(totalSlEarned + row.sl.earned);
+    totalSlDeduction = roundLeave(totalSlDeduction + row.sl.deduction);
+
+    const parsedVlWopay = parseSignedLeaveBalance(row.vlWopay);
+    if (parsedVlWopay !== null && parsedVlWopay > 0) {
+      totalVlWopay = roundLeave(totalVlWopay + parsedVlWopay);
+    }
+    const parsedSlWopay = parseSignedLeaveBalance(row.slWopay);
+    if (parsedSlWopay !== null && parsedSlWopay > 0) {
+      totalSlWopay = roundLeave(totalSlWopay + parsedSlWopay);
+    }
+  }
+
+  const lastRow = rows[rows.length - 1];
+  return {
+    totalVlEarned,
+    totalVlDeduction,
+    endingVlBalance: lastRow ? lastRow.vlBalance : roundLeave(initialVlBalance),
+    totalVlWopay,
+    totalSlEarned,
+    totalSlDeduction,
+    endingSlBalance: lastRow ? lastRow.slBalance : roundLeave(initialSlBalance),
+    totalSlWopay,
+    entryCount,
+  };
+}
+
 export function formatLeaveBalance(value: number): string {
   const rounded = roundLeave(value);
   const scaled = Math.abs(rounded * 100);

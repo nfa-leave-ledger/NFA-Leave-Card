@@ -10,6 +10,7 @@ import {
   previewNextBalance,
   sortEmployeesAlphabetically,
   summarizeLeaveBalances,
+  summarizeLeaveCardTotals,
   validateEmployeeForm,
   validateEntryForm,
 } from './leaveCalculator';
@@ -260,4 +261,53 @@ test('computeLeaveLedger anchors scanned literal and brought_forward rows and sk
   const manualDisplay = getLeaveRowDisplayValues(computed[5]);
   assert.equal(manualDisplay.vlEarned, '1.25');
   assert.equal(manualDisplay.vlBalance, '13.014');
+});
+
+test('summarizeLeaveCardTotals sums numeric entry columns including w/o pay and skips non-entry rows', () => {
+  const entries: LeaveEntry[] = [
+    {
+      ...makeEntry('bf', '', 0, 0, 0, 0, '2026', 'BAL. BROUGHT FORWARD:'),
+      rowKind: 'brought_forward',
+      isScannedLiteral: true,
+      vlBalanceText: '2.0',
+      slBalanceText: '5.0',
+    },
+    {
+      ...makeEntry('e1', '01/31', 1.25, 0.352, 1.25, 0, '2026', 'LC/Tardi 0-0-169'),
+      vlWopay: '0.5',
+      slWopay: '1.25',
+    },
+    {
+      ...makeEntry('sub', '', 15, 3, 15, 2, '2026', 'Subtotal'),
+      rowKind: 'subtotal',
+    },
+    {
+      ...makeEntry('note', '', 0, 0, 0, 0, '', 'Clerk note'),
+      rowKind: 'note',
+    },
+    {
+      ...makeEntry('e2', '02/28', 1.25, 0.736, 1.25, 0.5, '2026', 'LC/Tardi 0-0-353'),
+      vlWopay: 'note',
+      slWopay: '0.25',
+    },
+  ];
+
+  const computed = computeLeaveLedger(0, 0, entries);
+  const totals = summarizeLeaveCardTotals(0, 0, computed);
+
+  assert.equal(totals.totalVlEarned, 2.5);
+  assert.equal(totals.totalVlDeduction, 1.088);
+  assert.equal(totals.totalVlWopay, 0.5);
+  assert.equal(totals.endingVlBalance, 3.412);
+  assert.equal(totals.totalSlEarned, 2.5);
+  assert.equal(totals.totalSlDeduction, 0.5);
+  assert.equal(totals.totalSlWopay, 1.5);
+  assert.equal(totals.endingSlBalance, 7);
+
+  const emptyTotals = summarizeLeaveCardTotals(1.5, 2.25, []);
+  assert.equal(emptyTotals.totalVlEarned, 0);
+  assert.equal(emptyTotals.totalVlDeduction, 0);
+  assert.equal(emptyTotals.totalVlWopay, 0);
+  assert.equal(emptyTotals.endingVlBalance, 1.5);
+  assert.equal(emptyTotals.endingSlBalance, 2.25);
 });

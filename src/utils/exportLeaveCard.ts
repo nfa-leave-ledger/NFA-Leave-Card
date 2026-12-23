@@ -2,7 +2,11 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import type { ComputedLeaveRow, Employee } from '../types/leave';
 import { formatPreviousCivilStatusesFull } from './civilStatusHistory';
-import { formatLeaveBalance, getLeaveRowDisplayValues } from './leaveCalculator';
+import {
+  formatLeaveBalance,
+  getLeaveRowDisplayValues,
+  summarizeLeaveCardTotals,
+} from './leaveCalculator';
 import { splitIntoLeaveCardSheets } from './leaveCardSheets';
 import { NFA_LOGO_PNG_DATA_URL, buildNfaLogoHtmlSvg } from './nfaLogoAsset';
 import { formatPreviousPositionsFull } from './positionHistory';
@@ -125,6 +129,28 @@ export function buildLeaveCardCsv(
     ]);
   }
 
+  if (rows.length > 0) {
+    const totals = summarizeLeaveCardTotals(
+      employee.initialVlBalance,
+      employee.initialSlBalance,
+      rows,
+    );
+    lines.push([
+      '',
+      'TOTAL',
+      formatLeaveBalance(totals.totalVlEarned),
+      formatLeaveBalance(totals.totalVlDeduction),
+      formatLeaveBalance(totals.endingVlBalance),
+      totals.totalVlWopay > 0 ? formatLeaveBalance(totals.totalVlWopay) : '',
+      '',
+      formatLeaveBalance(totals.totalSlEarned),
+      formatLeaveBalance(totals.totalSlDeduction),
+      formatLeaveBalance(totals.endingSlBalance),
+      totals.totalSlWopay > 0 ? formatLeaveBalance(totals.totalSlWopay) : '',
+      '',
+    ]);
+  }
+
   return lines.map((cols) => cols.map(escapeCsvCell).join(',')).join('\r\n');
 }
 
@@ -133,6 +159,10 @@ export function buildLeaveCardHtml(
   rows: ComputedLeaveRow[],
 ): string {
   const sheets = splitIntoLeaveCardSheets(employee, rows);
+  const overallTotals =
+    rows.length > 0
+      ? summarizeLeaveCardTotals(employee.initialVlBalance, employee.initialSlBalance, rows)
+      : null;
   const minRows = 30;
 
   const sheetsHtml = sheets
@@ -299,6 +329,26 @@ export function buildLeaveCardHtml(
         ${rowsHtml}
         ${blankRowsHtml}
       </tbody>
+      ${
+        sheetIdx === sheets.length - 1 && overallTotals
+          ? `<tfoot>
+        <tr class="total-row">
+          <td class="period-cell"></td>
+          <td class="part-cell">TOTAL</td>
+          <td class="num-cell">${escapeHtml(formatLeaveBalance(overallTotals.totalVlEarned))}</td>
+          <td class="num-cell">${escapeHtml(formatLeaveBalance(overallTotals.totalVlDeduction))}</td>
+          <td class="num-cell bal-cell">${escapeHtml(formatLeaveBalance(overallTotals.endingVlBalance))}</td>
+          <td class="num-cell">${escapeHtml(overallTotals.totalVlWopay > 0 ? formatLeaveBalance(overallTotals.totalVlWopay) : '')}</td>
+          <td class="text-cell"></td>
+          <td class="num-cell">${escapeHtml(formatLeaveBalance(overallTotals.totalSlEarned))}</td>
+          <td class="num-cell">${escapeHtml(formatLeaveBalance(overallTotals.totalSlDeduction))}</td>
+          <td class="num-cell bal-cell">${escapeHtml(formatLeaveBalance(overallTotals.endingSlBalance))}</td>
+          <td className="num-cell">${escapeHtml(overallTotals.totalSlWopay > 0 ? formatLeaveBalance(overallTotals.totalSlWopay) : '')}</td>
+          <td class="text-cell"></td>
+        </tr>
+      </tfoot>`
+          : ''
+      }
     </table>
     <footer class="sheet-footer">
       National Food Authority &mdash; Employee&#39;s Leave Card${sheets.length > 1 ? ` (Card ${sheet.sheetIndex + 1} of ${sheets.length})` : ''}
@@ -492,6 +542,16 @@ export function buildLeaveCardHtml(
       font-style: italic;
       background: #f8fafc;
     }
+    .total-row td {
+      font-weight: 700;
+      background: #f1f5f9;
+      border-top: 1.5px solid #1f2937;
+    }
+    .total-row .part-cell {
+      text-align: center;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+    }
     .note-row td {
       font-style: italic;
       color: #374151;
@@ -587,7 +647,11 @@ export function buildLeaveCardPdf(
     }
   };
 
-  type PdfRowKind = 'brought-forward' | 'year' | 'entry' | 'subtotal' | 'note' | 'blank';
+  type PdfRowKind = 'brought-forward' | 'year' | 'entry' | 'subtotal' | 'note' | 'blank' | 'total';
+  const overallTotals =
+    rows.length > 0
+      ? summarizeLeaveCardTotals(employee.initialVlBalance, employee.initialSlBalance, rows)
+      : null;
 
   sheets.forEach((sheet, sheetIdx) => {
     if (sheetIdx > 0) {
@@ -703,6 +767,24 @@ export function buildLeaveCardPdf(
       bodyRows.push(['', '', '', '', '', '', '', '', '', '', '', '']);
     }
 
+    if (sheet.sheetIndex === sheets.length - 1 && overallTotals) {
+      rowKinds.push('total');
+      bodyRows.push([
+        '',
+        'TOTAL',
+        formatLeaveBalance(overallTotals.totalVlEarned),
+        formatLeaveBalance(overallTotals.totalVlDeduction),
+        formatLeaveBalance(overallTotals.endingVlBalance),
+        overallTotals.totalVlWopay > 0 ? formatLeaveBalance(overallTotals.totalVlWopay) : '',
+        '',
+        formatLeaveBalance(overallTotals.totalSlEarned),
+        formatLeaveBalance(overallTotals.totalSlDeduction),
+        formatLeaveBalance(overallTotals.endingSlBalance),
+        overallTotals.totalSlWopay > 0 ? formatLeaveBalance(overallTotals.totalSlWopay) : '',
+        '',
+      ]);
+    }
+
     autoTable(doc, {
       startY: prevHistoryPdf ? 112 : 102,
       margin: { left: marginX, right: marginX, bottom: 24 },
@@ -783,6 +865,12 @@ export function buildLeaveCardPdf(
         } else if (kind === 'subtotal') {
           data.cell.styles.fillColor = [248, 250, 252];
           data.cell.styles.fontStyle = 'bolditalic';
+        } else if (kind === 'total') {
+          data.cell.styles.fillColor = [241, 245, 249];
+          data.cell.styles.fontStyle = 'bold';
+          if (data.column.index === 1) {
+            data.cell.styles.halign = 'center';
+          }
         } else if (kind === 'note') {
           data.cell.styles.fontStyle = 'italic';
         } else if (kind === 'year' && data.column.index === 0) {

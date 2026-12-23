@@ -82,6 +82,7 @@ test('buildLeaveCardCsv includes official form metadata, brought forward, year t
   assert.ok(csv.includes('\r\n2016,,,,,,,,,,,'));
   assert.ok(csv.includes('1.417'));
   assert.ok(csv.includes('1.667'));
+  assert.ok(csv.includes(',TOTAL,2.917,0.25,2.667,,,2.917,0.00,2.917,,'));
 });
 
 test('buildLeaveCardHtml matches official NFA form layout without Calendar Year banner text and escapes HTML', () => {
@@ -102,6 +103,10 @@ test('buildLeaveCardHtml matches official NFA form layout without Calendar Year 
   assert.ok(!html.includes('Calendar Year'));
   assert.ok(html.includes('>2015</td>'));
   assert.ok(html.includes('>2016</td>'));
+  assert.ok(html.includes('class="total-row"'));
+  assert.ok(html.includes('>TOTAL</td>'));
+  assert.ok(html.includes('>2.917</td>'));
+  assert.ok(html.includes('>2.667</td>'));
 });
 
 test('buildLeaveCardPdfBytes generates a valid non-empty PDF document', () => {

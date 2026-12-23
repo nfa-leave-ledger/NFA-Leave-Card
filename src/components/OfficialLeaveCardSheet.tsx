@@ -1,5 +1,10 @@
 import type { ComputedLeaveRow, Employee } from '../types/leave';
-import { formatLeaveBalance, getLeaveRowDisplayValues } from '../utils/leaveCalculator';
+import {
+  formatLeaveBalance,
+  getLeaveRowDisplayValues,
+  summarizeLeaveCardTotals,
+  type LeaveCardTotals,
+} from '../utils/leaveCalculator';
 import {
   splitIntoLeaveCardSheets,
   type LeaveCardSheetData,
@@ -35,6 +40,10 @@ export function OfficialLeaveCardSheet({
   scale = 100,
 }: OfficialLeaveCardSheetProps) {
   const sheets = splitIntoLeaveCardSheets(employee, rows);
+  const overallTotals =
+    rows.length > 0
+      ? summarizeLeaveCardTotals(employee.initialVlBalance, employee.initialSlBalance, rows)
+      : null;
 
   if (sheets.length === 1) {
     return (
@@ -49,6 +58,7 @@ export function OfficialLeaveCardSheet({
         showPrintFooter={showPrintFooter}
         landscape={landscape}
         scale={scale}
+        totals={overallTotals}
       />
     );
   }
@@ -85,6 +95,7 @@ export function OfficialLeaveCardSheet({
             showPrintFooter={showPrintFooter}
             landscape={landscape}
             scale={scale}
+            totals={idx === sheets.length - 1 ? overallTotals : null}
           />
         </div>
       ))}
@@ -103,6 +114,7 @@ interface SingleLeaveCardSheetProps {
   showPrintFooter: boolean;
   landscape: boolean;
   scale: number;
+  totals: LeaveCardTotals | null;
 }
 
 function SingleLeaveCardSheet({
@@ -116,6 +128,7 @@ function SingleLeaveCardSheet({
   showPrintFooter,
   landscape,
   scale,
+  totals,
 }: SingleLeaveCardSheetProps) {
   const { openingYear } = sheet;
   let lastYear: string | null = openingYear || null;
@@ -448,6 +461,45 @@ function SingleLeaveCardSheet({
               </tr>
             ))}
           </tbody>
+          {totals && (
+            <tfoot>
+              <tr
+                data-testid="official-card-totals-row"
+                className={`${rowHeightClass} font-bold ${monochrome ? 'bg-white' : 'bg-slate-100'}`}
+              >
+                <td className="border border-slate-700 px-1 py-0.5" />
+                <td className="border border-slate-700 px-1.5 py-0.5 text-center font-bold tracking-wide">
+                  TOTAL
+                </td>
+                <td className="border border-slate-700 px-1 py-0.5 text-center font-mono tabular-nums">
+                  {formatLeaveBalance(totals.totalVlEarned)}
+                </td>
+                <td className="border border-slate-700 px-1 py-0.5 text-center font-mono tabular-nums">
+                  {formatLeaveBalance(totals.totalVlDeduction)}
+                </td>
+                <td className="border border-slate-700 px-1 py-0.5 text-center font-mono tabular-nums">
+                  {formatLeaveBalance(totals.endingVlBalance)}
+                </td>
+                <td className="border border-slate-700 px-1 py-0.5 text-center font-mono tabular-nums">
+                  {totals.totalVlWopay > 0 ? formatLeaveBalance(totals.totalVlWopay) : ''}
+                </td>
+                <td className="border border-slate-700 px-1 py-0.5" />
+                <td className="border border-slate-700 px-1 py-0.5 text-center font-mono tabular-nums">
+                  {formatLeaveBalance(totals.totalSlEarned)}
+                </td>
+                <td className="border border-slate-700 px-1 py-0.5 text-center font-mono tabular-nums">
+                  {formatLeaveBalance(totals.totalSlDeduction)}
+                </td>
+                <td className="border border-slate-700 px-1 py-0.5 text-center font-mono tabular-nums">
+                  {formatLeaveBalance(totals.endingSlBalance)}
+                </td>
+                <td className="border border-slate-700 px-1 py-0.5 text-center font-mono tabular-nums">
+                  {totals.totalSlWopay > 0 ? formatLeaveBalance(totals.totalSlWopay) : ''}
+                </td>
+                <td className="border border-slate-700 px-1 py-0.5" />
+              </tr>
+            </tfoot>
+          )}
         </table>
       </div>
 

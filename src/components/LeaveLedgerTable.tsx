@@ -18,6 +18,7 @@ import {
   parseLeaveInput,
   parseSignedLeaveBalance,
   previewNextBalance,
+  summarizeLeaveCardTotals,
 } from '../utils/leaveCalculator';
 import {
   extractPositionHistoryYear,
@@ -79,6 +80,10 @@ export function LeaveLedgerTable({
   const civilStatusTransitionsByYear = useMemo(
     () => getCivilStatusTransitionsByYear(currentCivilStatus, civilStatusHistory),
     [currentCivilStatus, civilStatusHistory],
+  );
+  const totals = useMemo(
+    () => summarizeLeaveCardTotals(initialVlBalance, initialSlBalance, rows),
+    [initialVlBalance, initialSlBalance, rows],
   );
 
   useEffect(() => {
@@ -378,6 +383,81 @@ export function LeaveLedgerTable({
               })
             )}
           </tbody>
+          {rows.length > 0 && (
+            <tfoot>
+              <tr
+                data-testid="ledger-totals-row"
+                className="bg-slate-100/90 border-t-2 border-slate-300 font-semibold text-slate-900"
+              >
+                <td className="px-3 py-2.5 font-mono tabular-nums text-slate-500 border-r border-slate-200 whitespace-nowrap" />
+                <td
+                  title={`${totals.entryCount} leave transaction${totals.entryCount === 1 ? '' : 's'}`}
+                  className="px-3 py-2.5 font-bold tracking-wide uppercase border-r border-slate-300"
+                >
+                  TOTAL
+                </td>
+                <td
+                  data-testid="total-vl-earned"
+                  className="px-2.5 py-2.5 text-right font-mono font-bold tabular-nums border-r border-slate-200 whitespace-nowrap text-slate-900"
+                >
+                  {formatLeaveBalance(totals.totalVlEarned)}
+                </td>
+                <td
+                  data-testid="total-vl-deduction"
+                  className={`px-2 py-2.5 text-right font-mono font-bold tabular-nums border-r border-slate-200 whitespace-nowrap ${
+                    totals.totalVlDeduction > 0 ? 'text-red-700' : 'text-slate-900'
+                  }`}
+                >
+                  {formatLeaveBalance(totals.totalVlDeduction)}
+                </td>
+                <td
+                  data-testid="total-vl-balance"
+                  className={`px-2.5 py-2.5 text-right font-mono font-bold tabular-nums border-r border-slate-200 whitespace-nowrap ${
+                    totals.endingVlBalance < 0 ? 'text-red-600' : 'text-[#1E3A5F]'
+                  }`}
+                >
+                  {formatLeaveBalance(totals.endingVlBalance)}
+                </td>
+                <td
+                  data-testid="total-vl-wopay"
+                  className="px-2 py-2.5 text-center font-mono font-bold tabular-nums border-r border-slate-200 whitespace-nowrap text-slate-800"
+                >
+                  {totals.totalVlWopay > 0 ? formatLeaveBalance(totals.totalVlWopay) : ''}
+                </td>
+                <td className="px-2 py-2.5 border-r border-slate-300" />
+                <td
+                  data-testid="total-sl-earned"
+                  className="px-2.5 py-2.5 text-right font-mono font-bold tabular-nums border-r border-slate-200 whitespace-nowrap text-slate-900"
+                >
+                  {formatLeaveBalance(totals.totalSlEarned)}
+                </td>
+                <td
+                  data-testid="total-sl-deduction"
+                  className={`px-2 py-2.5 text-right font-mono font-bold tabular-nums border-r border-slate-200 whitespace-nowrap ${
+                    totals.totalSlDeduction > 0 ? 'text-red-700' : 'text-slate-900'
+                  }`}
+                >
+                  {formatLeaveBalance(totals.totalSlDeduction)}
+                </td>
+                <td
+                  data-testid="total-sl-balance"
+                  className={`px-2.5 py-2.5 text-right font-mono font-bold tabular-nums border-r border-slate-200 whitespace-nowrap ${
+                    totals.endingSlBalance < 0 ? 'text-red-600' : 'text-emerald-800'
+                  }`}
+                >
+                  {formatLeaveBalance(totals.endingSlBalance)}
+                </td>
+                <td
+                  data-testid="total-sl-wopay"
+                  className="px-2 py-2.5 text-center font-mono font-bold tabular-nums border-r border-slate-200 whitespace-nowrap text-slate-800"
+                >
+                  {totals.totalSlWopay > 0 ? formatLeaveBalance(totals.totalSlWopay) : ''}
+                </td>
+                <td className="px-2 py-2.5 border-r border-slate-300" />
+                {!readOnly && <td className="no-print px-2 py-2.5" />}
+              </tr>
+            </tfoot>
+          )}
         </table>
       </div>
 
