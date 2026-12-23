@@ -3,7 +3,7 @@ import { sortEmployeesAlphabetically } from './leaveCalculator';
 import { isValidFirestoreId, sanitizeFirestoreId } from './firestorePayloads';
 import { normalizeSectionCode } from './sections';
 
-export const ROSTER_SYNC_VERSION = 2;
+export const ROSTER_SYNC_VERSION = 3;
 
 export function formatAlphaCardNumber(index: number): string {
   const safeIndex = Math.max(1, Math.floor(Number.isFinite(index) ? index : 1));
@@ -53,11 +53,28 @@ export interface PlannedRosterSectionUpdate {
   data: Record<string, unknown>;
   section?: Exclude<EmployeeSectionCode, ''>;
   cardNumber?: string;
+  name?: string;
 }
 
 export interface PlannedRosterCreate {
   id: string;
   employee: Employee;
+}
+
+export interface DuplicateEmployeeGroup {
+  matchKey: string;
+  canonicalName?: string;
+  canonicalCardNumber?: string;
+  canonicalSection?: Exclude<EmployeeSectionCode, ''>;
+  docs: ExistingEmployeeRecordRef[];
+}
+
+export interface PlannedDuplicateCleanup {
+  keepId: string;
+  deleteIds: string[];
+  updateName?: string;
+  updateCardNumber?: string;
+  updateSection?: Exclude<EmployeeSectionCode, ''>;
 }
 
 export interface RosterSyncPlan {
@@ -73,6 +90,168 @@ export function normalizeEmployeeMatchKey(name: string | null | undefined): stri
     .replace(/[.,]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+/**
+ * Extracts a surname + initial fingerprint (e.g. "TORTOGO|O|L") so abbreviated
+ * names like "TORTOGO, O. L." match "TORTOGO, ORLEN L." cleanly.
+ */
+function buildInitialsSignature(name: string | null | undefined): string {
+  const raw = (name ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .trim();
+  if (!raw.includes(',')) return '';
+  const [surnamePart, restPart] = raw.split(',', 2);
+  const surname = surnamePart.replace(/[^A-Z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  const tokens = restPart
+    .replace(/[.,]/g, ' ')
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+  if (!surname || tokens.length === 0) return '';
+  const firstInitial = tokens[0][0] ?? '';
+  const middleInitial = tokens.length > 1 ? (tokens[tokens.length - 1][0] ?? '') : '';
+  return `${surname}|${firstInitial}|${middleInitial}`;
+}
+
+function isMatchingRosterDoc(
+  docItem: ExistingEmployeeRecordRef,
+  rosterEmp: Employee,
+): boolean {
+  const docName = typeof docItem.data.name === 'string' ? docItem.data.name : '';
+  const docKey = normalizeEmployeeMatchKey(docName);
+  const rosterKey = normalizeEmployeeMatchKey(rosterEmp.name);
+  if (docKey && rosterKey && docKey === rosterKey) return true;
+
+  // Match abbreviated forms like "TORTOGO, O. L." to roster "TORTOGO, ORLEN L."
+  const docSig = buildInitialsSignature(docName);
+  const rosterSig = buildInitialsSignature(rosterEmp.name);
+  if (
+    docSig &&
+    rosterSig &&
+    docSig === rosterSig &&
+    (docItem.id === rosterEmp.id || docItem.id.startsWith(`${rosterEmp.id}-`))
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+export function findDuplicateEmployeeGroups(
+  existingDocs: ExistingEmployeeRecordRef[],
+  rosterEmployees: Employee[],
+): DuplicateEmployeeGroup[] {
+  const assigned = new Set<string>();
+  const groups: DuplicateEmployeeGroup[] = [];
+
+  // First group by official roster entries (catches both exact matches and abbreviated initials like "TORTOGO, O. L.")
+  for (const rosterEmp of rosterEmployees) {
+    const matched = existingDocs.filter(
+      (docItem) => !assigned.has(docItem.id) && isMatchingRosterDoc(docItem, rosterEmp),
+    );
+    if (matched.length > 1) {
+      for (const m of matched) assigned.add(m.id);
+      const targetSection = normalizeSectionCode(rosterEmp.section);
+      groups.push({
+        matchKey: normalizeEmployeeMatchKey(rosterEmp.name),
+        canonicalName: rosterEmp.name,
+        canonicalCardNumber: rosterEmp.cardNumber.trim(),
+        ...(targetSection ? { canonicalSection: targetSection } : {}),
+        docs: matched,
+      });
+    }
+  }
+
+  // Next group any remaining non-roster duplicates by exact normalized name
+  const remainingByKey = new Map<string, ExistingEmployeeRecordRef[]>();
+  for (const docItem of existingDocs) {
+    if (assigned.has(docItem.id)) continue;
+    const key = normalizeEmployeeMatchKey(
+      typeof docItem.data.name === 'string' ? docItem.data.name : '',
+    );
+    if (!key) continue;
+    const list = remainingByKey.get(key) ?? [];
+    list.push(docItem);
+    remainingByKey.set(key, list);
+  }
+  for (const [matchKey, docs] of remainingByKey.entries()) {
+    if (docs.length > 1) {
+      groups.push({ matchKey, docs });
+    }
+  }
+
+  return groups;
+}
+
+function getMetadataRichnessScore(data: Record<string, unknown>, rosterName?: string): number {
+  let score = 0;
+  const pos = String(data.position ?? '').trim().toLowerCase();
+  if (pos && pos !== 'staff') score += 4;
+  if (String(data.civilStatus ?? '').trim()) score += 2;
+  if (String(data.entranceToDuty ?? '').trim()) score += 2;
+  if (String(data.employeeEmail ?? '').trim()) score += 2;
+  if (rosterName && normalizeEmployeeMatchKey(String(data.name ?? '')) === normalizeEmployeeMatchKey(rosterName)) {
+    score += 1;
+  }
+  return score;
+}
+
+export function planRosterDeduplication(
+  groups: DuplicateEmployeeGroup[],
+  entryCountsById: Record<string, number>,
+): PlannedDuplicateCleanup[] {
+  const plans: PlannedDuplicateCleanup[] = [];
+
+  for (const group of groups) {
+    if (group.docs.length < 2) continue;
+
+    const ranked = [...group.docs].sort((a, b) => {
+      const countA = entryCountsById[a.id] ?? 0;
+      const countB = entryCountsById[b.id] ?? 0;
+      if (countA !== countB) return countB - countA;
+
+      const richA = getMetadataRichnessScore(a.data, group.canonicalName);
+      const richB = getMetadataRichnessScore(b.data, group.canonicalName);
+      if (richA !== richB) return richB - richA;
+
+      return a.id.localeCompare(b.id);
+    });
+
+    const keeper = ranked[0];
+    const deleteIds = ranked.slice(1).map((d) => d.id);
+
+    const existingName = String(keeper.data.name ?? '').trim();
+    const existingCard = String(keeper.data.cardNumber ?? '').trim();
+    const existingSection = normalizeSectionCode(
+      typeof keeper.data.section === 'string' ? keeper.data.section : '',
+      typeof keeper.data.directorateOffice === 'string' ? keeper.data.directorateOffice : '',
+    );
+
+    const updateName =
+      group.canonicalName &&
+      normalizeEmployeeMatchKey(existingName) !== normalizeEmployeeMatchKey(group.canonicalName)
+        ? group.canonicalName
+        : undefined;
+    const updateCardNumber =
+      group.canonicalCardNumber && existingCard !== group.canonicalCardNumber
+        ? group.canonicalCardNumber
+        : undefined;
+    const updateSection =
+      group.canonicalSection && !existingSection ? group.canonicalSection : undefined;
+
+    plans.push({
+      keepId: keeper.id,
+      deleteIds,
+      ...(updateName ? { updateName } : {}),
+      ...(updateCardNumber ? { updateCardNumber } : {}),
+      ...(updateSection ? { updateSection } : {}),
+    });
+  }
+
+  return plans;
 }
 
 function allocateNextCardNumber(usedCardNumbers: Set<string>, preferred: string): string {
@@ -109,7 +288,6 @@ export function planRosterSyncOperations(
   existingDocs: ExistingEmployeeRecordRef[],
   rosterEmployees: Employee[],
 ): RosterSyncPlan {
-  const existingByKey = new Map<string, ExistingEmployeeRecordRef>();
   const usedIds = new Set<string>();
   const usedCardNumbers = new Set<string>();
 
@@ -119,11 +297,17 @@ export function planRosterSyncOperations(
     if (cardNo) {
       usedCardNumbers.add(cardNo);
     }
-    const nameKey = normalizeEmployeeMatchKey(
-      typeof docItem.data.name === 'string' ? docItem.data.name : '',
-    );
-    if (nameKey && !existingByKey.has(nameKey)) {
-      existingByKey.set(nameKey, docItem);
+  }
+
+  const matchedExistingByRosterId = new Map<string, ExistingEmployeeRecordRef>();
+  for (const rosterEmp of rosterEmployees) {
+    const existing = existingDocs.find((docItem) => isMatchingRosterDoc(docItem, rosterEmp));
+    if (!existing) continue;
+    matchedExistingByRosterId.set(rosterEmp.id, existing);
+    const existingCardNumber = String(existing.data.cardNumber ?? '').trim();
+    const targetCardNumber = rosterEmp.cardNumber.trim();
+    if (shouldUpgradeCardNumber(existingCardNumber, targetCardNumber)) {
+      usedCardNumbers.add(targetCardNumber);
     }
   }
 
@@ -133,8 +317,7 @@ export function planRosterSyncOperations(
   for (const rosterEmp of rosterEmployees) {
     const targetSection = normalizeSectionCode(rosterEmp.section);
     const targetCardNumber = rosterEmp.cardNumber.trim();
-    const matchKey = normalizeEmployeeMatchKey(rosterEmp.name);
-    const existing = matchKey ? existingByKey.get(matchKey) : undefined;
+    const existing = matchedExistingByRosterId.get(rosterEmp.id);
 
     if (existing) {
       const existingSection = normalizeSectionCode(
@@ -142,12 +325,17 @@ export function planRosterSyncOperations(
         typeof existing.data.directorateOffice === 'string' ? existing.data.directorateOffice : '',
       );
       const existingCardNumber = String(existing.data.cardNumber ?? '').trim();
+      const existingName = String(existing.data.name ?? '').trim();
       const nextSection = !existingSection && targetSection ? targetSection : undefined;
       const nextCardNumber = shouldUpgradeCardNumber(existingCardNumber, targetCardNumber)
         ? targetCardNumber
         : undefined;
+      const nextName =
+        normalizeEmployeeMatchKey(existingName) !== normalizeEmployeeMatchKey(rosterEmp.name)
+          ? rosterEmp.name
+          : undefined;
 
-      if (nextSection || nextCardNumber) {
+      if (nextSection || nextCardNumber || nextName) {
         if (nextCardNumber) {
           usedCardNumbers.add(nextCardNumber);
         }
@@ -156,6 +344,7 @@ export function planRosterSyncOperations(
           data: existing.data,
           ...(nextSection ? { section: nextSection } : {}),
           ...(nextCardNumber ? { cardNumber: nextCardNumber } : {}),
+          ...(nextName ? { name: nextName } : {}),
         });
       }
       continue;
@@ -181,36 +370,62 @@ export function mergeEmployeesWithRosterFallback(
   firestoreEmployees: Employee[],
   rosterEmployees: Employee[],
 ): Employee[] {
-  const rosterByKey = new Map<string, { section: EmployeeSectionCode; cardNumber: string }>();
-  for (const rosterEmp of rosterEmployees) {
-    const key = normalizeEmployeeMatchKey(rosterEmp.name);
-    if (key) {
-      rosterByKey.set(key, {
-        section: rosterEmp.section ?? '',
-        cardNumber: rosterEmp.cardNumber.trim(),
-      });
+  const findRosterMatch = (emp: Employee): Employee | undefined =>
+    rosterEmployees.find((rosterEmp) =>
+      isMatchingRosterDoc(
+        { id: emp.id, data: emp as unknown as Record<string, unknown> },
+        rosterEmp,
+      ),
+    );
+
+  // Deduplicate live docs by canonical roster key (or normalized name) keeping the richest record
+  const dedupedLive = new Map<string, { emp: Employee; rosterMatch?: Employee }>();
+  for (const emp of firestoreEmployees) {
+    const rosterMatch = findRosterMatch(emp);
+    const key = normalizeEmployeeMatchKey(rosterMatch ? rosterMatch.name : emp.name);
+    const bucketKey = key || emp.id;
+    const prev = dedupedLive.get(bucketKey);
+    if (!prev) {
+      dedupedLive.set(bucketKey, { emp, rosterMatch });
+      continue;
+    }
+    const prevEntries = prev.emp.entries.length;
+    const nextEntries = emp.entries.length;
+    if (
+      nextEntries > prevEntries ||
+      (nextEntries === prevEntries &&
+        getMetadataRichnessScore(emp as unknown as Record<string, unknown>, rosterMatch?.name) >
+          getMetadataRichnessScore(prev.emp as unknown as Record<string, unknown>, rosterMatch?.name))
+    ) {
+      dedupedLive.set(bucketKey, { emp, rosterMatch: rosterMatch ?? prev.rosterMatch });
     }
   }
 
   const seenKeys = new Set<string>();
   const usedCardNumbers = new Set<string>();
-  const merged: Employee[] = firestoreEmployees.map((emp) => {
-    const key = normalizeEmployeeMatchKey(emp.name);
+  const merged: Employee[] = Array.from(dedupedLive.values()).map(({ emp, rosterMatch }) => {
+    const canonicalName = rosterMatch?.name ?? emp.name;
+    const key = normalizeEmployeeMatchKey(canonicalName);
     if (key) seenKeys.add(key);
 
     const existingSection = normalizeSectionCode(emp.section, emp.directorateOffice);
-    const rosterMatch = key ? rosterByKey.get(key) : undefined;
-    const nextSection = !existingSection && rosterMatch?.section ? rosterMatch.section : emp.section;
+    const targetSection = rosterMatch ? normalizeSectionCode(rosterMatch.section) : '';
+    const nextSection = !existingSection && targetSection ? targetSection : emp.section;
     const nextCardNumber =
       rosterMatch && shouldUpgradeCardNumber(emp.cardNumber, rosterMatch.cardNumber)
-        ? rosterMatch.cardNumber
+        ? rosterMatch.cardNumber.trim()
         : emp.cardNumber.trim();
+    const nextName =
+      rosterMatch && normalizeEmployeeMatchKey(emp.name) !== normalizeEmployeeMatchKey(rosterMatch.name)
+        ? rosterMatch.name
+        : emp.name;
 
     if (nextCardNumber) usedCardNumbers.add(nextCardNumber);
 
-    if (nextSection !== emp.section || nextCardNumber !== emp.cardNumber) {
+    if (nextSection !== emp.section || nextCardNumber !== emp.cardNumber || nextName !== emp.name) {
       return {
         ...emp,
+        ...(nextName !== emp.name ? { name: nextName } : {}),
         ...(nextSection !== emp.section ? { section: nextSection } : {}),
         ...(nextCardNumber !== emp.cardNumber ? { cardNumber: nextCardNumber } : {}),
       };

@@ -69,8 +69,10 @@ import {
 } from './leaveCardScanner';
 import {
   ROSTER_SYNC_VERSION,
+  findDuplicateEmployeeGroups,
   mergeEmployeesWithRosterFallback,
   normalizeEmployeeMatchKey,
+  planRosterDeduplication,
   planRosterSyncOperations,
 } from './rosterSync';
 import {
@@ -704,9 +706,93 @@ async function syncOfficialRosterIfNeeded(
     return existingEmployeeDocs;
   }
 
-  const plan = planRosterSyncOperations(existingEmployeeDocs, SEED_EMPLOYEES);
-  const batch = writeBatch(db);
   const safeUid = sanitizeFirestoreId(adminUid, 'admin');
+
+  // Step 1: Deduplicate any duplicate employee docs in Firestore (keeping the record with the most leave entries)
+  const dupGroups = findDuplicateEmployeeGroups(existingEmployeeDocs, SEED_EMPLOYEES);
+  let workingDocs = existingEmployeeDocs;
+  if (dupGroups.length > 0) {
+    const entryCountsById: Record<string, number> = {};
+    const entryRefsById: Record<string, Array<ReturnType<typeof doc>>> = {};
+    try {
+      await Promise.all(
+        dupGroups.flatMap((group) =>
+          group.docs.map(async (docItem) => {
+            const entriesSnap = await getDocsOfflineSafe(
+              query(collection(db, 'employees', docItem.id, 'entries'), limit(1500)),
+            );
+            entryCountsById[docItem.id] = entriesSnap.size;
+            entryRefsById[docItem.id] = entriesSnap.docs.map((d) =>
+              doc(db, 'employees', docItem.id, 'entries', d.id),
+            );
+          }),
+        ),
+      );
+    } catch (error) {
+      console.warn('Skipped duplicate employee cleanup because entry counts could not be verified:', error);
+      return existingEmployeeDocs;
+    }
+
+    const cleanupPlans = planRosterDeduplication(dupGroups, entryCountsById);
+    const deletedIds = new Set<string>();
+
+    // Delete duplicate subcollection entries first (rules verify parent doc exists during entry delete)
+    for (const cleanup of cleanupPlans) {
+      for (const delId of cleanup.deleteIds) {
+        const refs = entryRefsById[delId] ?? [];
+        for (const chunk of splitIntoBatches(refs, 400)) {
+          const entryDelBatch = writeBatch(db);
+          for (const ref of chunk) {
+            entryDelBatch.delete(ref);
+          }
+          await executeFirestoreWrite(entryDelBatch.commit(), OperationType.DELETE, `employees/${delId}/entries`, {
+            countAsPending: false,
+          });
+        }
+        deletedIds.add(delId);
+      }
+    }
+
+    // Apply keeper updates and remove duplicate parent employee docs
+    const dupBatch = writeBatch(db);
+    for (const cleanup of cleanupPlans) {
+      if (cleanup.updateName || cleanup.updateCardNumber || cleanup.updateSection) {
+        const keeperFields: Record<string, unknown> = {
+          updatedByUid: safeUid,
+          updatedAt: serverTimestamp(),
+        };
+        if (cleanup.updateName) keeperFields.name = cleanup.updateName;
+        if (cleanup.updateCardNumber) keeperFields.cardNumber = cleanup.updateCardNumber;
+        if (cleanup.updateSection) keeperFields.section = cleanup.updateSection;
+        dupBatch.update(doc(db, 'employees', cleanup.keepId), keeperFields);
+      }
+      for (const delId of cleanup.deleteIds) {
+        dupBatch.delete(doc(db, 'employees', delId));
+      }
+    }
+    await executeFirestoreWrite(dupBatch.commit(), OperationType.WRITE, 'employees', {
+      countAsPending: false,
+    });
+
+    workingDocs = existingEmployeeDocs
+      .filter((d) => !deletedIds.has(d.id))
+      .map((d) => {
+        const match = cleanupPlans.find((c) => c.keepId === d.id);
+        if (!match) return d;
+        return {
+          ...d,
+          data: {
+            ...d.data,
+            ...(match.updateName ? { name: match.updateName } : {}),
+            ...(match.updateCardNumber ? { cardNumber: match.updateCardNumber } : {}),
+            ...(match.updateSection ? { section: match.updateSection } : {}),
+          },
+        };
+      });
+  }
+
+  const plan = planRosterSyncOperations(workingDocs, SEED_EMPLOYEES);
+  const batch = writeBatch(db);
 
   for (const updatePlan of plan.updates) {
     const fields: Record<string, unknown> = {
@@ -718,6 +804,9 @@ async function syncOfficialRosterIfNeeded(
     }
     if (updatePlan.cardNumber) {
       fields.cardNumber = updatePlan.cardNumber;
+    }
+    if (updatePlan.name) {
+      fields.name = updatePlan.name;
     }
     batch.update(doc(db, 'employees', updatePlan.id), fields);
   }

@@ -1,7 +1,11 @@
 import { useMemo, useState } from 'react';
 import { ArrowRight } from 'lucide-react';
 import type { Employee, EmployeeSectionCode } from '../types/leave';
-import { formatLeaveBalance, summarizeLeaveBalances } from '../utils/leaveCalculator';
+import {
+  formatLeaveBalance,
+  sortEmployeesAlphabetically,
+  summarizeLeaveBalances,
+} from '../utils/leaveCalculator';
 import {
   NFA_SECTIONS,
   getSectionDefinition,
@@ -23,10 +27,10 @@ export function RosterSummaryView({
   const groupedSections = useMemo(() => groupEmployeesBySection(employees), [employees]);
   const visibleEmployees = useMemo(() => {
     if (sectionFilter === 'ALL') {
-      return groupedSections.flatMap((group) => group.employees);
+      return sortEmployeesAlphabetically(employees);
     }
     return groupedSections.find((group) => group.code === sectionFilter)?.employees ?? [];
-  }, [groupedSections, sectionFilter]);
+  }, [employees, groupedSections, sectionFilter]);
 
   return (
     <section className="w-full min-w-0 bg-white border border-slate-200 rounded-lg overflow-hidden">
@@ -34,7 +38,9 @@ export function RosterSummaryView({
         <div>
           <h1 className="text-lg font-bold text-slate-900">Employees</h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Consolidated Vacation Leave and Sick Leave balances sorted by branch section.
+            {sectionFilter === 'ALL'
+              ? 'Consolidated Vacation Leave and Sick Leave balances ordered alphanumerically by surname.'
+              : `Consolidated Vacation Leave and Sick Leave balances for the ${sectionFilter} section.`}
           </p>
         </div>
 
