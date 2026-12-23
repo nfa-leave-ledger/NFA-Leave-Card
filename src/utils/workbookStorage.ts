@@ -9,7 +9,19 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import { createDefaultWorkbookSheets, makeDefaultCustomColumns } from '../data/seedWorkbook';
-import type { CustomSheetColumn, WorkbookSheet, WorkbookSheetType } from '../types/workbook';
+import type {
+  CustomSheetColumn,
+  CustomSheetRow,
+  SheetExtraPage,
+  SheetRowColor,
+  WorkbookSheet,
+  WorkbookSheetType,
+} from '../types/workbook';
+import {
+  MAX_EXTRA_PAGES,
+  MAX_EXTRA_PAGE_COLUMNS,
+  MAX_EXTRA_PAGE_ROWS,
+} from './workbookPages';
 import { OperationType, db, handleFirestoreError } from './firebase';
 import {
   executeFirestoreWrite,
@@ -64,6 +76,63 @@ function sanitizeCustomColumns(raw: unknown): CustomSheetColumn[] {
   return cleaned.length > 0 ? cleaned : makeDefaultCustomColumns();
 }
 
+const VALID_COLORS = new Set<SheetRowColor>(['', 'peach', 'yellow', 'green', 'blue', 'pink']);
+
+function sanitizeExtraPages(raw: unknown): SheetExtraPage[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const seenIds = new Set<string>();
+  const cleaned: SheetExtraPage[] = [];
+  for (const item of raw) {
+    if (cleaned.length >= MAX_EXTRA_PAGES) break;
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const rawId = clampBoundedString(String(rec.pageId ?? ''), 40).replace(/[^a-zA-Z0-9_-]/g, '-');
+    const pageId = rawId && !seenIds.has(rawId) ? rawId : `page-${cleaned.length + 2}`;
+    if (seenIds.has(pageId)) continue;
+    seenIds.add(pageId);
+
+    const label = clampBoundedString(String(rec.label ?? ''), 40) || `Page ${cleaned.length + 2}`;
+    const title = clampBoundedString(String(rec.title ?? ''), WORKBOOK_LIMITS.titleMax) || label;
+    const subtitle = clampBoundedString(String(rec.subtitle ?? ''), WORKBOOK_LIMITS.subtitleMax);
+    const columns = sanitizeCustomColumns(rec.columns).slice(0, MAX_EXTRA_PAGE_COLUMNS);
+    const rawRows = Array.isArray(rec.rows) ? rec.rows : [];
+    const rows: CustomSheetRow[] = [];
+    for (let i = 0; i < rawRows.length && rows.length < MAX_EXTRA_PAGE_ROWS; i += 1) {
+      const r = rawRows[i];
+      if (!r || typeof r !== 'object') continue;
+      const rowRec = r as Record<string, unknown>;
+      const cells: Record<string, string> = {};
+      if (rowRec.cells && typeof rowRec.cells === 'object') {
+        for (const [ck, cv] of Object.entries(rowRec.cells as Record<string, unknown>)) {
+          const safeKey = clampBoundedString(ck, 40);
+          if (safeKey) cells[safeKey] = clampBoundedString(String(cv ?? ''), 500);
+        }
+      }
+      const color = VALID_COLORS.has(rowRec.color as SheetRowColor)
+        ? (rowRec.color as SheetRowColor)
+        : undefined;
+      const cellColors: Record<string, SheetRowColor> | undefined =
+        rowRec.cellColors && typeof rowRec.cellColors === 'object'
+          ? Object.fromEntries(
+              Object.entries(rowRec.cellColors as Record<string, unknown>)
+                .filter(([, cv]) => VALID_COLORS.has(cv as SheetRowColor))
+                .map(([ck, cv]) => [clampBoundedString(ck, 40), cv as SheetRowColor]),
+            )
+          : undefined;
+      const nextRow: CustomSheetRow = {
+        id: clampBoundedString(String(rowRec.id ?? ''), 60) || `pgrow-${i + 1}`,
+        no: Number.isFinite(Number(rowRec.no)) ? Number(rowRec.no) : i + 1,
+        cells,
+        ...(color ? { color } : {}),
+        ...(cellColors && Object.keys(cellColors).length > 0 ? { cellColors } : {}),
+      };
+      rows.push(nextRow);
+    }
+    cleaned.push({ pageId, label, title, subtitle, columns, rows });
+  }
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
 /** Recursively strips undefined keys so Firestore accepts native maps/lists cleanly. */
 function stripUndefinedDeep<T>(value: T): T {
   if (Array.isArray(value)) {
@@ -92,6 +161,12 @@ export function buildWorkbookSheetPayloadFields(sheet: WorkbookSheet, adminUid: 
   ) as Record<string, unknown>;
   if (sheet.sheetType === 'custom') {
     safeMeta.columns = sanitizeCustomColumns(safeMeta.columns);
+  }
+  const safeExtraPages = sanitizeExtraPages(safeMeta.extraPages);
+  if (safeExtraPages) {
+    safeMeta.extraPages = safeExtraPages;
+  } else {
+    delete safeMeta.extraPages;
   }
   const safeSignatories = (Array.isArray(sheet.signatories) ? sheet.signatories : [])
     .slice(0, WORKBOOK_LIMITS.maxSignatories)
@@ -164,6 +239,14 @@ export async function loadWorkbookSheetsFromFirestore(): Promise<WorkbookSheet[]
             (rawMeta as Record<string, unknown>).columns = sanitizeCustomColumns(
               (rawMeta as Record<string, unknown>).columns,
             );
+          }
+          const loadedExtraPages = sanitizeExtraPages(
+            (rawMeta as Record<string, unknown>).extraPages,
+          );
+          if (loadedExtraPages) {
+            (rawMeta as Record<string, unknown>).extraPages = loadedExtraPages;
+          } else {
+            delete (rawMeta as Record<string, unknown>).extraPages;
           }
           return rawMeta as never;
         })(),

@@ -316,10 +316,12 @@ function makeRosterDocId(name: string, section: Exclude<EmployeeSectionCode, ''>
 }
 
 export const SEED_EMPLOYEES: Employee[] = (() => {
-  let nextCardNum = 2;
-  return OFFICIAL_ROSTER_DEFINITIONS.map((entry) => {
+  const sortedDefinitions = [...OFFICIAL_ROSTER_DEFINITIONS].sort((a, b) =>
+    a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }),
+  );
+  return sortedDefinitions.map((entry, index) => {
     const isAmoyanMarkRay = entry.name === 'AMOYAN, MARK RAY E.';
-    const cardNumber = isAmoyanMarkRay ? '1' : String(nextCardNum++);
+    const cardNumber = `A-${String(index + 1).padStart(2, '0')}`;
     return {
       id: makeRosterDocId(entry.name, entry.section),
       cardNumber,

@@ -3,7 +3,45 @@ import { sortEmployeesAlphabetically } from './leaveCalculator';
 import { isValidFirestoreId, sanitizeFirestoreId } from './firestorePayloads';
 import { normalizeSectionCode } from './sections';
 
-export const ROSTER_SYNC_VERSION = 1;
+export const ROSTER_SYNC_VERSION = 2;
+
+export function formatAlphaCardNumber(index: number): string {
+  const safeIndex = Math.max(1, Math.floor(Number.isFinite(index) ? index : 1));
+  return `A-${String(safeIndex).padStart(2, '0')}`;
+}
+
+export function getNextAlphaCardNumber(
+  employees: ReadonlyArray<{ cardNumber?: string }>,
+): string {
+  let maxNum = 0;
+  for (const emp of employees) {
+    const raw = (emp.cardNumber ?? '').trim();
+    const alphaMatch = /^A-(\d+)$/i.exec(raw);
+    if (alphaMatch) {
+      const parsed = Number.parseInt(alphaMatch[1], 10);
+      if (Number.isFinite(parsed) && parsed > maxNum) {
+        maxNum = parsed;
+      }
+      continue;
+    }
+    if (/^\d+$/.test(raw)) {
+      const parsed = Number.parseInt(raw, 10);
+      if (Number.isFinite(parsed) && parsed > maxNum) {
+        maxNum = parsed;
+      }
+    }
+  }
+  return formatAlphaCardNumber(maxNum + 1);
+}
+
+function shouldUpgradeCardNumber(existingCard: string, targetCard: string): boolean {
+  const trimmedTarget = targetCard.trim();
+  if (!trimmedTarget) return false;
+  const trimmedExisting = existingCard.trim();
+  if (trimmedExisting === trimmedTarget) return false;
+  // Upgrade empty or legacy purely-numeric card numbers (e.g. "1".."36") to alphanumeric "A-01".."A-36"
+  return trimmedExisting === '' || /^\d+$/.test(trimmedExisting);
+}
 
 export interface ExistingEmployeeRecordRef {
   id: string;
@@ -13,7 +51,8 @@ export interface ExistingEmployeeRecordRef {
 export interface PlannedRosterSectionUpdate {
   id: string;
   data: Record<string, unknown>;
-  section: Exclude<EmployeeSectionCode, ''>;
+  section?: Exclude<EmployeeSectionCode, ''>;
+  cardNumber?: string;
 }
 
 export interface PlannedRosterCreate {
@@ -43,10 +82,10 @@ function allocateNextCardNumber(usedCardNumbers: Set<string>, preferred: string)
     return trimmedPreferred;
   }
   let candidate = 1;
-  while (usedCardNumbers.has(String(candidate))) {
+  while (usedCardNumbers.has(formatAlphaCardNumber(candidate))) {
     candidate += 1;
   }
-  const resolved = String(candidate);
+  const resolved = formatAlphaCardNumber(candidate);
   usedCardNumbers.add(resolved);
   return resolved;
 }
@@ -93,6 +132,7 @@ export function planRosterSyncOperations(
 
   for (const rosterEmp of rosterEmployees) {
     const targetSection = normalizeSectionCode(rosterEmp.section);
+    const targetCardNumber = rosterEmp.cardNumber.trim();
     const matchKey = normalizeEmployeeMatchKey(rosterEmp.name);
     const existing = matchKey ? existingByKey.get(matchKey) : undefined;
 
@@ -101,18 +141,28 @@ export function planRosterSyncOperations(
         typeof existing.data.section === 'string' ? existing.data.section : '',
         typeof existing.data.directorateOffice === 'string' ? existing.data.directorateOffice : '',
       );
-      if (!existingSection && targetSection) {
+      const existingCardNumber = String(existing.data.cardNumber ?? '').trim();
+      const nextSection = !existingSection && targetSection ? targetSection : undefined;
+      const nextCardNumber = shouldUpgradeCardNumber(existingCardNumber, targetCardNumber)
+        ? targetCardNumber
+        : undefined;
+
+      if (nextSection || nextCardNumber) {
+        if (nextCardNumber) {
+          usedCardNumbers.add(nextCardNumber);
+        }
         updates.push({
           id: existing.id,
           data: existing.data,
-          section: targetSection,
+          ...(nextSection ? { section: nextSection } : {}),
+          ...(nextCardNumber ? { cardNumber: nextCardNumber } : {}),
         });
       }
       continue;
     }
 
     const allocatedId = allocateUniqueDocId(usedIds, rosterEmp.id);
-    const allocatedCardNumber = allocateNextCardNumber(usedCardNumbers, rosterEmp.cardNumber);
+    const allocatedCardNumber = allocateNextCardNumber(usedCardNumbers, targetCardNumber);
     creates.push({
       id: allocatedId,
       employee: {
@@ -131,11 +181,14 @@ export function mergeEmployeesWithRosterFallback(
   firestoreEmployees: Employee[],
   rosterEmployees: Employee[],
 ): Employee[] {
-  const rosterSectionByKey = new Map<string, EmployeeSectionCode>();
+  const rosterByKey = new Map<string, { section: EmployeeSectionCode; cardNumber: string }>();
   for (const rosterEmp of rosterEmployees) {
     const key = normalizeEmployeeMatchKey(rosterEmp.name);
-    if (key && rosterEmp.section) {
-      rosterSectionByKey.set(key, rosterEmp.section);
+    if (key) {
+      rosterByKey.set(key, {
+        section: rosterEmp.section ?? '',
+        cardNumber: rosterEmp.cardNumber.trim(),
+      });
     }
   }
 
@@ -144,15 +197,22 @@ export function mergeEmployeesWithRosterFallback(
   const merged: Employee[] = firestoreEmployees.map((emp) => {
     const key = normalizeEmployeeMatchKey(emp.name);
     if (key) seenKeys.add(key);
-    const cardNo = emp.cardNumber.trim();
-    if (cardNo) usedCardNumbers.add(cardNo);
 
     const existingSection = normalizeSectionCode(emp.section, emp.directorateOffice);
-    const rosterSection = key ? rosterSectionByKey.get(key) : undefined;
-    if (!existingSection && rosterSection) {
+    const rosterMatch = key ? rosterByKey.get(key) : undefined;
+    const nextSection = !existingSection && rosterMatch?.section ? rosterMatch.section : emp.section;
+    const nextCardNumber =
+      rosterMatch && shouldUpgradeCardNumber(emp.cardNumber, rosterMatch.cardNumber)
+        ? rosterMatch.cardNumber
+        : emp.cardNumber.trim();
+
+    if (nextCardNumber) usedCardNumbers.add(nextCardNumber);
+
+    if (nextSection !== emp.section || nextCardNumber !== emp.cardNumber) {
       return {
         ...emp,
-        section: rosterSection,
+        ...(nextSection !== emp.section ? { section: nextSection } : {}),
+        ...(nextCardNumber !== emp.cardNumber ? { cardNumber: nextCardNumber } : {}),
       };
     }
     return emp;

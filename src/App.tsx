@@ -65,6 +65,7 @@ import {
 } from './components/workbook/WorkbookWorkspace';
 import { createDefaultWorkbookSheets } from './data/seedWorkbook';
 import { isAnnualBalancesSheet } from './utils/workbookEngine';
+import { getNextAlphaCardNumber } from './utils/rosterSync';
 import { PwaInstallAction } from './components/PwaInstallControl';
 import { useOfflineMode } from './hooks/useOnlineStatus';
 import type {
@@ -1475,13 +1476,7 @@ function NfaLeaveCardApp({
     );
   }, [selectedEmployee]);
 
-  const nextCardNumber = useMemo(() => {
-    const maxNum = employees.reduce((max, emp) => {
-      const parsed = Number.parseInt(emp.cardNumber, 10);
-      return Number.isFinite(parsed) && parsed > max ? parsed : max;
-    }, 0);
-    return String(maxNum + 1);
-  }, [employees]);
+  const nextCardNumber = useMemo(() => getNextAlphaCardNumber(employees), [employees]);
 
   const handleMutationError = (error: unknown, fallback: string) => {
     const message = parseReadableError(error, fallback);

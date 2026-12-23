@@ -57,6 +57,17 @@ import {
 } from '../../utils/workbookExport';
 import { loadActiveSheetId, saveActiveSheetId } from '../../utils/storage';
 import {
+  MAX_EXTRA_PAGES,
+  MAX_EXTRA_PAGE_COLUMNS,
+  MAX_EXTRA_PAGE_ROWS,
+  PRIMARY_PAGE_ID,
+  applyCustomSheetViewModelToExtraPage,
+  createExtraPageForSheet,
+  extraPageToCustomSheetViewModel,
+  getSheetExtraPages,
+  withUpdatedExtraPages,
+} from '../../utils/workbookPages';
+import {
   AnnualLeaveBalancesSheetView,
   getAnnualBalanceCellColor,
   getAnnualBalanceCellValue,
@@ -170,37 +181,62 @@ export function WorkbookWorkspace({
   const [activeSheetId, setActiveSheetId] = useState<string>(
     () => loadActiveSheetId() ?? sheets[0]?.sheetId ?? 'leave-balances-2026',
   );
+  const [activePageId, setActivePageId] = useState<string>(PRIMARY_PAGE_ID);
   const [highlightEmployeeName, setHighlightEmployeeName] = useState<string | null>(null);
   const [viewStateBySheet, setViewStateBySheet] = useState<Record<string, SheetViewMeta>>({});
   const [selectedRowId, setSelectedRowId] = useState<string | null>(null);
   const [selectedColKey, setSelectedColKey] = useState<string | null>(null);
   const [showColorMenu, setShowColorMenu] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
-  const [addSheetMenuAnchor, setAddSheetMenuAnchor] = useState<'top' | 'bottom' | null>(null);
+  const [showAddSheetMenu, setShowAddSheetMenu] = useState(false);
   const [addMenuAlignRight, setAddMenuAlignRight] = useState(false);
   const [newSheetName, setNewSheetName] = useState('');
   const [confirmingReset, setConfirmingReset] = useState(false);
   const [confirmingDeleteSheetId, setConfirmingDeleteSheetId] = useState<string | null>(null);
   const [renamingSheetId, setRenamingSheetId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
+  const [renamingPageId, setRenamingPageId] = useState<string | null>(null);
+  const [renamePageDraft, setRenamePageDraft] = useState('');
+  const [confirmingDeletePageId, setConfirmingDeletePageId] = useState<string | null>(null);
 
   const colorMenuRef = useRef<HTMLDivElement | null>(null);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const topAddSheetWrapRef = useRef<HTMLDivElement | null>(null);
-  const addSheetWrapRef = useRef<HTMLDivElement | null>(null);
   const tabStripRef = useRef<HTMLDivElement | null>(null);
+  const pageStripRef = useRef<HTMLDivElement | null>(null);
 
   const activeSheet = useMemo(
     () => sheets.find((s) => s.sheetId === activeSheetId) ?? sheets[0] ?? null,
     [sheets, activeSheetId],
   );
 
+  const extraPages = useMemo(() => getSheetExtraPages(activeSheet), [activeSheet]);
+  const activeExtraPage = useMemo(
+    () =>
+      activePageId === PRIMARY_PAGE_ID
+        ? null
+        : (extraPages.find((p) => p.pageId === activePageId) ?? null),
+    [activePageId, extraPages],
+  );
+  const isViewingExtraPage = Boolean(activeExtraPage);
+  const activeExtraPageCustomSheet = useMemo(
+    () =>
+      activeSheet && activeExtraPage
+        ? extraPageToCustomSheetViewModel(activeSheet, activeExtraPage)
+        : null,
+    [activeSheet, activeExtraPage],
+  );
+
+  const currentViewKey = activeSheet
+    ? `${activeSheet.sheetId}::${activeExtraPage ? activeExtraPage.pageId : PRIMARY_PAGE_ID}`
+    : '';
+
   const currentView = useMemo<SheetViewMeta>(
     () =>
-      activeSheet
-        ? (viewStateBySheet[activeSheet.sheetId] ?? { filters: {}, sort: null })
+      currentViewKey
+        ? (viewStateBySheet[currentViewKey] ?? { filters: {}, sort: null })
         : { filters: {}, sort: null },
-    [activeSheet, viewStateBySheet],
+    [currentViewKey, viewStateBySheet],
   );
 
   const isDirty = activeSheet ? dirtySheetIds.includes(activeSheet.sheetId) : false;
@@ -220,11 +256,8 @@ export function WorkbookWorkspace({
       if (exportMenuRef.current && !exportMenuRef.current.contains(target)) {
         setShowExportMenu(false);
       }
-      if (
-        (!addSheetWrapRef.current || !addSheetWrapRef.current.contains(target)) &&
-        (!topAddSheetWrapRef.current || !topAddSheetWrapRef.current.contains(target))
-      ) {
-        setAddSheetMenuAnchor(null);
+      if (topAddSheetWrapRef.current && !topAddSheetWrapRef.current.contains(target)) {
+        setShowAddSheetMenu(false);
       }
     };
     document.addEventListener('mousedown', handleOutside);
@@ -235,11 +268,20 @@ export function WorkbookWorkspace({
     if (!focusRequest) return;
     if (sheets.some((s) => s.sheetId === focusRequest.sheetId)) {
       setActiveSheetId(focusRequest.sheetId);
+      setActivePageId(PRIMARY_PAGE_ID);
       setHighlightEmployeeName(focusRequest.employeeName ?? null);
       setSelectedRowId(null);
       setSelectedColKey(null);
+      setConfirmingDeletePageId(null);
+      setRenamingPageId(null);
     }
   }, [focusRequest, sheets]);
+
+  useEffect(() => {
+    if (activePageId !== PRIMARY_PAGE_ID && !extraPages.some((p) => p.pageId === activePageId)) {
+      setActivePageId(PRIMARY_PAGE_ID);
+    }
+  }, [activePageId, extraPages]);
 
   useEffect(() => {
     if (sheets.some((s) => s.sheetId === activeSheetId)) {
@@ -249,8 +291,8 @@ export function WorkbookWorkspace({
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && addSheetMenuAnchor !== null) {
-        setAddSheetMenuAnchor(null);
+      if (e.key === 'Escape' && showAddSheetMenu) {
+        setShowAddSheetMenu(false);
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
@@ -261,13 +303,13 @@ export function WorkbookWorkspace({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [activeSheet, isSaving, onSaveSheet, addSheetMenuAnchor]);
+  }, [activeSheet, isSaving, onSaveSheet, showAddSheetMenu]);
 
   const setSheetFilter = useCallback(
     (columnKey: string, next: ColumnFilterState | undefined) => {
-      if (!activeSheet) return;
+      if (!currentViewKey) return;
       setViewStateBySheet((prev) => {
-        const cur = prev[activeSheet.sheetId] ?? { filters: {}, sort: null };
+        const cur = prev[currentViewKey] ?? { filters: {}, sort: null };
         const nextFilters = { ...cur.filters };
         if (next && isColumnFilterActive(next)) {
           nextFilters[columnKey] = next;
@@ -276,38 +318,51 @@ export function WorkbookWorkspace({
         }
         return {
           ...prev,
-          [activeSheet.sheetId]: { ...cur, filters: nextFilters },
+          [currentViewKey]: { ...cur, filters: nextFilters },
         };
       });
     },
-    [activeSheet],
+    [currentViewKey],
   );
 
   const setSheetSort = useCallback(
     (next: ColumnSortState | null) => {
-      if (!activeSheet) return;
+      if (!currentViewKey) return;
       setViewStateBySheet((prev) => {
-        const cur = prev[activeSheet.sheetId] ?? { filters: {}, sort: null };
+        const cur = prev[currentViewKey] ?? { filters: {}, sort: null };
         return {
           ...prev,
-          [activeSheet.sheetId]: { ...cur, sort: next },
+          [currentViewKey]: { ...cur, sort: next },
         };
       });
     },
-    [activeSheet],
+    [currentViewKey],
   );
 
   const clearAllFilters = () => {
-    if (!activeSheet) return;
+    if (!currentViewKey) return;
     setViewStateBySheet((prev) => ({
       ...prev,
-      [activeSheet.sheetId]: { filters: {}, sort: null },
+      [currentViewKey]: { filters: {}, sort: null },
     }));
   };
 
   const getFilteredSheetSnapshot = useCallback((): WorkbookSheet | null => {
     if (!activeSheet) return null;
     const { filters, sort } = currentView;
+    if (activeExtraPageCustomSheet) {
+      return {
+        ...activeExtraPageCustomSheet,
+        rows: applySheetFiltersAndSort({
+          rows: activeExtraPageCustomSheet.rows,
+          filters,
+          sort,
+          getCellValue: getCustomCellValue,
+          getCellColor: getCustomCellColor,
+          getColumnKind: makeCustomColumnKindGetter(activeExtraPageCustomSheet.meta.columns),
+        }),
+      };
+    }
     switch (activeSheet.sheetType) {
       case 'attendance':
         return {
@@ -395,7 +450,7 @@ export function WorkbookWorkspace({
           }),
         };
     }
-  }, [activeSheet, currentView]);
+  }, [activeSheet, activeExtraPageCustomSheet, currentView]);
 
   const visibleRowCount = useMemo(() => {
     const snap = getFilteredSheetSnapshot();
@@ -420,8 +475,36 @@ export function WorkbookWorkspace({
     downloadWorkbookSheetPdf(snap);
   }, [getFilteredSheetSnapshot]);
 
+  const updateExtraPageById = (
+    pageId: string,
+    updater: (page: typeof extraPages[number]) => typeof extraPages[number],
+  ) => {
+    if (!activeSheet) return;
+    const nextPages = getSheetExtraPages(activeSheet).map((p) =>
+      p.pageId === pageId ? updater(p) : p,
+    );
+    onChangeSheet(withUpdatedExtraPages(activeSheet, nextPages));
+  };
+
   const handleAddRow = () => {
-    if (!activeSheet || activeSheet.rows.length >= 200) return;
+    if (!activeSheet) return;
+    if (activeExtraPage) {
+      if (activeExtraPage.rows.length >= MAX_EXTRA_PAGE_ROWS) return;
+      const nextNo = activeExtraPage.rows.reduce((max, r) => Math.max(max, r.no), 0) + 1;
+      const newRow: CustomSheetRow = {
+        id: createWorkbookRowId('pgrow'),
+        no: nextNo,
+        cells: {},
+      };
+      updateExtraPageById(activeExtraPage.pageId, (page) => ({
+        ...page,
+        rows: [...page.rows, newRow],
+      }));
+      setSelectedRowId(newRow.id);
+      setSelectedColKey(activeExtraPage.columns[0]?.key ?? null);
+      return;
+    }
+    if (activeSheet.rows.length >= 200) return;
     switch (activeSheet.sheetType) {
       case 'attendance': {
         const nextNo =
@@ -547,7 +630,27 @@ export function WorkbookWorkspace({
   };
 
   const handleAddColumn = () => {
-    if (!activeSheet || activeSheet.sheetType !== 'custom') return;
+    if (!activeSheet) return;
+    if (activeExtraPage) {
+      const cols = activeExtraPage.columns;
+      if (cols.length >= MAX_EXTRA_PAGE_COLUMNS) return;
+      const existingKeys = new Set(cols.map((c) => c.key));
+      let idx = cols.length;
+      let letter = nextColumnLetter(idx);
+      let key = `col_${letter.toLowerCase()}`;
+      while (existingKeys.has(key)) {
+        idx += 1;
+        letter = nextColumnLetter(idx);
+        key = `col_${letter.toLowerCase()}`;
+      }
+      const newCol: CustomSheetColumn = { key, label: `Column ${letter}`, kind: 'text' };
+      updateExtraPageById(activeExtraPage.pageId, (page) => ({
+        ...page,
+        columns: [...page.columns, newCol],
+      }));
+      return;
+    }
+    if (activeSheet.sheetType !== 'custom') return;
     const cols = activeSheet.meta.columns;
     if (cols.length >= MAX_CUSTOM_COLUMNS) return;
     const existingKeys = new Set(cols.map((c) => c.key));
@@ -570,6 +673,46 @@ export function WorkbookWorkspace({
     });
   };
 
+  const handleAddPage = () => {
+    if (!activeSheet) return;
+    const existing = getSheetExtraPages(activeSheet);
+    if (existing.length >= MAX_EXTRA_PAGES) return;
+    const newPage = createExtraPageForSheet(activeSheet);
+    onChangeSheet(withUpdatedExtraPages(activeSheet, [...existing, newPage]));
+    setActivePageId(newPage.pageId);
+    setSelectedRowId(null);
+    setSelectedColKey(null);
+    setConfirmingDeletePageId(null);
+    setRenamingPageId(null);
+    requestAnimationFrame(() => {
+      if (pageStripRef.current) {
+        pageStripRef.current.scrollLeft = pageStripRef.current.scrollWidth;
+      }
+    });
+  };
+
+  const handleConfirmDeletePage = (pageId: string) => {
+    if (!activeSheet) return;
+    const existing = getSheetExtraPages(activeSheet);
+    const idx = existing.findIndex((p) => p.pageId === pageId);
+    const nextPages = existing.filter((p) => p.pageId !== pageId);
+    onChangeSheet(withUpdatedExtraPages(activeSheet, nextPages));
+    setConfirmingDeletePageId(null);
+    if (activePageId === pageId) {
+      const fallback = idx > 0 ? nextPages[idx - 1]?.pageId : PRIMARY_PAGE_ID;
+      setActivePageId(fallback ?? PRIMARY_PAGE_ID);
+      setSelectedRowId(null);
+      setSelectedColKey(null);
+    }
+  };
+
+  const commitRenamePage = (pageId: string, currentLabel: string) => {
+    const trimmed = renamePageDraft.trim().slice(0, 40);
+    setRenamingPageId(null);
+    if (!trimmed || trimmed === currentLabel) return;
+    updateExtraPageById(pageId, (page) => ({ ...page, label: trimmed }));
+  };
+
   const handleCreateSheet = (sheetType: WorkbookSheetType) => {
     if (!onAddSheet || sheets.length >= MAX_WORKBOOK_SHEETS) return;
     const created = createBlankWorkbookSheet(sheetType, {
@@ -578,13 +721,16 @@ export function WorkbookWorkspace({
     });
     onAddSheet(created);
     setActiveSheetId(created.sheetId);
+    setActivePageId(PRIMARY_PAGE_ID);
     setSelectedRowId(null);
     setSelectedColKey(null);
     setConfirmingReset(false);
     setConfirmingDeleteSheetId(null);
+    setConfirmingDeletePageId(null);
     setRenamingSheetId(null);
+    setRenamingPageId(null);
     setNewSheetName('');
-    setAddSheetMenuAnchor(null);
+    setShowAddSheetMenu(false);
     requestAnimationFrame(() => {
       if (tabStripRef.current) {
         tabStripRef.current.scrollLeft = tabStripRef.current.scrollWidth;
@@ -600,14 +746,17 @@ export function WorkbookWorkspace({
     });
     onAddSheet(created);
     setActiveSheetId(created.sheetId);
+    setActivePageId(PRIMARY_PAGE_ID);
     setSelectedRowId(null);
     setSelectedColKey(null);
     setHighlightEmployeeName(null);
     setConfirmingReset(false);
     setConfirmingDeleteSheetId(null);
+    setConfirmingDeletePageId(null);
     setRenamingSheetId(null);
+    setRenamingPageId(null);
     setNewSheetName('');
-    setAddSheetMenuAnchor(null);
+    setShowAddSheetMenu(false);
     requestAnimationFrame(() => {
       if (tabStripRef.current) {
         tabStripRef.current.scrollLeft = tabStripRef.current.scrollWidth;
@@ -620,13 +769,16 @@ export function WorkbookWorkspace({
     const copy = duplicateWorkbookSheet(activeSheet, sheets, newSheetName.trim() || undefined);
     onAddSheet(copy);
     setActiveSheetId(copy.sheetId);
+    setActivePageId(PRIMARY_PAGE_ID);
     setSelectedRowId(null);
     setSelectedColKey(null);
     setConfirmingReset(false);
     setConfirmingDeleteSheetId(null);
+    setConfirmingDeletePageId(null);
     setRenamingSheetId(null);
+    setRenamingPageId(null);
     setNewSheetName('');
-    setAddSheetMenuAnchor(null);
+    setShowAddSheetMenu(false);
     requestAnimationFrame(() => {
       if (tabStripRef.current) {
         tabStripRef.current.scrollLeft = tabStripRef.current.scrollWidth;
@@ -644,13 +796,19 @@ export function WorkbookWorkspace({
     const deleted = await onDeleteSheet(targetId);
     if (deleted === false) return;
     setViewStateBySheet((prev) => {
-      if (!(targetId in prev)) return prev;
       const next = { ...prev };
-      delete next[targetId];
-      return next;
+      let changed = false;
+      for (const k of Object.keys(next)) {
+        if (k === targetId || k.startsWith(`${targetId}::`)) {
+          delete next[k];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
     });
     if (activeSheetId === targetId && fallbackId && fallbackId !== targetId) {
       setActiveSheetId(fallbackId);
+      setActivePageId(PRIMARY_PAGE_ID);
       setSelectedRowId(null);
       setSelectedColKey(null);
     }
@@ -666,12 +824,33 @@ export function WorkbookWorkspace({
 
   const isActiveAnnualBalances = activeSheet ? isAnnualBalancesSheet(activeSheet) : false;
   const supportsCellFill =
+    isViewingExtraPage ||
     activeSheet?.sheetType === 'leave_schedule' ||
     activeSheet?.sheetType === 'custom' ||
     isActiveAnnualBalances;
 
   const applyFillColor = (color: SheetRowColor, scope: 'auto' | 'row' = 'auto') => {
     if (!activeSheet || !selectedRowId) {
+      setShowColorMenu(false);
+      return;
+    }
+    if (activeExtraPage) {
+      updateExtraPageById(activeExtraPage.pageId, (page) => ({
+        ...page,
+        rows: page.rows.map((r) => {
+          if (r.id !== selectedRowId) return r;
+          if (selectedColKey && scope === 'auto') {
+            const nextCellColors = { ...(r.cellColors ?? {}) };
+            if (color === '') {
+              delete nextCellColors[selectedColKey];
+            } else {
+              nextCellColors[selectedColKey] = color;
+            }
+            return { ...r, cellColors: nextCellColors };
+          }
+          return { ...r, color };
+        }),
+      }));
       setShowColorMenu(false);
       return;
     }
@@ -718,11 +897,16 @@ export function WorkbookWorkspace({
     return null;
   }
 
-  const totalRowCount = activeSheet.rows.length;
+  const totalRowCount = activeExtraPage ? activeExtraPage.rows.length : activeSheet.rows.length;
+  const maxRowLimit = activeExtraPage ? MAX_EXTRA_PAGE_ROWS : 200;
+  const totalPagesCount = 1 + extraPages.length;
   const hasFiltersOrSort = activeFilterCount > 0 || Boolean(currentView.sort?.direction);
   const isDefaultActiveSheet = DEFAULT_WORKBOOK_SHEET_IDS.has(activeSheet.sheetId);
   const sheetPendingDelete = confirmingDeleteSheetId
     ? (sheets.find((s) => s.sheetId === confirmingDeleteSheetId) ?? null)
+    : null;
+  const pagePendingDelete = confirmingDeletePageId
+    ? (extraPages.find((p) => p.pageId === confirmingDeletePageId) ?? null)
     : null;
   const isPortraitPrint =
     (activeSheet.sheetType === 'balances' && !isActiveAnnualBalances) ||
@@ -768,7 +952,7 @@ export function WorkbookWorkspace({
           <button
             type="button"
             onClick={handleAddRow}
-            disabled={totalRowCount >= 200}
+            disabled={totalRowCount >= maxRowLimit}
             data-testid="workbook-add-row-button"
             className="wb-cell-btn inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-50"
           >
@@ -784,26 +968,26 @@ export function WorkbookWorkspace({
                 data-testid="workbook-add-sheet-top-button"
                 aria-label="Add new sheet"
                 aria-haspopup="dialog"
-                aria-expanded={addSheetMenuAnchor === 'top'}
+                aria-expanded={showAddSheetMenu}
                 title={
                   sheets.length >= MAX_WORKBOOK_SHEETS
                     ? `Maximum ${MAX_WORKBOOK_SHEETS} sheets reached`
-                    : 'Add another sheet page (like Excel)'
+                    : 'Add another sheet tab (like Excel)'
                 }
                 onClick={() => {
-                  const next = addSheetMenuAnchor === 'top' ? null : 'top';
-                  if (next === 'top' && topAddSheetWrapRef.current) {
+                  const next = !showAddSheetMenu;
+                  if (next && topAddSheetWrapRef.current) {
                     const rect = topAddSheetWrapRef.current.getBoundingClientRect();
                     setAddMenuAlignRight(rect.left + 272 > window.innerWidth - 12);
                   }
-                  setAddSheetMenuAnchor(next);
+                  setShowAddSheetMenu(next);
                 }}
                 className="wb-cell-btn inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium text-[#0C6132] bg-emerald-50 border border-emerald-300 hover:bg-emerald-100 disabled:opacity-50 transition-colors"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5 text-[#107C41]" aria-hidden="true" />
                 <span>Add Sheet</span>
               </button>
-              {addSheetMenuAnchor === 'top' && (
+              {showAddSheetMenu && (
                 <div
                   role="dialog"
                   aria-label="Add new sheet"
@@ -901,11 +1085,16 @@ export function WorkbookWorkspace({
             </div>
           )}
 
-          {activeSheet.sheetType === 'custom' && (
+          {(activeSheet.sheetType === 'custom' || isViewingExtraPage) && (
             <button
               type="button"
               onClick={handleAddColumn}
-              disabled={activeSheet.meta.columns.length >= MAX_CUSTOM_COLUMNS}
+              disabled={
+                activeExtraPage
+                  ? activeExtraPage.columns.length >= MAX_EXTRA_PAGE_COLUMNS
+                  : activeSheet.sheetType === 'custom' &&
+                    activeSheet.meta.columns.length >= MAX_CUSTOM_COLUMNS
+              }
               data-testid="workbook-add-column-button"
               title="Add a new column (max 20)"
               className="wb-cell-btn inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-50"
@@ -1200,10 +1389,14 @@ export function WorkbookWorkspace({
 
       {/* Spreadsheet Canvas */}
       <div
-        key={activeSheet.sheetId}
-        className="bg-[#E5E7EB]/60 p-2.5 sm:p-4 max-h-[calc(100vh-205px)] min-h-[420px] overflow-auto print:bg-white print:p-0 print:min-h-0 print:max-h-none print:overflow-visible"
+        key={`${activeSheet.sheetId}::${activePageId}`}
+        className="bg-[#E5E7EB]/60 p-2.5 sm:p-4 max-h-[calc(100vh-240px)] min-h-[420px] overflow-auto print:bg-white print:p-0 print:min-h-0 print:max-h-none print:overflow-visible"
       >
-        <div className="bg-white border border-slate-300 shadow-sm p-4 sm:p-6 mx-auto w-fit min-w-full print:w-full print:min-w-0 workbook-print-sheet">
+        <div
+          className={`bg-white border border-slate-300 shadow-sm p-4 sm:p-6 mx-auto w-fit min-w-full print:w-full print:min-w-0 workbook-print-sheet ${
+            isViewingExtraPage ? 'hidden print:block' : ''
+          }`}
+        >
           {activeSheet.sheetType === 'attendance' && (
             <AttendanceSheetView
               sheet={activeSheet}
@@ -1328,9 +1521,204 @@ export function WorkbookWorkspace({
             />
           )}
         </div>
+
+        {/* Extra Pages within Active Sheet (active page visible on screen; all pages print with page breaks) */}
+        {extraPages.map((page) => {
+          const isCurrentExtra = activeExtraPage?.pageId === page.pageId;
+          const viewModel = extraPageToCustomSheetViewModel(activeSheet, page);
+          return (
+            <div
+              key={page.pageId}
+              data-testid={`workbook-extra-page-${page.pageId}`}
+              className={`bg-white border border-slate-300 shadow-sm p-4 sm:p-6 mx-auto w-fit min-w-full print:w-full print:min-w-0 workbook-print-sheet print:break-before-page ${
+                isCurrentExtra ? '' : 'hidden print:block'
+              }`}
+            >
+              <CustomSheetView
+                sheet={viewModel}
+                filters={isCurrentExtra ? currentView.filters : {}}
+                sort={isCurrentExtra ? currentView.sort : null}
+                selectedRowId={isCurrentExtra ? selectedRowId : null}
+                selectedColKey={isCurrentExtra ? selectedColKey : null}
+                onSelectCell={(rowId, colKey) => {
+                  setSelectedRowId(rowId);
+                  setSelectedColKey(colKey);
+                }}
+                onUpdateSheet={(updated) => {
+                  updateExtraPageById(page.pageId, (cur) =>
+                    applyCustomSheetViewModelToExtraPage(cur, updated),
+                  );
+                }}
+                onSetFilter={setSheetFilter}
+                onSetSort={setSheetSort}
+                onExportVisibleCsv={handleExportCsv}
+                onExportVisibleExcel={handleExportExcel}
+              />
+            </div>
+          );
+        })}
       </div>
 
-      {/* Bottom Excel-Style Sheet Tab Bar */}
+      {/* Inline Delete Page Confirmation Banner */}
+      {pagePendingDelete && (
+        <div
+          role="alertdialog"
+          aria-label="Confirm delete page"
+          className="no-print flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-red-50 border-t border-red-200 text-xs text-red-800"
+        >
+          <span>
+            Delete <strong>{pagePendingDelete.label}</strong> from &ldquo;{activeSheet.tabLabel}&rdquo;?
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => handleConfirmDeletePage(pagePendingDelete.pageId)}
+              data-testid="confirm-delete-page-button"
+              className="wb-cell-btn px-2.5 py-1 rounded bg-red-600 text-white font-semibold hover:bg-red-700"
+            >
+              Delete Page
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmingDeletePageId(null)}
+              className="wb-cell-btn px-2.5 py-1 rounded bg-white border border-slate-300 text-slate-700 hover:bg-slate-100"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Active Sheet Page Bar (add another page inside the current sheet) */}
+      <div
+        data-testid="workbook-pages-bar"
+        className="no-print bg-slate-50 border-t border-slate-200 px-3 py-1.5 flex items-center justify-between gap-2"
+      >
+        <div
+          ref={pageStripRef}
+          className="flex items-center gap-1.5 overflow-x-auto min-w-0"
+        >
+          <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide shrink-0 mr-1">
+            Pages:
+          </span>
+          <button
+            type="button"
+            data-testid={`sheet-page-tab-${PRIMARY_PAGE_ID}`}
+            aria-pressed={!isViewingExtraPage}
+            onClick={() => {
+              setActivePageId(PRIMARY_PAGE_ID);
+              setSelectedRowId(null);
+              setSelectedColKey(null);
+              setConfirmingDeletePageId(null);
+              setRenamingPageId(null);
+            }}
+            className={`wb-cell-btn px-2.5 py-1 rounded-md text-xs whitespace-nowrap shrink-0 border transition-colors ${
+              !isViewingExtraPage
+                ? 'bg-white text-[#1E3A5F] font-semibold border-[#1E3A5F] shadow-xs'
+                : 'bg-white/70 text-slate-600 border-slate-200 hover:bg-white hover:text-slate-900'
+            }`}
+          >
+            Page 1
+          </button>
+
+          {extraPages.map((page) => {
+            const isPageActive = activeExtraPage?.pageId === page.pageId;
+            const isRenamingPage = renamingPageId === page.pageId;
+            return (
+              <div
+                key={page.pageId}
+                className={`inline-flex items-center shrink-0 rounded-md border transition-colors ${
+                  isPageActive
+                    ? 'bg-white text-[#1E3A5F] border-[#1E3A5F] shadow-xs'
+                    : 'bg-white/70 text-slate-600 border-slate-200 hover:bg-white hover:text-slate-900'
+                }`}
+              >
+                {isRenamingPage ? (
+                  <input
+                    type="text"
+                    autoFocus
+                    maxLength={40}
+                    value={renamePageDraft}
+                    aria-label="Rename page"
+                    data-testid="workbook-rename-page-input"
+                    onChange={(e) => setRenamePageDraft(e.target.value)}
+                    onBlur={() => commitRenamePage(page.pageId, page.label)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        commitRenamePage(page.pageId, page.label);
+                      } else if (e.key === 'Escape') {
+                        setRenamingPageId(null);
+                      }
+                    }}
+                    className="w-24 px-2 py-0.5 text-xs font-semibold text-slate-900 bg-emerald-50/40 rounded-md focus:outline-none focus:ring-1 focus:ring-[#1E3A5F]"
+                  />
+                ) : (
+                  <button
+                    type="button"
+                    data-testid={`sheet-page-tab-${page.pageId}`}
+                    aria-pressed={isPageActive}
+                    title={isPageActive ? 'Double-click to rename page' : page.label}
+                    onClick={() => {
+                      setActivePageId(page.pageId);
+                      setSelectedRowId(null);
+                      setSelectedColKey(null);
+                      setConfirmingDeletePageId(null);
+                    }}
+                    onDoubleClick={() => {
+                      if (!isPageActive) return;
+                      setRenamingPageId(page.pageId);
+                      setRenamePageDraft(page.label);
+                    }}
+                    className={`wb-cell-btn py-1 text-xs whitespace-nowrap rounded-md ${
+                      isPageActive ? 'pl-2.5 pr-1 font-semibold text-[#1E3A5F]' : 'px-2.5 font-medium text-inherit'
+                    }`}
+                  >
+                    {page.label}
+                  </button>
+                )}
+                {isPageActive && !isRenamingPage && (
+                  <button
+                    type="button"
+                    aria-label={`Delete ${page.label}`}
+                    data-testid={`delete-page-${page.pageId}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setConfirmingDeletePageId(page.pageId);
+                    }}
+                    className="wb-cell-btn mr-1 p-0.5 rounded text-slate-400 hover:text-red-600 hover:bg-red-50"
+                  >
+                    <X className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+
+          <button
+            type="button"
+            disabled={extraPages.length >= MAX_EXTRA_PAGES}
+            data-testid="workbook-add-page-button"
+            onClick={handleAddPage}
+            title={
+              extraPages.length >= MAX_EXTRA_PAGES
+                ? `Maximum ${MAX_EXTRA_PAGES + 1} pages reached for this sheet`
+                : `Add another page inside "${activeSheet.tabLabel}"`
+            }
+            className="wb-cell-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold text-[#1E3A5F] bg-blue-50/80 border border-blue-200 hover:bg-blue-100 disabled:opacity-40 whitespace-nowrap shrink-0 transition-colors"
+          >
+            <Plus className="w-3.5 h-3.5 text-[#1E3A5F]" aria-hidden="true" />
+            <span>Add Page</span>
+          </button>
+        </div>
+
+        <span className="text-[11px] text-slate-500 tabular-nums whitespace-nowrap shrink-0">
+          {isViewingExtraPage
+            ? `Page ${extraPages.findIndex((p) => p.pageId === activeExtraPage?.pageId) + 2} of ${totalPagesCount}`
+            : `Page 1 of ${totalPagesCount}`}
+        </span>
+      </div>
+
+      {/* Bottom Excel-Style Sheet Tab Bar (switch sheets; add new sheets from top toolbar) */}
       <div className="no-print bg-[#F1F5F9] border-t border-slate-300 px-2 pt-1.5 flex items-end gap-1 rounded-b-lg">
         <div
           ref={tabStripRef}
@@ -1388,11 +1776,14 @@ export function WorkbookWorkspace({
                     title={isActive ? 'Double-click to rename sheet' : sheet.tabLabel}
                     onClick={() => {
                       setActiveSheetId(sheet.sheetId);
+                      setActivePageId(PRIMARY_PAGE_ID);
                       setHighlightEmployeeName(null);
                       setSelectedRowId(null);
                       setSelectedColKey(null);
                       setConfirmingReset(false);
                       setConfirmingDeleteSheetId(null);
+                      setConfirmingDeletePageId(null);
+                      setRenamingPageId(null);
                     }}
                     onDoubleClick={() => {
                       if (!isActive) return;
@@ -1431,132 +1822,6 @@ export function WorkbookWorkspace({
             );
           })}
         </div>
-
-        {onAddSheet && (
-          <div className="relative shrink-0 pb-1 pl-0.5" ref={addSheetWrapRef}>
-            <button
-              type="button"
-              disabled={sheets.length >= MAX_WORKBOOK_SHEETS}
-              data-testid="workbook-add-sheet-button"
-              aria-label="Add new sheet"
-              aria-haspopup="dialog"
-              aria-expanded={addSheetMenuAnchor === 'bottom'}
-              title={
-                sheets.length >= MAX_WORKBOOK_SHEETS
-                  ? `Maximum ${MAX_WORKBOOK_SHEETS} sheets reached`
-                  : 'Add another sheet page'
-              }
-              onClick={() => {
-                const next = addSheetMenuAnchor === 'bottom' ? null : 'bottom';
-                if (next === 'bottom' && addSheetWrapRef.current) {
-                  const rect = addSheetWrapRef.current.getBoundingClientRect();
-                  setAddMenuAlignRight(rect.left + 272 > window.innerWidth - 12);
-                }
-                setAddSheetMenuAnchor(next);
-              }}
-              className="wb-cell-btn inline-flex items-center gap-1 px-2.5 h-7 rounded-md text-xs font-semibold text-[#0C6132] bg-emerald-50/90 border border-emerald-300 hover:bg-emerald-100 disabled:opacity-40 whitespace-nowrap transition-colors"
-            >
-              <Plus className="w-3.5 h-3.5 text-[#107C41]" aria-hidden="true" />
-              <span>Add Sheet</span>
-            </button>
-
-            {addSheetMenuAnchor === 'bottom' && (
-              <div
-                role="dialog"
-                aria-label="Add new sheet"
-                data-testid="workbook-add-sheet-menu"
-                className={`absolute bottom-full mb-1.5 w-64 bg-white border border-slate-200 rounded-lg shadow-xl p-2 z-50 space-y-1.5 ${
-                  addMenuAlignRight ? 'right-0' : 'left-0'
-                }`}
-              >
-                <div className="flex items-center justify-between px-1">
-                  <span className="text-[11px] font-semibold text-slate-900">Add New Sheet</span>
-                  <span className="text-[10px] text-slate-500 tabular-nums">
-                    {sheets.length}/{MAX_WORKBOOK_SHEETS}
-                  </span>
-                </div>
-                <input
-                  type="text"
-                  maxLength={60}
-                  value={newSheetName}
-                  onChange={(e) => setNewSheetName(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      handleCreateSheet('custom');
-                    }
-                  }}
-                  placeholder={`Sheet ${sheets.length + 1} (optional name)`}
-                  aria-label="New sheet name"
-                  data-testid="workbook-new-sheet-name-input"
-                  className="w-full px-2 py-1.5 text-xs text-slate-900 bg-slate-50 border border-slate-300 rounded-md focus:bg-white focus:border-[#107C41] focus:outline-none"
-                />
-
-                <div className="space-y-0.5 pt-0.5">
-                  <button
-                    type="button"
-                    onClick={() => handleCreateSheet('custom')}
-                    data-testid="add-sheet-option-custom"
-                    className="wb-cell-btn w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-left hover:bg-emerald-50 text-slate-800"
-                  >
-                    <Plus className="w-3.5 h-3.5 text-[#107C41] shrink-0" aria-hidden="true" />
-                    <span className="min-w-0">
-                      <span className="block text-xs font-semibold text-slate-900">
-                        Blank Custom Sheet
-                      </span>
-                      <span className="block text-[10px] text-slate-500">
-                        Editable columns and rows
-                      </span>
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleDuplicateCurrentSheet}
-                    data-testid="add-sheet-option-duplicate"
-                    className="wb-cell-btn w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-left hover:bg-slate-100 text-slate-800"
-                  >
-                    <Copy className="w-3.5 h-3.5 text-[#1E3A5F] shrink-0" aria-hidden="true" />
-                    <span className="min-w-0">
-                      <span className="block text-xs font-medium text-slate-900">
-                        Duplicate Current Sheet
-                      </span>
-                      <span className="block text-[10px] text-slate-500 truncate">
-                        Copy of &ldquo;{activeSheet.tabLabel}&rdquo;
-                      </span>
-                    </span>
-                  </button>
-                </div>
-
-                <div className="border-t border-slate-100 pt-1">
-                  <p className="px-2 pb-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
-                    From NFA Template
-                  </p>
-                  <button
-                    type="button"
-                    onClick={handleCreateAnnualBalancesSheet}
-                    data-testid="add-sheet-option-annual-balances"
-                    className="wb-cell-btn w-full flex items-center gap-2 px-2 py-1 rounded-md text-left text-xs text-slate-700 hover:bg-slate-100 hover:text-slate-900"
-                  >
-                    <FileSpreadsheet className="w-3.5 h-3.5 text-[#107C41] shrink-0" aria-hidden="true" />
-                    <span className="truncate">Annual Leave Balances (FL/SPCL/WL)</span>
-                  </button>
-                  {NFA_TEMPLATE_OPTIONS.map((tpl) => (
-                    <button
-                      key={tpl.type}
-                      type="button"
-                      onClick={() => handleCreateSheet(tpl.type)}
-                      data-testid={`add-sheet-option-${tpl.type}`}
-                      className="wb-cell-btn w-full flex items-center gap-2 px-2 py-1 rounded-md text-left text-xs text-slate-700 hover:bg-slate-100 hover:text-slate-900"
-                    >
-                      <FileSpreadsheet className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
-                      <span className="truncate">{tpl.label}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        )}
       </div>
     </section>
   );

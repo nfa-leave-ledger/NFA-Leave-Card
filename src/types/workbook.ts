@@ -55,6 +55,7 @@ export interface AttendanceMeta {
   monThuOut: string;
   friIn: string;
   friOut: string;
+  extraPages?: SheetExtraPage[];
 }
 
 export interface SoloParentBalanceRow {
@@ -94,6 +95,7 @@ export interface BalanceMeta {
   wlEntitlement?: number;
   soloParentEntitlement?: number;
   soloParentRows?: SoloParentBalanceRow[];
+  extraPages?: SheetExtraPage[];
 }
 
 export interface StatementRow {
@@ -114,6 +116,7 @@ export interface StatementMeta {
   currentBalanceAsOf: string;
   previousBalanceAsOf: string;
   defaultConstantFactor: number;
+  extraPages?: SheetExtraPage[];
 }
 
 export const PERFECT_ATTENDANCE_MONTHS = [
@@ -146,6 +149,7 @@ export interface PerfectAttendanceMeta {
   year: string;
   peachLegend: string;
   yellowLegend: string;
+  extraPages?: SheetExtraPage[];
 }
 
 export interface LeaveScheduleRow {
@@ -166,6 +170,7 @@ export interface LeaveScheduleRow {
 
 export interface LeaveScheduleMeta {
   year: string;
+  extraPages?: SheetExtraPage[];
 }
 
 export type ScheduleDateField =
@@ -194,8 +199,18 @@ export interface CustomSheetRow {
   cellColors?: Record<string, SheetRowColor>;
 }
 
+export interface SheetExtraPage {
+  pageId: string;
+  label: string;
+  title: string;
+  subtitle: string;
+  columns: CustomSheetColumn[];
+  rows: CustomSheetRow[];
+}
+
 export interface CustomSheetMeta {
   columns: CustomSheetColumn[];
+  extraPages?: SheetExtraPage[];
 }
 
 export interface BaseWorkbookSheet<TType extends WorkbookSheetType, TRow, TMeta> {

@@ -709,11 +709,17 @@ async function syncOfficialRosterIfNeeded(
   const safeUid = sanitizeFirestoreId(adminUid, 'admin');
 
   for (const updatePlan of plan.updates) {
-    batch.update(doc(db, 'employees', updatePlan.id), {
-      section: updatePlan.section,
+    const fields: Record<string, unknown> = {
       updatedByUid: safeUid,
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (updatePlan.section) {
+      fields.section = updatePlan.section;
+    }
+    if (updatePlan.cardNumber) {
+      fields.cardNumber = updatePlan.cardNumber;
+    }
+    batch.update(doc(db, 'employees', updatePlan.id), fields);
   }
 
   for (const createPlan of plan.creates) {
