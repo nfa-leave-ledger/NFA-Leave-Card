@@ -434,6 +434,9 @@ export function AddEmployeeModal({
                 placeholder="July 20, 2015"
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
               />
+              <p className="mt-1 text-[11px] text-slate-500">
+                Sets the starting year for Statement of Leave Credits and Balances.
+              </p>
             </div>
 
             <div>

@@ -116,6 +116,7 @@ export interface StatementMeta {
   currentBalanceAsOf: string;
   previousBalanceAsOf: string;
   defaultConstantFactor: number;
+  statementYear?: number;
   extraPages?: SheetExtraPage[];
 }
 

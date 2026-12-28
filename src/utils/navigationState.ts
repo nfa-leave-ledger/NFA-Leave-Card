@@ -1,6 +1,12 @@
 import type { ActiveView, UserAccessRole } from '../types/leave';
 
-const VALID_ACTIVE_VIEWS = new Set<ActiveView>(['dashboard', 'card', 'employees', 'sheets']);
+const VALID_ACTIVE_VIEWS = new Set<ActiveView>([
+  'dashboard',
+  'card',
+  'employees',
+  'sheets',
+  'statements',
+]);
 
 /**
  * Parses a persisted active view string from storage.

@@ -1,4 +1,5 @@
 import {
+  FileBarChart2,
   FileSpreadsheet,
   FileText,
   LayoutDashboard,
@@ -32,7 +33,7 @@ export function MobileBottomNav({
     return null;
   }
 
-  const gridColsClass = isAdmin ? 'grid-cols-5' : 'grid-cols-2';
+  const gridColsClass = isAdmin ? 'grid-cols-6' : 'grid-cols-2';
 
   return (
     <nav
@@ -59,7 +60,7 @@ export function MobileBottomNav({
               />
             )}
             <LayoutDashboard className="w-[18px] h-[18px]" aria-hidden="true" />
-            <span className="truncate max-w-full">Dashboard</span>
+            <span className="truncate max-w-full">Home</span>
           </button>
         )}
 
@@ -81,7 +82,7 @@ export function MobileBottomNav({
           )}
           <FileText className="w-[18px] h-[18px]" aria-hidden="true" />
           <span className="truncate max-w-full">
-            {isReadOnlyEmployee ? 'My Card' : 'Leave Card'}
+            {isReadOnlyEmployee ? 'My Card' : 'Card'}
           </span>
         </button>
 
@@ -104,7 +105,7 @@ export function MobileBottomNav({
             )}
             <Users className="w-[18px] h-[18px]" aria-hidden="true" />
             <span className="truncate max-w-full">
-              {isReadOnlyEmployee ? 'My Cards' : 'Employees'}
+              {isReadOnlyEmployee ? 'My Cards' : 'Staff'}
             </span>
           </button>
         )}
@@ -129,6 +130,26 @@ export function MobileBottomNav({
               )}
               <FileSpreadsheet className="w-[18px] h-[18px]" aria-hidden="true" />
               <span className="truncate max-w-full">Sheets</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onSelectView('statements')}
+              aria-current={activeView === 'statements' ? 'page' : undefined}
+              className={`relative flex flex-col items-center justify-center gap-1 min-h-[44px] px-1 text-[10px] sm:text-[11px] leading-none transition-colors cursor-pointer ${
+                activeView === 'statements'
+                  ? 'text-[#1E3A5F] font-semibold bg-[#1E3A5F]/[0.06]'
+                  : 'text-slate-500 font-medium hover:text-slate-900 hover:bg-slate-50'
+              }`}
+            >
+              {activeView === 'statements' && (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-0 inset-x-2 h-[2.5px] rounded-b-full bg-[#1E3A5F]"
+                />
+              )}
+              <FileBarChart2 className="w-[18px] h-[18px]" aria-hidden="true" />
+              <span className="truncate max-w-full">Credits</span>
             </button>
 
             <button

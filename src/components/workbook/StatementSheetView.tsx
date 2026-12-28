@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import type {
   ColumnFilterState,
@@ -21,6 +21,7 @@ import {
   parseNumericText,
   type FilterColumnKind,
 } from '../../utils/workbookEngine';
+import { employeeNamesMatch } from '../../utils/sheetCardLinker';
 import { ExcelFilterHeaderCell } from './ExcelColumnFilterMenu';
 import { SheetHeaderBlock, SheetSignatories } from './SheetFrameParts';
 
@@ -29,6 +30,7 @@ interface StatementSheetViewProps {
   filters: Record<string, ColumnFilterState>;
   sort: ColumnSortState | null;
   selectedRowId: string | null;
+  highlightEmployeeName?: string | null;
   onSelectRow: (rowId: string) => void;
   onUpdateSheet: (next: StatementSheet) => void;
   onSetFilter: (columnKey: string, next: ColumnFilterState | undefined) => void;
@@ -124,6 +126,7 @@ export function StatementSheetView({
   filters,
   sort,
   selectedRowId,
+  highlightEmployeeName,
   onSelectRow,
   onUpdateSheet,
   onSetFilter,
@@ -131,6 +134,13 @@ export function StatementSheetView({
   onExportVisibleCsv,
   onExportVisibleExcel,
 }: StatementSheetViewProps) {
+  const highlightedRowRef = useRef<HTMLTableRowElement | null>(null);
+
+  useEffect(() => {
+    if (highlightEmployeeName && highlightedRowRef.current) {
+      highlightedRowRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [highlightEmployeeName, sheet.sheetId]);
   const visibleRows = applySheetFiltersAndSort({
     rows: sheet.rows,
     filters,
@@ -278,12 +288,23 @@ export function StatementSheetView({
             const calc = computeStatementRow(row);
             const bgClass = getRowColorBgClass(row.color);
             const isSelected = selectedRowId === row.id;
+            const isHighlighted = Boolean(
+              highlightEmployeeName && employeeNamesMatch(highlightEmployeeName, row.name),
+            );
 
             return (
               <tr
                 key={row.id}
+                ref={isHighlighted ? highlightedRowRef : undefined}
+                data-highlighted={isHighlighted ? 'true' : undefined}
                 onClick={() => onSelectRow(row.id)}
-                className={`group ${bgClass} ${isSelected ? 'ring-1 ring-inset ring-[#107C41]' : ''}`}
+                className={`group ${bgClass} ${
+                  isHighlighted
+                    ? 'bg-emerald-50/90 ring-2 ring-inset ring-[#107C41]'
+                    : isSelected
+                      ? 'ring-1 ring-inset ring-[#107C41]'
+                      : ''
+                }`}
               >
                 <td className="border border-slate-900 p-0">
                   <input

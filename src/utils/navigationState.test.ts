@@ -12,6 +12,7 @@ test('parseStoredActiveView accepts valid views and rejects invalid values', () 
   assert.equal(parseStoredActiveView('card'), 'card');
   assert.equal(parseStoredActiveView('employees'), 'employees');
   assert.equal(parseStoredActiveView('sheets'), 'sheets');
+  assert.equal(parseStoredActiveView('statements'), 'statements');
   assert.equal(parseStoredActiveView('unknown'), null);
   assert.equal(parseStoredActiveView(''), null);
   assert.equal(parseStoredActiveView(null), null);
@@ -24,16 +25,19 @@ test('resolveViewForRole restores admin pages and defaults to dashboard when uns
   assert.equal(resolveViewForRole('card', 'admin', 10), 'card');
   assert.equal(resolveViewForRole('employees', 'admin', 10), 'employees');
   assert.equal(resolveViewForRole('sheets', 'admin', 10), 'sheets');
+  assert.equal(resolveViewForRole('statements', 'admin', 10), 'statements');
 });
 
 test('resolveViewForRole enforces employee access boundaries', () => {
   assert.equal(resolveViewForRole('dashboard', 'employee', 1), 'card');
   assert.equal(resolveViewForRole('sheets', 'employee', 2), 'card');
+  assert.equal(resolveViewForRole('statements', 'employee', 2), 'card');
   assert.equal(resolveViewForRole('employees', 'employee', 1), 'card');
   assert.equal(resolveViewForRole('employees', 'employee', 2), 'employees');
   assert.equal(resolveViewForRole('card', 'employee', 2), 'card');
   assert.equal(resolveViewForRole(null, 'employee', 1), 'card');
   assert.equal(resolveViewForRole('sheets', 'unauthorized', 5), 'card');
+  assert.equal(resolveViewForRole('statements', 'unauthorized', 5), 'card');
 });
 
 test('resolveSelectedEmployeeId keeps preferred employee if present, otherwise first', () => {

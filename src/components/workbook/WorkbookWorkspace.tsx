@@ -37,12 +37,10 @@ import {
   type MonthKey,
   type PerfectAttendanceRow,
   type SheetRowColor,
-  type StatementRow,
   type WorkbookSheet,
   type WorkbookSheetType,
 } from '../../types/workbook';
 import {
-  DEFAULT_CONSTANT_FACTOR,
   SHEET_COLOR_OPTIONS,
   applySheetFiltersAndSort,
   createWorkbookRowId,
@@ -100,16 +98,10 @@ import {
   getPerfectCellValue,
   getPerfectColumnKind,
 } from './PerfectAttendanceSheetView';
-import {
-  StatementSheetView,
-  getStatementCellValue,
-  getStatementColumnKind,
-} from './StatementSheetView';
 
 const NFA_TEMPLATE_OPTIONS: readonly { type: Exclude<WorkbookSheetType, 'custom'>; label: string }[] = [
   { type: 'attendance', label: 'Attendance & Leave' },
   { type: 'balances', label: 'Leave Balances' },
-  { type: 'statement', label: 'Statement of Credits' },
   { type: 'perfect_attendance', label: 'Perfect Attendance' },
   { type: 'leave_schedule', label: 'Leave Schedule' },
 ];
@@ -178,8 +170,12 @@ export function WorkbookWorkspace({
   onDismissError,
   onDismissStatus,
 }: WorkbookWorkspaceProps) {
+  const nonStatementSheets = useMemo(
+    () => sheets.filter((s) => s.sheetType !== 'statement'),
+    [sheets],
+  );
   const [activeSheetId, setActiveSheetId] = useState<string>(
-    () => loadActiveSheetId() ?? sheets[0]?.sheetId ?? 'leave-balances-2026',
+    () => loadActiveSheetId() ?? nonStatementSheets[0]?.sheetId ?? 'leave-balances-2026',
   );
   const [activePageId, setActivePageId] = useState<string>(PRIMARY_PAGE_ID);
   const [highlightEmployeeName, setHighlightEmployeeName] = useState<string | null>(null);
@@ -206,8 +202,8 @@ export function WorkbookWorkspace({
   const pageStripRef = useRef<HTMLDivElement | null>(null);
 
   const activeSheet = useMemo(
-    () => sheets.find((s) => s.sheetId === activeSheetId) ?? sheets[0] ?? null,
-    [sheets, activeSheetId],
+    () => nonStatementSheets.find((s) => s.sheetId === activeSheetId) ?? nonStatementSheets[0] ?? null,
+    [nonStatementSheets, activeSheetId],
   );
 
   const extraPages = useMemo(() => getSheetExtraPages(activeSheet), [activeSheet]);
@@ -401,18 +397,6 @@ export function WorkbookWorkspace({
             getColumnKind: getBalanceColumnKind,
           }),
         };
-      case 'statement':
-        return {
-          ...activeSheet,
-          rows: applySheetFiltersAndSort({
-            rows: activeSheet.rows,
-            filters,
-            sort,
-            getCellValue: getStatementCellValue,
-            getCellColor: (r) => r.color ?? '',
-            getColumnKind: getStatementColumnKind,
-          }),
-        };
       case 'perfect_attendance':
         return {
           ...activeSheet,
@@ -560,24 +544,6 @@ export function WorkbookWorkspace({
         onChangeSheet({ ...activeSheet, rows: [...activeSheet.rows, newRow] });
         setSelectedRowId(newRow.id);
         setSelectedColKey(annual ? 'name' : null);
-        break;
-      }
-      case 'statement': {
-        const nextNo =
-          activeSheet.rows.reduce((max, r) => Math.max(max, r.empNo), 0) + 1;
-        const newRow: StatementRow = {
-          id: createWorkbookRowId('stmt'),
-          empNo: nextNo,
-          name: '',
-          basicSalary: 0,
-          slCurrent: null,
-          vlCurrent: null,
-          slPrevious: null,
-          vlPrevious: null,
-          constantFactor: activeSheet.meta.defaultConstantFactor || DEFAULT_CONSTANT_FACTOR,
-        };
-        onChangeSheet({ ...activeSheet, rows: [...activeSheet.rows, newRow] });
-        setSelectedRowId(newRow.id);
         break;
       }
       case 'perfect_attendance': {
@@ -1450,23 +1416,6 @@ export function WorkbookWorkspace({
               onExportVisibleExcel={handleExportExcel}
             />
           )}
-          {activeSheet.sheetType === 'statement' && (
-            <StatementSheetView
-              sheet={activeSheet}
-              filters={currentView.filters}
-              sort={currentView.sort}
-              selectedRowId={selectedRowId}
-              onSelectRow={(id) => {
-                setSelectedRowId(id);
-                setSelectedColKey(null);
-              }}
-              onUpdateSheet={onChangeSheet}
-              onSetFilter={setSheetFilter}
-              onSetSort={setSheetSort}
-              onExportVisibleCsv={handleExportCsv}
-              onExportVisibleExcel={handleExportExcel}
-            />
-          )}
           {activeSheet.sheetType === 'perfect_attendance' && (
             <PerfectAttendanceSheetView
               sheet={activeSheet}
@@ -1726,11 +1675,12 @@ export function WorkbookWorkspace({
           aria-label="Workbook Sheets"
           className="flex items-end gap-1 overflow-x-auto min-w-0"
         >
-          {sheets.map((sheet) => {
+          {nonStatementSheets.map((sheet) => {
             const isActive = sheet.sheetId === activeSheet.sheetId;
             const sheetDirty = dirtySheetIds.includes(sheet.sheetId);
             const isDefault = DEFAULT_WORKBOOK_SHEET_IDS.has(sheet.sheetId);
-            const canDelete = isActive && !isDefault && Boolean(onDeleteSheet) && sheets.length > 1;
+            const canDelete =
+              isActive && !isDefault && Boolean(onDeleteSheet) && nonStatementSheets.length > 1;
             const isRenaming = renamingSheetId === sheet.sheetId;
             const testId =
               isDefault && !isAnnualBalancesSheet(sheet)

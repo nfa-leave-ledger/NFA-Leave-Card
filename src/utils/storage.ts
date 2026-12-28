@@ -8,6 +8,7 @@ const SELECTED_EMPLOYEE_KEY = 'nfa_leave_card_selected_employee_v1';
 const EMPLOYEE_NAME_SESSION_KEY = 'nfa_leave_card_employee_name_session_v1';
 const ACTIVE_VIEW_KEY = 'nfa_leave_card_active_view_v1';
 const ACTIVE_SHEET_KEY = 'nfa_leave_card_active_sheet_v1';
+const ACTIVE_STATEMENT_SHEET_KEY = 'nfa_leave_card_active_statement_sheet_v1';
 
 export function loadEmployees(): Employee[] {
   try {
@@ -89,6 +90,27 @@ export function saveActiveSheetId(sheetId: string | null): void {
       window.localStorage.setItem(ACTIVE_SHEET_KEY, sheetId);
     } else {
       window.localStorage.removeItem(ACTIVE_SHEET_KEY);
+    }
+  } catch {
+    // Ignore storage errors gracefully
+  }
+}
+
+export function loadActiveStatementSheetId(): string | null {
+  try {
+    const raw = window.localStorage.getItem(ACTIVE_STATEMENT_SHEET_KEY);
+    return raw && raw.trim().length > 0 ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveActiveStatementSheetId(sheetId: string | null): void {
+  try {
+    if (sheetId) {
+      window.localStorage.setItem(ACTIVE_STATEMENT_SHEET_KEY, sheetId);
+    } else {
+      window.localStorage.removeItem(ACTIVE_STATEMENT_SHEET_KEY);
     }
   } catch {
     // Ignore storage errors gracefully

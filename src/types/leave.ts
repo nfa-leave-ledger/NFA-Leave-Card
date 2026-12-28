@@ -29,7 +29,7 @@ export interface LeaveEntry {
 
 export type EmployeeSectionCode = '' | 'AGS' | 'BSM' | 'FIN' | 'FM' | 'OBM' | 'QA';
 
-export type ActiveView = 'dashboard' | 'card' | 'employees' | 'sheets';
+export type ActiveView = 'dashboard' | 'card' | 'employees' | 'sheets' | 'statements';
 
 export interface PositionHistoryEntry {
   position: string;

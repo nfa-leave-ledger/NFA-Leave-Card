@@ -20,6 +20,7 @@ import { waitForPendingWrites } from 'firebase/firestore';
 import {
   CheckCircle2,
   Eye,
+  FileBarChart2,
   FileSpreadsheet,
   LogOut,
   ScanLine,
@@ -59,12 +60,21 @@ import { RosterSummaryView } from './components/RosterSummaryView';
 import { SignOutConfirmModal } from './components/SignOutConfirmModal';
 import { UnauthorizedAccessView } from './components/UnauthorizedAccessView';
 import { LinkedSheetsPanel } from './components/LinkedSheetsPanel';
+import { StatementsWorkspace } from './components/StatementsWorkspace';
 import {
   WorkbookWorkspace,
   type WorkbookFocusRequest,
 } from './components/workbook/WorkbookWorkspace';
 import { createDefaultWorkbookSheets } from './data/seedWorkbook';
 import { isAnnualBalancesSheet } from './utils/workbookEngine';
+import {
+  createStatementSheetForYear,
+  ensureStatementSheetsForYears,
+  getSortedStatementSheets,
+  getStatementYearFromSheet,
+  syncAllEmployeesIntoStatementSheets,
+  upsertEmployeeIntoStatementSheets,
+} from './utils/statementYearManager';
 import { getNextAlphaCardNumber } from './utils/rosterSync';
 import { PwaInstallAction } from './components/PwaInstallControl';
 import { useOfflineMode } from './hooks/useOnlineStatus';
@@ -367,7 +377,7 @@ function NfaLeaveCardApp({
   const hasHandledEmailLinkRef = useRef(false);
 
   const [workbookSheets, setWorkbookSheets] = useState<WorkbookSheet[]>(() =>
-    createDefaultWorkbookSheets(),
+    ensureStatementSheetsForYears(createDefaultWorkbookSheets()),
   );
   const [dirtySheetIds, setDirtySheetIds] = useState<string[]>([]);
   const [hasLoadedWorkbook, setHasLoadedWorkbook] = useState(false);
@@ -382,6 +392,10 @@ function NfaLeaveCardApp({
   hasLoadedWorkbookRef.current = hasLoadedWorkbook;
   const dirtySheetIdsRef = useRef(dirtySheetIds);
   dirtySheetIdsRef.current = dirtySheetIds;
+  const workbookSheetsRef = useRef(workbookSheets);
+  workbookSheetsRef.current = workbookSheets;
+  const employeesRef = useRef(employees);
+  employeesRef.current = employees;
   const userRoleRef = useRef(userRole);
   userRoleRef.current = userRole;
 
@@ -1218,12 +1232,24 @@ function NfaLeaveCardApp({
     userRole,
   ]);
 
+  const nonStatementSheets = useMemo(
+    () => workbookSheets.filter((sheet) => sheet.sheetType !== 'statement'),
+    [workbookSheets],
+  );
+
+  const statementSheets = useMemo(
+    () => getSortedStatementSheets(ensureStatementSheetsForYears(workbookSheets)),
+    [workbookSheets],
+  );
+
   const loadWorkbookSheets = useCallback(async () => {
     setIsWorkbookLoading(true);
     setWorkbookError(null);
     try {
       const loaded = await loadWorkbookSheetsFromFirestore();
-      setWorkbookSheets(loaded);
+      setWorkbookSheets(
+        ensureStatementSheetsForYears(loaded, { employees: employeesRef.current }),
+      );
       setDirtySheetIds([]);
       setHasLoadedWorkbook(true);
     } catch (error) {
@@ -1238,7 +1264,10 @@ function NfaLeaveCardApp({
 
   useEffect(() => {
     if (userRole === null) return;
-    if (!isAdmin && (activeView === 'sheets' || activeView === 'dashboard')) {
+    if (
+      !isAdmin &&
+      (activeView === 'sheets' || activeView === 'statements' || activeView === 'dashboard')
+    ) {
       setActiveView('card');
       return;
     }
@@ -1251,7 +1280,7 @@ function NfaLeaveCardApp({
     if (
       isAdmin &&
       user &&
-      (activeView === 'sheets' || activeView === 'card') &&
+      (activeView === 'sheets' || activeView === 'statements' || activeView === 'card') &&
       !hasLoadedWorkbook &&
       !isWorkbookLoading
     ) {
@@ -1293,7 +1322,127 @@ function NfaLeaveCardApp({
     [isAdmin, user],
   );
 
+  const handleSaveAllDirtyStatements = useCallback(async () => {
+    if (!isAdmin || !user) return;
+    const targets = workbookSheetsRef.current.filter(
+      (s) => s.sheetType === 'statement' && dirtySheetIdsRef.current.includes(s.sheetId),
+    );
+    if (targets.length === 0) return;
+    setIsSavingWorkbook(true);
+    setWorkbookError(null);
+    setWorkbookStatus(null);
+    try {
+      const savedMap = new Map<string, WorkbookSheet>();
+      for (const sheet of targets) {
+        const saved = await saveWorkbookSheetToFirestore(sheet, user.uid);
+        savedMap.set(saved.sheetId, saved);
+      }
+      setWorkbookSheets((prev) => prev.map((item) => savedMap.get(item.sheetId) ?? item));
+      setDirtySheetIds((prev) => prev.filter((id) => !savedMap.has(id)));
+      setWorkbookStatus(
+        isEffectiveOffline()
+          ? `Saved ${savedMap.size} statement year${savedMap.size === 1 ? '' : 's'} on this device — will sync when online.`
+          : `Saved ${savedMap.size} statement year${savedMap.size === 1 ? '' : 's'} to Firestore.`,
+      );
+    } catch (error) {
+      setWorkbookError(
+        parseReadableError(error, 'Could not save all modified statement years.'),
+      );
+    } finally {
+      setIsSavingWorkbook(false);
+    }
+  }, [isAdmin, user]);
+
+  const handleSyncStatementsFromCards = useCallback(() => {
+    const result = syncAllEmployeesIntoStatementSheets(workbookSheetsRef.current, employees, {
+      syncBalancesFromCard: true,
+    });
+    if (result.modifiedSheetIds.length === 0) {
+      setWorkbookStatus(
+        'All Statement of Leave Credits sheets (2015–current year) are already up to date with Leave Cards.',
+      );
+      return;
+    }
+    setWorkbookSheets(result.nextSheets);
+    setDirtySheetIds((prev) => {
+      const merged = new Set(prev);
+      for (const id of result.modifiedSheetIds) merged.add(id);
+      return Array.from(merged);
+    });
+    const yearCount = result.modifiedSheetIds.length;
+    setWorkbookStatus(
+      result.totalAddedRows > 0
+        ? `Added ${result.totalAddedRows} row${result.totalAddedRows === 1 ? '' : 's'} and synced Leave Card balances across ${yearCount} year${yearCount === 1 ? '' : 's'}. Click Save All to persist.`
+        : `Synced SL and VL year-end balances across ${yearCount} year${yearCount === 1 ? '' : 's'}. Click Save All to persist.`,
+    );
+  }, [employees]);
+
+  const autoInsertEmployeeIntoStatements = useCallback(
+    async (newEmployee: Employee): Promise<string> => {
+      if (!isAdmin || !user) return '';
+      let baseSheets = workbookSheetsRef.current;
+      if (!hasLoadedWorkbookRef.current && !isEffectiveOffline()) {
+        try {
+          const loaded = await loadWorkbookSheetsFromFirestore();
+          baseSheets = ensureStatementSheetsForYears(loaded, {
+            employees: employeesRef.current,
+          });
+          setHasLoadedWorkbook(true);
+        } catch {
+          // Fall back to in-memory sheets so creation still inserts into statements
+        }
+      }
+      const upsert = upsertEmployeeIntoStatementSheets(baseSheets, newEmployee, {
+        syncBalancesFromCard: true,
+      });
+      setWorkbookSheets(upsert.nextSheets);
+      if (upsert.modifiedSheetIds.length === 0) return '';
+
+      setDirtySheetIds((prev) => {
+        const merged = new Set(prev);
+        for (const id of upsert.modifiedSheetIds) merged.add(id);
+        return Array.from(merged);
+      });
+
+      const savedIds: string[] = [];
+      for (const sheetId of upsert.modifiedSheetIds) {
+        const target = upsert.nextSheets.find((s) => s.sheetId === sheetId);
+        if (!target) continue;
+        try {
+          const saved = await saveWorkbookSheetToFirestore(target, user.uid);
+          savedIds.push(saved.sheetId);
+          setWorkbookSheets((prev) =>
+            prev.map((item) => (item.sheetId === saved.sheetId ? saved : item)),
+          );
+        } catch {
+          // Keep sheet marked dirty so admin can retry saving from Leave Credits
+        }
+      }
+
+      if (savedIds.length > 0) {
+        setDirtySheetIds((prev) => prev.filter((id) => !savedIds.includes(id)));
+      }
+
+      const endYr = Math.max(2026, new Date().getFullYear());
+      const rangeText =
+        upsert.startYear === endYr ? `${upsert.startYear}` : `${upsert.startYear}–${endYr}`;
+      return ` Also added to Statement of Leave Credits (${rangeText}).`;
+    },
+    [isAdmin, user],
+  );
+
   const handleResetWorkbookSheet = useCallback((sheetId: string) => {
+    const existingTarget = workbookSheetsRef.current.find((s) => s.sheetId === sheetId);
+    if (existingTarget?.sheetType === 'statement') {
+      const yr = getStatementYearFromSheet(existingTarget);
+      if (yr !== null) {
+        const fresh = createStatementSheetForYear(yr, { employees: employeesRef.current });
+        setWorkbookSheets((prev) => prev.map((s) => (s.sheetId === sheetId ? fresh : s)));
+        setDirtySheetIds((prev) => (prev.includes(sheetId) ? prev : [...prev, sheetId]));
+        setWorkbookStatus(`Reset "${fresh.tabLabel}" to default template. Click Save Year to keep.`);
+        return;
+      }
+    }
     const defaults = createDefaultWorkbookSheets();
     const match = defaults.find((s) => s.sheetId === sheetId);
     if (!match) return;
@@ -1552,8 +1701,9 @@ function NfaLeaveCardApp({
         ? ' Saved on this device — will sync when online.'
         : '';
       if (payload.mode === 'create') {
+        const stmtSuffix = await autoInsertEmployeeIntoStatements(result.employee);
         setProfileNotice(
-          `Created ${result.employee.name}'s leave card and imported ${result.importedCount} ${rowWord}.${offlineSuffix}`,
+          `Created ${result.employee.name}'s leave card and imported ${result.importedCount} ${rowWord}.${stmtSuffix}${offlineSuffix}`,
         );
       } else if (payload.mode === 'append') {
         setProfileNotice(
@@ -1623,6 +1773,10 @@ function NfaLeaveCardApp({
       setEmployees((prev) => sortEmployeesAlphabetically([...prev, newEmployee]));
       setSelectedEmployeeId(newEmployee.id);
       setActiveView('card');
+      const stmtSuffix = await autoInsertEmployeeIntoStatements(newEmployee);
+      if (stmtSuffix) {
+        setProfileNotice(`Added ${newEmployee.name}.${stmtSuffix}`);
+      }
     } catch (error) {
       handleMutationError(error, 'Failed to save employee card.');
     } finally {
@@ -2341,19 +2495,34 @@ function NfaLeaveCardApp({
             </button>
           )}
           {isAdmin && (
-            <button
-              type="button"
-              onClick={() => setActiveView('sheets')}
-              data-testid="nav-sheets-tab"
-              className={`inline-flex items-center gap-1.5 px-2 py-1.5 rounded-t-md border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                activeView === 'sheets'
-                  ? 'border-[#107C41] text-[#0C6132] bg-emerald-50/60'
-                  : 'border-transparent text-slate-500 hover:text-slate-900 hover:bg-slate-100/80 hover:border-slate-300'
-              }`}
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-[#107C41]" aria-hidden="true" />
-              <span>Sheets</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => setActiveView('sheets')}
+                data-testid="nav-sheets-tab"
+                className={`inline-flex items-center gap-1.5 px-2 py-1.5 rounded-t-md border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeView === 'sheets'
+                    ? 'border-[#107C41] text-[#0C6132] bg-emerald-50/60'
+                    : 'border-transparent text-slate-500 hover:text-slate-900 hover:bg-slate-100/80 hover:border-slate-300'
+                }`}
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-[#107C41]" aria-hidden="true" />
+                <span>Sheets</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveView('statements')}
+                data-testid="nav-statements-tab"
+                className={`inline-flex items-center gap-1.5 px-2 py-1.5 rounded-t-md border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeView === 'statements'
+                    ? 'border-[#1E3A5F] text-[#1E3A5F] bg-slate-100/80'
+                    : 'border-transparent text-slate-500 hover:text-slate-900 hover:bg-slate-100/80 hover:border-slate-300'
+                }`}
+              >
+                <FileBarChart2 className="w-3.5 h-3.5 text-[#1E3A5F]" aria-hidden="true" />
+                <span>Leave Credits</span>
+              </button>
+            </>
           )}
         </nav>
 
@@ -2442,7 +2611,9 @@ function NfaLeaveCardApp({
         >
           <div
             className={`${
-              activeView === 'sheets' ? 'max-w-[1460px]' : 'max-w-[1240px]'
+              activeView === 'sheets' || activeView === 'statements'
+                ? 'max-w-[1460px]'
+                : 'max-w-[1240px]'
             } w-full min-w-0 mx-auto space-y-4 sm:space-y-5 print-full-width`}
           >
             {profileNotice && (
@@ -2531,7 +2702,7 @@ function NfaLeaveCardApp({
               />
             ) : isAdmin && user && activeView === 'sheets' ? (
               <WorkbookWorkspace
-                sheets={workbookSheets}
+                sheets={nonStatementSheets}
                 dirtySheetIds={dirtySheetIds}
                 isLoading={isWorkbookLoading}
                 isSaving={isSavingWorkbook}
@@ -2544,6 +2715,24 @@ function NfaLeaveCardApp({
                 onSaveSheet={handleSaveWorkbookSheet}
                 onResetSheet={handleResetWorkbookSheet}
                 onSyncBalancesFromCards={handleSyncBalancesFromCards}
+                onReload={() => void loadWorkbookSheets()}
+                onDismissError={() => setWorkbookError(null)}
+                onDismissStatus={() => setWorkbookStatus(null)}
+              />
+            ) : isAdmin && user && activeView === 'statements' ? (
+              <StatementsWorkspace
+                sheets={statementSheets}
+                dirtySheetIds={dirtySheetIds}
+                isLoading={isWorkbookLoading}
+                isSaving={isSavingWorkbook}
+                errorMessage={workbookError}
+                statusMessage={workbookStatus}
+                focusRequest={workbookFocusRequest}
+                onChangeSheet={handleChangeWorkbookSheet}
+                onSaveSheet={handleSaveWorkbookSheet}
+                onSaveAllDirty={handleSaveAllDirtyStatements}
+                onResetSheet={handleResetWorkbookSheet}
+                onSyncAllFromCards={handleSyncStatementsFromCards}
                 onReload={() => void loadWorkbookSheets()}
                 onDismissError={() => setWorkbookError(null)}
                 onDismissStatus={() => setWorkbookStatus(null)}
@@ -2608,12 +2797,13 @@ function NfaLeaveCardApp({
                     sheets={workbookSheets}
                     isLoading={isWorkbookLoading}
                     onOpenSheet={(sheetId, employeeName) => {
+                      const target = workbookSheets.find((s) => s.sheetId === sheetId);
                       setWorkbookFocusRequest({
                         sheetId,
                         employeeName,
                         nonce: Date.now(),
                       });
-                      setActiveView('sheets');
+                      setActiveView(target?.sheetType === 'statement' ? 'statements' : 'sheets');
                     }}
                   />
                 )}
