@@ -146,6 +146,15 @@ export function LeaveScheduleSheetView({
         onChangeField={(field, value) => onUpdateSheet({ ...sheet, [field]: value })}
       />
 
+      {sheet.rows.length > 0 &&
+        sheet.rows.every((row) =>
+          SCHEDULE_DATE_COLUMNS.every((col) => !(row[col.key] ?? '').trim()),
+        ) && (
+          <p className="no-print text-[11px] text-slate-500 text-center mb-2">
+            No FL/SPCL dates recorded yet for this period. Enter dates as DD/MM/YYYY or click Sync from Cards to pull FL/SPCL dates from Leave Cards.
+          </p>
+        )}
+
       <table
         className="w-full border-collapse text-[11px]"
         data-testid="sheet-table-schedule"

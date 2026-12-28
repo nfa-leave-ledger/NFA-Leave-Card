@@ -57,8 +57,10 @@ import {
 } from '../../utils/workbookExport';
 import {
   loadActiveSheetId,
+  loadActiveSheetMonthMap,
   loadActiveSheetYearMap,
   saveActiveSheetId,
+  saveActiveSheetMonthMap,
   saveActiveSheetYearMap,
 } from '../../utils/storage';
 import {
@@ -73,8 +75,11 @@ import {
   withUpdatedExtraPages,
 } from '../../utils/workbookPages';
 import {
+  WORKBOOK_MONTH_SHORT,
   applySheetUpdateForYear,
   getActiveSheetViewForYear,
+  getMonthRowCount,
+  getSheetSeedMonth,
   getSheetSeedYear,
   getWorkbookYears,
   getYearRowCount,
@@ -157,7 +162,7 @@ interface WorkbookWorkspaceProps {
   onDeleteSheet?: (sheetId: string) => Promise<boolean | void> | boolean | void;
   onSaveSheet: (sheet: WorkbookSheet) => Promise<void> | void;
   onResetSheet: (sheetId: string) => void;
-  onSyncBalancesFromCards?: (sheetId?: string) => void;
+  onSyncBalancesFromCards?: (sheetId?: string, year?: number, month?: number | null) => void;
   onReload?: () => void;
   onDismissError: () => void;
   onDismissStatus: () => void;
@@ -198,6 +203,9 @@ export function WorkbookWorkspace({
   const [activeYearBySheet, setActiveYearBySheet] = useState<Record<string, number>>(
     () => loadActiveSheetYearMap(),
   );
+  const [activeMonthBySheetYear, setActiveMonthBySheetYear] = useState<Record<string, number | null>>(
+    () => loadActiveSheetMonthMap(),
+  );
   const [activePageId, setActivePageId] = useState<string>(PRIMARY_PAGE_ID);
   const [highlightEmployeeName, setHighlightEmployeeName] = useState<string | null>(null);
   const [viewStateBySheet, setViewStateBySheet] = useState<Record<string, SheetViewMeta>>({});
@@ -222,6 +230,7 @@ export function WorkbookWorkspace({
   const tabStripRef = useRef<HTMLDivElement | null>(null);
   const pageStripRef = useRef<HTMLDivElement | null>(null);
   const yearStripRef = useRef<HTMLDivElement | null>(null);
+  const monthStripRef = useRef<HTMLDivElement | null>(null);
 
   const workbookYears = useMemo(() => getWorkbookYears(), []);
 
@@ -232,6 +241,7 @@ export function WorkbookWorkspace({
 
   const supportsMultiYear = activeBaseSheet ? isMultiYearReportSheet(activeBaseSheet) : false;
   const activeSeedYear = activeBaseSheet ? getSheetSeedYear(activeBaseSheet) : workbookYears[workbookYears.length - 1];
+  const activeSeedMonth = activeBaseSheet ? getSheetSeedMonth(activeBaseSheet) : null;
   const activeYear = useMemo(() => {
     if (!activeBaseSheet) return workbookYears[workbookYears.length - 1];
     const saved = activeYearBySheet[activeBaseSheet.sheetId];
@@ -239,20 +249,32 @@ export function WorkbookWorkspace({
     return activeSeedYear;
   }, [activeBaseSheet, activeYearBySheet, activeSeedYear, workbookYears]);
 
+  const activeMonthKey = activeBaseSheet ? `${activeBaseSheet.sheetId}::${activeYear}` : '';
+  const activeMonth = useMemo<number | null>(() => {
+    if (!activeBaseSheet || !supportsMultiYear) return null;
+    if (activeMonthKey in activeMonthBySheetYear) {
+      return activeMonthBySheetYear[activeMonthKey];
+    }
+    if (activeYear === activeSeedYear && activeSeedMonth !== null) {
+      return activeSeedMonth;
+    }
+    return null;
+  }, [activeBaseSheet, supportsMultiYear, activeMonthKey, activeMonthBySheetYear, activeYear, activeSeedYear, activeSeedMonth]);
+
   const activeSheet = useMemo(
     () =>
       activeBaseSheet
-        ? getActiveSheetViewForYear(activeBaseSheet, activeYear)
+        ? getActiveSheetViewForYear(activeBaseSheet, activeYear, activeMonth)
         : null,
-    [activeBaseSheet, activeYear],
+    [activeBaseSheet, activeYear, activeMonth],
   );
 
   const handleUpdateActiveYearSheet = useCallback(
     (nextYearView: WorkbookSheet) => {
       if (!activeBaseSheet) return;
-      onChangeSheet(applySheetUpdateForYear(activeBaseSheet, activeYear, nextYearView));
+      onChangeSheet(applySheetUpdateForYear(activeBaseSheet, activeYear, nextYearView, activeMonth));
     },
-    [activeBaseSheet, activeYear, onChangeSheet],
+    [activeBaseSheet, activeYear, activeMonth, onChangeSheet],
   );
 
   const handleSelectYear = useCallback(
@@ -270,6 +292,24 @@ export function WorkbookWorkspace({
       setRenamingPageId(null);
     },
     [activeBaseSheet],
+  );
+
+  const handleSelectMonth = useCallback(
+    (month: number | null) => {
+      if (!activeBaseSheet) return;
+      const key = `${activeBaseSheet.sheetId}::${activeYear}`;
+      setActiveMonthBySheetYear((prev) => {
+        const next = { ...prev, [key]: month };
+        saveActiveSheetMonthMap(next);
+        return next;
+      });
+      setActivePageId(PRIMARY_PAGE_ID);
+      setSelectedRowId(null);
+      setSelectedColKey(null);
+      setConfirmingDeletePageId(null);
+      setRenamingPageId(null);
+    },
+    [activeBaseSheet, activeYear],
   );
 
   const extraPages = useMemo(() => getSheetExtraPages(activeSheet), [activeSheet]);
@@ -290,7 +330,7 @@ export function WorkbookWorkspace({
   );
 
   const currentViewKey = activeSheet
-    ? `${activeSheet.sheetId}::${activeYear}::${activeExtraPage ? activeExtraPage.pageId : PRIMARY_PAGE_ID}`
+    ? `${activeSheet.sheetId}::${activeYear}::${activeMonth ?? 'all'}::${activeExtraPage ? activeExtraPage.pageId : PRIMARY_PAGE_ID}`
     : '';
 
   const currentView = useMemo<SheetViewMeta>(
@@ -365,6 +405,17 @@ export function WorkbookWorkspace({
     );
     activeBtn?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
   }, [activeSheetId, activeYear, supportsMultiYear]);
+
+  useEffect(() => {
+    if (!supportsMultiYear || !monthStripRef.current) return;
+    const targetTestId = activeMonth
+      ? `workbook-month-tab-${String(activeMonth).padStart(2, '0')}`
+      : 'workbook-month-tab-all';
+    const activeBtn = monthStripRef.current.querySelector<HTMLElement>(
+      `[data-testid="${targetTestId}"]`,
+    );
+    activeBtn?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+  }, [activeSheetId, activeYear, activeMonth, supportsMultiYear]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -1248,9 +1299,9 @@ export function WorkbookWorkspace({
           {supportsMultiYear && onSyncBalancesFromCards && (
             <button
               type="button"
-              onClick={() => onSyncBalancesFromCards(activeSheet.sheetId)}
+              onClick={() => onSyncBalancesFromCards(activeSheet.sheetId, activeYear, activeMonth)}
               data-testid="workbook-sync-cards-button"
-              title="Add employees from Leave Cards (2015–current year) and sync balances without overwriting manual entries"
+              title="Add employees from Leave Cards (2015–current year), sync SL/VL balances, and populate Leave Schedule FL/SPCL dates without overwriting manual entries"
               className="wb-cell-btn inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium text-[#1E3A5F] bg-white border border-slate-300 hover:bg-slate-100"
             >
               <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1517,10 +1568,76 @@ export function WorkbookWorkspace({
         </div>
       )}
 
+      {/* Unified Month Tabs Bar (All + Jan..Dec) inside every year for report sheets */}
+      {supportsMultiYear && activeBaseSheet && (
+        <div
+          data-testid="workbook-months-bar"
+          className="no-print bg-slate-50/80 border-b border-slate-200 px-3 py-1 flex items-center gap-2 overflow-x-auto"
+        >
+          <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide shrink-0">
+            Month:
+          </span>
+          <div
+            ref={monthStripRef}
+            role="tablist"
+            aria-label="Report Month Tabs"
+            className="flex items-center gap-1 overflow-x-auto min-w-0 py-0.5"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeMonth === null}
+              data-testid="workbook-month-tab-all"
+              onClick={() => handleSelectMonth(null)}
+              className={`wb-cell-btn inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] whitespace-nowrap shrink-0 border transition-colors ${
+                activeMonth === null
+                  ? 'bg-[#107C41] text-white border-[#107C41] font-semibold shadow-xs'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100 hover:text-slate-900 font-medium'
+              }`}
+            >
+              <span>All</span>
+            </button>
+            {WORKBOOK_MONTH_SHORT.map((label, idx) => {
+              const monthNum = idx + 1;
+              const isSelected = activeMonth === monthNum;
+              const mCount = getMonthRowCount(activeBaseSheet, activeYear, monthNum);
+              return (
+                <button
+                  key={label}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  data-testid={`workbook-month-tab-${String(monthNum).padStart(2, '0')}`}
+                  onClick={() => handleSelectMonth(monthNum)}
+                  className={`wb-cell-btn inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] whitespace-nowrap shrink-0 border transition-colors ${
+                    isSelected
+                      ? 'bg-[#107C41] text-white border-[#107C41] font-semibold shadow-xs'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100 hover:text-slate-900 font-medium'
+                  }`}
+                >
+                  <span>{label}</span>
+                  {mCount > 0 && (
+                    <span
+                      className={`text-[9.5px] tabular-nums px-1 py-0 rounded ${
+                        isSelected
+                          ? 'bg-white/20 text-white'
+                          : 'bg-slate-200/80 text-slate-600'
+                      }`}
+                    >
+                      {mCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Spreadsheet Canvas */}
       <div
-        key={`${activeSheet.sheetId}::${activeYear}::${activePageId}`}
-        className="bg-[#E5E7EB]/60 p-2.5 sm:p-4 max-h-[calc(100vh-280px)] min-h-[420px] overflow-auto print:bg-white print:p-0 print:min-h-0 print:max-h-none print:overflow-visible"
+        key={`${activeSheet.sheetId}::${activeYear}::${activeMonth ?? 'all'}::${activePageId}`}
+        className="bg-[#E5E7EB]/60 p-2.5 sm:p-4 max-h-[calc(100vh-316px)] min-h-[420px] overflow-auto print:bg-white print:p-0 print:min-h-0 print:max-h-none print:overflow-visible"
       >
         <div
           className={`bg-white border border-slate-300 shadow-sm p-4 sm:p-6 mx-auto w-fit min-w-full print:w-full print:min-w-0 workbook-print-sheet ${
@@ -1604,6 +1721,7 @@ export function WorkbookWorkspace({
               filters={currentView.filters}
               sort={currentView.sort}
               selectedRowId={selectedRowId}
+              highlightedMonth={activeMonth}
               onSelectRow={(id) => {
                 setSelectedRowId(id);
                 setSelectedColKey(null);
@@ -1916,6 +2034,7 @@ export function WorkbookWorkspace({
                       setConfirmingDeleteSheetId(null);
                       setConfirmingDeletePageId(null);
                       setRenamingPageId(null);
+                      onDismissStatus();
                     }}
                     onDoubleClick={() => {
                       if (!isActive) return;

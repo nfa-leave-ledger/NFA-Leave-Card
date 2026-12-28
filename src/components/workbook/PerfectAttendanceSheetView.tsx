@@ -31,6 +31,7 @@ interface PerfectAttendanceSheetViewProps {
   onSetSort: (next: ColumnSortState | null) => void;
   onExportVisibleCsv: () => void;
   onExportVisibleExcel: () => void;
+  highlightedMonth?: number | null;
 }
 
 export function getPerfectCellValue(row: PerfectAttendanceRow, key: string): string {
@@ -58,8 +59,13 @@ export function PerfectAttendanceSheetView({
   onSetSort,
   onExportVisibleCsv,
   onExportVisibleExcel,
+  highlightedMonth = null,
 }: PerfectAttendanceSheetViewProps) {
   const [excludeStaffhouse, setExcludeStaffhouse] = useState(false);
+  const highlightedMonthKey: MonthKey | null =
+    highlightedMonth && highlightedMonth >= 1 && highlightedMonth <= 12
+      ? PERFECT_ATTENDANCE_MONTHS[highlightedMonth - 1]
+      : null;
 
   const visibleRows = applySheetFiltersAndSort({
     rows: sheet.rows,
@@ -172,7 +178,13 @@ export function PerfectAttendanceSheetView({
                 {renderFilterHeader('total', 'TOTAL')}
               </th>
               {PERFECT_ATTENDANCE_MONTHS.map((m, idx) => (
-                <th key={m} className="border border-slate-900 px-0.5 py-1 w-[44px]">
+                <th
+                  key={m}
+                  data-highlighted={m === highlightedMonthKey ? 'true' : undefined}
+                  className={`border border-slate-900 px-0.5 py-1 w-[44px] ${
+                    m === highlightedMonthKey ? 'bg-blue-100/80' : ''
+                  }`}
+                >
                   {renderFilterHeader(m, MONTH_SHORT_LABELS[idx])}
                 </th>
               ))}
@@ -218,8 +230,14 @@ export function PerfectAttendanceSheetView({
                   </td>
                   {PERFECT_ATTENDANCE_MONTHS.map((m, idx) => {
                     const checked = Boolean(row.months[m]);
+                    const isHighlighted = m === highlightedMonthKey;
                     return (
-                      <td key={m} className="border border-slate-900 p-0 text-center">
+                      <td
+                        key={m}
+                        className={`border border-slate-900 p-0 text-center ${
+                          isHighlighted ? 'bg-blue-50/70' : ''
+                        }`}
+                      >
                         <button
                           type="button"
                           onClick={(e) => {

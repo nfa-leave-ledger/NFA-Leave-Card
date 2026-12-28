@@ -6,11 +6,23 @@ import {
   createDefaultWorkbookSheets,
 } from '../data/seedWorkbook';
 import type { Employee } from '../types/leave';
-import type { BalanceSheet, StatementRow, StatementSheet } from '../types/workbook';
+import { SEED_EMPLOYEES } from '../data/seedEmployees';
+import type {
+  AttendanceSheet,
+  BalanceSheet,
+  LeaveScheduleSheet,
+  PerfectAttendanceSheet,
+  StatementRow,
+  StatementSheet,
+} from '../types/workbook';
 import { computeStatementTotals } from './workbookEngine';
 import {
   applySheetUpdateForYear,
+  buildDynamicSheetTitle,
+  extractLeaveScheduleDatesForYear,
   getActiveSheetViewForYear,
+  getMonthRowCount,
+  getSheetSeedMonth,
   getSheetSeedYear,
   getWorkbookYears,
   getYearRowCount,
@@ -246,3 +258,161 @@ test('mergeLegacyStatementYearDocs folds old separate year docs into the canonic
   assert.equal(view2022.rows.length, 1);
   assert.equal(view2022.rows[0].name, 'LEGACY, TEST A.');
 });
+
+test('dynamic sheet titles never show stale seed years when switching years or months', () => {
+  const defaults = createDefaultWorkbookSheets();
+  const byId = new Map(defaults.map((s) => [s.sheetId, s]));
+
+  const leaveSched = byId.get(WORKBOOK_SHEET_IDS.leaveSchedule) as LeaveScheduleSheet;
+  const sched2026 = getActiveSheetViewForYear(leaveSched, 2026, null);
+  assert.equal(sched2026.title, 'TENTATIVE LEAVE SCHEDULE FOR YEAR 2026');
+  assert.equal(sched2026.subtitle, 'For the Year 2026');
+  const sched2026Aug = getActiveSheetViewForYear(leaveSched, 2026, 8);
+  assert.equal(sched2026Aug.title, 'TENTATIVE LEAVE SCHEDULE FOR AUGUST 2026');
+  assert.equal(sched2026Aug.subtitle, 'For the Month of August 2026');
+
+  const perf = byId.get(WORKBOOK_SHEET_IDS.perfectAttendance) as PerfectAttendanceSheet;
+  const perf2022 = getActiveSheetViewForYear(perf, 2022, null);
+  assert.equal(perf2022.title, 'PERFECT ATTENDANCE FOR 2022');
+  assert.equal(perf2022.subtitle, 'January – December 2022');
+  const perf2022Mar = getActiveSheetViewForYear(perf, 2022, 3);
+  assert.equal(perf2022Mar.title, 'PERFECT ATTENDANCE FOR MARCH 2022');
+  assert.equal(perf2022Mar.subtitle, 'March 2022');
+  // Seed year 2025 with month 3 retains full year rows so checkboxes & TOTAL stay intact
+  const perf2025Mar = getActiveSheetViewForYear(perf, 2025, 3) as PerfectAttendanceSheet;
+  assert.equal(perf2025Mar.title, 'PERFECT ATTENDANCE FOR MARCH 2025');
+  assert.equal(perf2025Mar.rows.length, perf.rows.length);
+
+  const annualBal = byId.get(WORKBOOK_SHEET_IDS.annualBalances2026) as BalanceSheet;
+  assert.equal(buildDynamicSheetTitle(annualBal, 2022, null), 'LEAVE BALANCES 2022');
+  assert.equal(buildDynamicSheetTitle(annualBal, 2022, 11), 'LEAVE BALANCES NOVEMBER 2022');
+});
+
+test('monthlySnapshots store and retrieve months independently without overwriting seed month', () => {
+  const defaults = createDefaultWorkbookSheets();
+  const att = defaults.find((s) => s.sheetId === WORKBOOK_SHEET_IDS.attendance) as AttendanceSheet;
+  assert.equal(getSheetSeedMonth(att), 4);
+  assert.equal(getMonthRowCount(att, 2026, 4), att.rows.length);
+
+  const mar2022View = getActiveSheetViewForYear(att, 2022, 3) as AttendanceSheet;
+  assert.equal(mar2022View.subtitle, 'For the Month of MARCH 2022');
+  assert.equal(mar2022View.rows.length, 0);
+
+  const updated = applySheetUpdateForYear(
+    att,
+    2022,
+    {
+      ...mar2022View,
+      rows: [
+        {
+          id: 'att-mar-2022-1',
+          empNo: 1,
+          name: 'TEST, EMPLOYEE A.',
+          leaves: [],
+          woPay: '',
+          tardies: [],
+          leaveWoPay: '',
+          begSl: 5,
+          begVl: 4,
+          earnedSl: 1.25,
+          earnedVl: 1.25,
+        },
+      ],
+    },
+    3,
+  ) as AttendanceSheet;
+
+  assert.equal(getMonthRowCount(updated, 2022, 3), 1);
+  assert.equal(getMonthRowCount(updated, 2022, 4), 0);
+  assert.equal(getMonthRowCount(updated, 2026, 4), att.rows.length);
+  const reloaded = getActiveSheetViewForYear(updated, 2022, 3) as AttendanceSheet;
+  assert.equal(reloaded.rows.length, 1);
+  assert.equal(reloaded.rows[0].name, 'TEST, EMPLOYEE A.');
+  assert.equal(reloaded.subtitle, 'For the Month of MARCH 2022');
+  assert.equal(
+    updated.meta.yearlySnapshots?.['2022']?.monthlySnapshots?.['03']?.rows.length,
+    1,
+  );
+  // Seed year non-seed month also stores cleanly inside yearlySnapshots[2026].monthlySnapshots
+  const jan2026View = getActiveSheetViewForYear(updated, 2026, 1) as AttendanceSheet;
+  const updated2 = applySheetUpdateForYear(
+    updated,
+    2026,
+    {
+      ...jan2026View,
+      rows: [
+        {
+          id: 'att-jan-2026-1',
+          empNo: 1,
+          name: 'SEED YEAR, JAN EMP.',
+          leaves: [],
+          woPay: '',
+          tardies: [],
+          leaveWoPay: '',
+          begSl: 10,
+          begVl: 8,
+          earnedSl: 1.25,
+          earnedVl: 1.25,
+        },
+      ],
+    },
+    1,
+  ) as AttendanceSheet;
+  assert.equal(getMonthRowCount(updated2, 2026, 1), 1);
+  assert.equal(getMonthRowCount(updated2, 2026, 4), att.rows.length);
+  const seedAprCheck = getActiveSheetViewForYear(updated2, 2026, 4) as AttendanceSheet;
+  assert.equal(seedAprCheck.rows.length, att.rows.length);
+});
+
+test('extractLeaveScheduleDatesForYear extracts real 2016 FL/VL dates and preserves manual dates on re-sync', () => {
+  const amoyan = SEED_EMPLOYEES.find((e) => e.name.toUpperCase().includes('AMOYAN, MARK RAY'));
+  assert.ok(amoyan, 'SEED_EMPLOYEES should include AMOYAN, MARK RAY E.');
+
+  const extracted = extractLeaveScheduleDatesForYear(amoyan!, 2016);
+  assert.deepEqual(extracted.flDates, [
+    '19/08/2016',
+    '18/11/2016',
+    '07/12/2016',
+    '12/12/2016',
+    '22/12/2016',
+  ]);
+  assert.deepEqual(extracted.spclDates, []);
+
+  // Syncing into Leave Schedule populates 2016 FL slots
+  const defaults = createDefaultWorkbookSheets();
+  const sched = defaults.find((s) => s.sheetId === WORKBOOK_SHEET_IDS.leaveSchedule) as LeaveScheduleSheet;
+  const synced = upsertEmployeeIntoWorkbookSheetAllYears(sched, amoyan!, {
+    currentYear: 2026,
+    syncBalancesFromCard: true,
+  });
+  const view2016 = getActiveSheetViewForYear(synced.sheet, 2016) as LeaveScheduleSheet;
+  const row2016 = view2016.rows.find((r) => r.name.toUpperCase().includes('AMOYAN, MARK RAY'))!;
+  assert.ok(row2016);
+  assert.equal(row2016.fl1, '19/08/2016');
+  assert.equal(row2016.fl2, '18/11/2016');
+  assert.equal(row2016.fl3, '07/12/2016');
+  assert.equal(row2016.fl4, '12/12/2016');
+  assert.equal(row2016.fl5, '22/12/2016');
+
+  // Filtering August 2016 shows Amoyan automatically
+  const view2016Aug = getActiveSheetViewForYear(synced.sheet, 2016, 8) as LeaveScheduleSheet;
+  assert.equal(view2016Aug.rows.length, 1);
+  assert.equal(view2016Aug.rows[0].fl1, '19/08/2016');
+
+  // Manually overriding fl1 is preserved on re-sync
+  const edited = applySheetUpdateForYear(synced.sheet, 2016, {
+    ...view2016,
+    rows: view2016.rows.map((r) =>
+      r.id === row2016.id ? { ...r, fl1: '01/02/2016', spcl1: '15/05/2016' } : r,
+    ),
+  });
+  const resynced = upsertEmployeeIntoWorkbookSheetAllYears(edited, amoyan!, {
+    currentYear: 2026,
+    syncBalancesFromCard: true,
+  });
+  const after2016 = getActiveSheetViewForYear(resynced.sheet, 2016) as LeaveScheduleSheet;
+  const afterRow = after2016.rows.find((r) => r.id === row2016.id)!;
+  assert.equal(afterRow.fl1, '01/02/2016');
+  assert.equal(afterRow.spcl1, '15/05/2016');
+});
+

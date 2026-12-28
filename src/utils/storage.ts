@@ -9,6 +9,7 @@ const EMPLOYEE_NAME_SESSION_KEY = 'nfa_leave_card_employee_name_session_v1';
 const ACTIVE_VIEW_KEY = 'nfa_leave_card_active_view_v1';
 const ACTIVE_SHEET_KEY = 'nfa_leave_card_active_sheet_v1';
 const ACTIVE_SHEET_YEARS_KEY = 'nfa_leave_card_active_sheet_years_v1';
+const ACTIVE_SHEET_MONTHS_KEY = 'nfa_leave_card_active_sheet_months_v1';
 
 export function loadEmployees(): Employee[] {
   try {
@@ -117,6 +118,34 @@ export function loadActiveSheetYearMap(): Record<string, number> {
 export function saveActiveSheetYearMap(map: Record<string, number>): void {
   try {
     window.localStorage.setItem(ACTIVE_SHEET_YEARS_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage errors gracefully
+  }
+}
+
+export function loadActiveSheetMonthMap(): Record<string, number | null> {
+  try {
+    const raw = window.localStorage.getItem(ACTIVE_SHEET_MONTHS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, number | null> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (v === null) {
+        out[k] = null;
+      } else if (typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 12) {
+        out[k] = v;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function saveActiveSheetMonthMap(map: Record<string, number | null>): void {
+  try {
+    window.localStorage.setItem(ACTIVE_SHEET_MONTHS_KEY, JSON.stringify(map));
   } catch {
     // Ignore storage errors gracefully
   }

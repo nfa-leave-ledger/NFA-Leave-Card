@@ -214,12 +214,23 @@ export interface SheetExtraPage {
   rows: CustomSheetRow[];
 }
 
-export interface SheetYearSnapshot {
-  year: number;
+export interface SheetMonthSnapshot {
+  month: number;
+  title?: string;
   subtitle: string;
   rows: WorkbookRow[];
   metaOverrides?: Record<string, unknown>;
   extraPages?: SheetExtraPage[];
+}
+
+export interface SheetYearSnapshot {
+  year: number;
+  title?: string;
+  subtitle: string;
+  rows: WorkbookRow[];
+  metaOverrides?: Record<string, unknown>;
+  extraPages?: SheetExtraPage[];
+  monthlySnapshots?: Record<string, SheetMonthSnapshot>;
 }
 
 export interface CustomSheetMeta {

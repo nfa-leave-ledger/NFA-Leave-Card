@@ -134,6 +134,43 @@ function sanitizeExtraPages(raw: unknown): SheetExtraPage[] | undefined {
   return cleaned.length > 0 ? cleaned : undefined;
 }
 
+function sanitizeMonthlySnapshots(
+  raw: unknown,
+): Record<string, Record<string, unknown>> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const cleaned: Record<string, Record<string, unknown>> = {};
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (!/^(0[1-9]|1[0-2])$/.test(key)) continue;
+    if (!val || typeof val !== 'object' || Array.isArray(val)) continue;
+    const rec = val as Record<string, unknown>;
+    const monthNum = Number.parseInt(key, 10);
+    if (!Number.isInteger(monthNum) || monthNum < 1 || monthNum > 12) continue;
+    const rawRows = Array.isArray(rec.rows) ? rec.rows : [];
+    const safeRows = rawRows.slice(0, WORKBOOK_LIMITS.maxRows).map((r) => stripUndefinedDeep(r));
+    const safeMetaOverrides: Record<string, unknown> = {};
+    if (rec.metaOverrides && typeof rec.metaOverrides === 'object' && !Array.isArray(rec.metaOverrides)) {
+      for (const [mk, mv] of Object.entries(rec.metaOverrides as Record<string, unknown>)) {
+        if (mk === 'yearlySnapshots' || mk === 'monthlySnapshots' || mk === 'extraPages' || mv === undefined) continue;
+        safeMetaOverrides[mk] = stripUndefinedDeep(mv);
+      }
+    }
+    const safeExtraPages = sanitizeExtraPages(rec.extraPages);
+    const safeTitle =
+      typeof rec.title === 'string' && rec.title.trim().length > 0
+        ? clampBoundedString(rec.title, WORKBOOK_LIMITS.titleMax)
+        : undefined;
+    cleaned[key] = {
+      month: monthNum,
+      ...(safeTitle ? { title: safeTitle } : {}),
+      subtitle: clampBoundedString(String(rec.subtitle ?? ''), WORKBOOK_LIMITS.subtitleMax),
+      rows: safeRows,
+      ...(Object.keys(safeMetaOverrides).length > 0 ? { metaOverrides: safeMetaOverrides } : {}),
+      ...(safeExtraPages ? { extraPages: safeExtraPages } : {}),
+    };
+  }
+  return Object.keys(cleaned).length > 0 ? cleaned : undefined;
+}
+
 function sanitizeYearlySnapshots(raw: unknown): Record<string, Record<string, unknown>> | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const cleaned: Record<string, Record<string, unknown>> = {};
@@ -148,17 +185,24 @@ function sanitizeYearlySnapshots(raw: unknown): Record<string, Record<string, un
     const safeMetaOverrides: Record<string, unknown> = {};
     if (rec.metaOverrides && typeof rec.metaOverrides === 'object' && !Array.isArray(rec.metaOverrides)) {
       for (const [mk, mv] of Object.entries(rec.metaOverrides as Record<string, unknown>)) {
-        if (mk === 'yearlySnapshots' || mk === 'extraPages' || mv === undefined) continue;
+        if (mk === 'yearlySnapshots' || mk === 'monthlySnapshots' || mk === 'extraPages' || mv === undefined) continue;
         safeMetaOverrides[mk] = stripUndefinedDeep(mv);
       }
     }
     const safeExtraPages = sanitizeExtraPages(rec.extraPages);
+    const safeMonthlySnapshots = sanitizeMonthlySnapshots(rec.monthlySnapshots);
+    const safeTitle =
+      typeof rec.title === 'string' && rec.title.trim().length > 0
+        ? clampBoundedString(rec.title, WORKBOOK_LIMITS.titleMax)
+        : undefined;
     cleaned[key] = {
       year: yearNum,
+      ...(safeTitle ? { title: safeTitle } : {}),
       subtitle: clampBoundedString(String(rec.subtitle ?? ''), WORKBOOK_LIMITS.subtitleMax),
       rows: safeRows,
       ...(Object.keys(safeMetaOverrides).length > 0 ? { metaOverrides: safeMetaOverrides } : {}),
       ...(safeExtraPages ? { extraPages: safeExtraPages } : {}),
+      ...(safeMonthlySnapshots ? { monthlySnapshots: safeMonthlySnapshots } : {}),
     };
   }
   return Object.keys(cleaned).length > 0 ? cleaned : undefined;

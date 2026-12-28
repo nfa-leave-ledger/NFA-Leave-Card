@@ -1401,10 +1401,12 @@ function NfaLeaveCardApp({
   );
 
   const handleSyncBalancesFromCards = useCallback(
-    (onlySheetId?: string) => {
+    (onlySheetId?: string, targetYear?: number, targetMonth?: number | null) => {
       const result = syncAllEmployeesIntoAllWorkbookSheets(workbookSheetsRef.current, employees, {
         syncBalancesFromCard: true,
         onlySheetId,
+        targetYear,
+        targetMonth,
       });
       if (result.modifiedSheetIds.length === 0) {
         setWorkbookStatus(
@@ -1422,8 +1424,8 @@ function NfaLeaveCardApp({
       });
       setWorkbookStatus(
         result.totalAddedRows > 0
-          ? `Added ${result.totalAddedRows} row${result.totalAddedRows === 1 ? '' : 's'} and synced Leave Card balances across 2015–current year. Click Save Sheet to persist.`
-          : 'Synced SL and VL Leave Card balances across 2015–current year. Click Save Sheet to persist.',
+          ? `Added ${result.totalAddedRows} row${result.totalAddedRows === 1 ? '' : 's'} and synced Leave Card balances and schedule dates. Click Save Sheet to persist.`
+          : 'Synced Leave Card balances and schedule dates. Click Save Sheet to persist.',
       );
     },
     [employees],
