@@ -20,15 +20,20 @@ import {
   ChevronUp,
   Info,
   Loader2,
+  Lock,
+  Maximize2,
   Plus,
   RefreshCw,
   RotateCcw,
   RotateCw,
   ScanLine,
+  Sparkles,
   SwitchCamera,
   Trash2,
   Upload,
   X,
+  Zap,
+  ZapOff,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -39,13 +44,16 @@ import type {
 } from '../types/leave';
 import { computeViewfinderCropRect } from '../utils/cameraCrop';
 import {
-  captureFullLeaveCardVideoFrame,
+  assessLeaveCardDataUrlQuality,
+  captureFullLeaveCardFromTrackOrVideo,
+  enhanceLeaveCardDataUrl,
   isStaticHostWithoutApi,
   prepareLeaveCardScanImage,
   rotateImageDataUrl90,
   scanLeaveCardPageFromImage,
   type PreparedScanImage,
 } from '../utils/clientCredentialScanner';
+import type { LedgerImageQualityReport } from '../utils/ledgerImageEnhance';
 import type { EntryInputPayload, LeaveCardImportProgress } from '../utils/firestorePayloads';
 import {
   formatLeaveBalance,
@@ -55,6 +63,7 @@ import {
 import {
   MAX_SCANNED_PAGES,
   MAX_SCAN_NUMERIC_VALUE,
+  checkScannedEmployeeMatchTarget,
   deriveScannedPagePositionEntry,
   extractValidYear,
   findMatchingEmployeeForScan,
@@ -124,6 +133,9 @@ interface QueuedCardPage {
   id: string;
   label: string;
   imageDataUrl: string;
+  originalImageDataUrl?: string;
+  isEnhanced?: boolean;
+  quality?: LedgerImageQualityReport | null;
   mimeType: PreparedScanImage['mimeType'];
   status: PageScanStatus;
   result: ScannedLeaveCardPageResult | null;
@@ -208,6 +220,13 @@ export function FullLeaveCardScannerModal({
   const [cameraReady, setCameraReady] = useState(false);
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [lastCapturedFlash, setLastCapturedFlash] = useState<string | null>(null);
+  const [torchSupported, setTorchSupported] = useState(false);
+  const [torchEnabled, setTorchEnabled] = useState(false);
+  const [captureFullFrame, setCaptureFullFrame] = useState(true);
+  const [autoEnhanceCapture, setAutoEnhanceCapture] = useState(true);
+  const [isCapturingFrame, setIsCapturingFrame] = useState(false);
+  const [enhancingPageId, setEnhancingPageId] = useState<string | null>(null);
+  const [focusPoint, setFocusPoint] = useState<{ x: number; y: number } | null>(null);
 
   // Scanning state
   const [isScanning, setIsScanning] = useState(false);
@@ -280,6 +299,9 @@ export function FullLeaveCardScannerModal({
     }
     setCameraReady(false);
     setIsStartingCamera(false);
+    setTorchSupported(false);
+    setTorchEnabled(false);
+    setFocusPoint(null);
   }, []);
 
   // Reset modal cleanly each time it transitions from closed to open
@@ -393,15 +415,44 @@ export function FullLeaveCardScannerModal({
         const stream = await navigator.mediaDevices.getUserMedia({
           video: {
             facingMode: { ideal: requestedFacing },
-            width: { ideal: 1920 },
-            height: { ideal: 2560 },
+            width: { ideal: 2560 },
+            height: { ideal: 1920 },
           },
           audio: false,
         });
         streamRef.current = stream;
+
+        const videoTrack = stream.getVideoTracks()[0];
+        if (videoTrack) {
+          const caps =
+            typeof videoTrack.getCapabilities === 'function'
+              ? (videoTrack.getCapabilities() as MediaTrackCapabilities & {
+                  torch?: boolean;
+                  focusMode?: string[];
+                  exposureMode?: string[];
+                })
+              : undefined;
+          setTorchSupported(Boolean(caps?.torch));
+
+          const advanced: Record<string, unknown> = {};
+          if (caps && Array.isArray(caps.focusMode) && caps.focusMode.includes('continuous')) {
+            advanced.focusMode = 'continuous';
+          }
+          if (caps && Array.isArray(caps.exposureMode) && caps.exposureMode.includes('continuous')) {
+            advanced.exposureMode = 'continuous';
+          }
+          if (Object.keys(advanced).length > 0 && typeof videoTrack.applyConstraints === 'function') {
+            await videoTrack
+              .applyConstraints({ advanced: [advanced] } as unknown as MediaTrackConstraints)
+              .catch(() => {
+                // Ignore unsupported constraint combinations on older phones
+              });
+          }
+        }
+
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
-          await videoRef.current.play().catch(() => {
+          void videoRef.current.play().catch(() => {
             // Autoplay promise may reject quietly if already playing
           });
         }
@@ -422,6 +473,59 @@ export function FullLeaveCardScannerModal({
     },
     [stopCameraStream],
   );
+
+  const handleToggleTorch = async () => {
+    const videoTrack = streamRef.current?.getVideoTracks()[0];
+    if (!videoTrack || !torchSupported) return;
+    const next = !torchEnabled;
+    try {
+      await videoTrack.applyConstraints({
+        advanced: [{ torch: next }],
+      } as unknown as MediaTrackConstraints);
+      setTorchEnabled(next);
+    } catch {
+      setCameraError('Flash/torch could not be toggled on this device.');
+    }
+  };
+
+  const handleTapToFocus = (e: React.MouseEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const xPct = Math.min(95, Math.max(5, ((e.clientX - rect.left) / rect.width) * 100));
+    const yPct = Math.min(95, Math.max(5, ((e.clientY - rect.top) / rect.height) * 100));
+    setFocusPoint({ x: xPct, y: yPct });
+    window.setTimeout(() => setFocusPoint(null), 900);
+
+    const videoTrack = streamRef.current?.getVideoTracks()[0];
+    if (!videoTrack || typeof videoTrack.applyConstraints !== 'function') return;
+    const caps =
+      typeof videoTrack.getCapabilities === 'function'
+        ? (videoTrack.getCapabilities() as MediaTrackCapabilities & {
+            focusMode?: string[];
+          })
+        : undefined;
+    if (caps && Array.isArray(caps.focusMode)) {
+      const targetMode = caps.focusMode.includes('single-shot')
+        ? 'single-shot'
+        : caps.focusMode.includes('continuous')
+          ? 'continuous'
+          : '';
+      if (targetMode) {
+        void videoTrack
+          .applyConstraints({
+            advanced: [
+              {
+                focusMode: targetMode,
+                pointsOfInterest: [{ x: xPct / 100, y: yPct / 100 }],
+              },
+            ],
+          } as unknown as MediaTrackConstraints)
+          .catch(() => {
+            // Fall back silently if device ignores pointsOfInterest
+          });
+      }
+    }
+  };
 
   const handleCloseCamera = () => {
     stopCameraStream();
@@ -450,11 +554,27 @@ export function FullLeaveCardScannerModal({
     for (const file of filesToProcess) {
       try {
         const prepared = await prepareLeaveCardScanImage(file);
+        const pageId = createClientPageId();
+        let displayDataUrl = prepared.imageDataUrl;
+        let isEnhanced = false;
+        if (autoEnhanceCapture) {
+          try {
+            const enhanced = await enhanceLeaveCardDataUrl(prepared.imageDataUrl);
+            displayDataUrl = enhanced.imageDataUrl;
+            isEnhanced = true;
+          } catch {
+            // Keep original photo if enhancement fails
+          }
+        }
+        const quality = await assessLeaveCardDataUrlQuality(prepared.imageDataUrl);
         added.push({
-          id: createClientPageId(),
+          id: pageId,
           label: file.name || `Page ${pages.length + added.length + 1}`,
-          imageDataUrl: prepared.imageDataUrl,
-          mimeType: prepared.mimeType,
+          imageDataUrl: displayDataUrl,
+          originalImageDataUrl: prepared.imageDataUrl,
+          isEnhanced,
+          quality,
+          mimeType: isEnhanced ? 'image/jpeg' : prepared.mimeType,
           status: 'pending',
           result: null,
           error: '',
@@ -499,16 +619,23 @@ export function FullLeaveCardScannerModal({
     }
   };
 
-  const handleCaptureCameraPage = () => {
-    if (!videoRef.current) return;
+  const handleCaptureCameraPage = async () => {
+    if (!videoRef.current || isCapturingFrame) return;
     if (pages.length >= MAX_SCANNED_PAGES) {
       setCameraError(`Maximum of ${MAX_SCANNED_PAGES} pages reached.`);
       return;
     }
+    setIsCapturingFrame(true);
+    setCameraError(null);
     try {
       const video = videoRef.current;
       let crop;
-      if (videoContainerRef.current && guideFrameRef.current && video.videoWidth > 0) {
+      if (
+        !captureFullFrame &&
+        videoContainerRef.current &&
+        guideFrameRef.current &&
+        video.videoWidth > 0
+      ) {
         const containerRect = videoContainerRef.current.getBoundingClientRect();
         const frameRect = guideFrameRef.current.getBoundingClientRect();
         crop = computeViewfinderCropRect({
@@ -520,27 +647,93 @@ export function FullLeaveCardScannerModal({
           frameTop: frameRect.top - containerRect.top,
           frameWidth: frameRect.width,
           frameHeight: frameRect.height,
-          paddingRatio: 0.04,
+          paddingRatio: 0.08,
         });
       }
-      const prepared = captureFullLeaveCardVideoFrame(video, crop);
+      const videoTrack = streamRef.current?.getVideoTracks()[0] ?? null;
+      const captured = await captureFullLeaveCardFromTrackOrVideo({
+        track: videoTrack,
+        video,
+        crop,
+        enhance: autoEnhanceCapture,
+      });
+      const quality = await assessLeaveCardDataUrlQuality(captured.originalDataUrl);
       const nextNum = pages.length + 1;
       setPages((prev) => [
         ...prev,
         {
           id: createClientPageId(),
           label: `Captured Page ${nextNum}`,
-          imageDataUrl: prepared.imageDataUrl,
-          mimeType: prepared.mimeType,
+          imageDataUrl: captured.imageDataUrl,
+          originalImageDataUrl: captured.originalDataUrl,
+          isEnhanced: autoEnhanceCapture,
+          quality,
+          mimeType: captured.mimeType,
           status: 'pending',
           result: null,
           error: '',
         },
       ]);
-      setLastCapturedFlash(`Added Page ${nextNum}`);
-      window.setTimeout(() => setLastCapturedFlash(null), 1600);
+      const qualityHint =
+        quality && quality.status === 'warning'
+          ? ` — ${quality.issues[0].label}`
+          : captured.usedHighResPhoto
+            ? ' (HD Photo)'
+            : '';
+      setLastCapturedFlash(`Added Page ${nextNum}${qualityHint}`);
+      window.setTimeout(() => setLastCapturedFlash(null), 2000);
     } catch (err) {
       setCameraError(err instanceof Error ? err.message : 'Could not capture frame.');
+    } finally {
+      setIsCapturingFrame(false);
+    }
+  };
+
+  const handleToggleEnhancePage = async (pageId: string) => {
+    const target = pages.find((p) => p.id === pageId);
+    if (!target || enhancingPageId) return;
+    const baseOriginal = target.originalImageDataUrl ?? target.imageDataUrl;
+    if (target.isEnhanced) {
+      setPages((prev) =>
+        prev.map((p) =>
+          p.id === pageId
+            ? {
+                ...p,
+                imageDataUrl: baseOriginal,
+                isEnhanced: false,
+                status: stage === 'review' ? p.status : 'pending',
+                result: stage === 'review' ? p.result : null,
+                error: stage === 'review' ? p.error : '',
+              }
+            : p,
+        ),
+      );
+      return;
+    }
+
+    setEnhancingPageId(pageId);
+    try {
+      const enhanced = await enhanceLeaveCardDataUrl(baseOriginal);
+      setPages((prev) =>
+        prev.map((p) =>
+          p.id === pageId
+            ? {
+                ...p,
+                imageDataUrl: enhanced.imageDataUrl,
+                originalImageDataUrl: baseOriginal,
+                isEnhanced: true,
+                mimeType: enhanced.mimeType,
+                status: stage === 'review' ? p.status : 'pending',
+                result: stage === 'review' ? p.result : null,
+                error: stage === 'review' ? p.error : '',
+              }
+            : p,
+        ),
+      );
+    } catch (err) {
+      setQueueError(err instanceof Error ? err.message : 'Could not enhance image.');
+    } finally {
+      setEnhancingPageId(null);
     }
   };
 
@@ -560,14 +753,21 @@ export function FullLeaveCardScannerModal({
     if (!target || rotatingPageId) return;
     setRotatingPageId(pageId);
     try {
-      const rotated = await rotateImageDataUrl90(target.imageDataUrl);
+      const baseOriginal = target.originalImageDataUrl ?? target.imageDataUrl;
+      const rotatedOriginal = await rotateImageDataUrl90(baseOriginal);
+      const nextDisplay = target.isEnhanced
+        ? await enhanceLeaveCardDataUrl(rotatedOriginal.imageDataUrl)
+        : rotatedOriginal;
+      const quality = await assessLeaveCardDataUrlQuality(rotatedOriginal.imageDataUrl);
       setPages((prev) =>
         prev.map((p) =>
           p.id === pageId
             ? {
                 ...p,
-                imageDataUrl: rotated.imageDataUrl,
-                mimeType: rotated.mimeType,
+                imageDataUrl: nextDisplay.imageDataUrl,
+                originalImageDataUrl: rotatedOriginal.imageDataUrl,
+                quality,
+                mimeType: nextDisplay.mimeType,
                 status: stage === 'review' ? p.status : 'pending',
                 result: stage === 'review' ? p.result : null,
                 error: stage === 'review' ? p.error : '',
@@ -889,6 +1089,19 @@ export function FullLeaveCardScannerModal({
     [rows, effectiveOpeningVl, effectiveOpeningSl],
   );
 
+  const isLockedToTarget = Boolean(initialTargetEmployee);
+
+  const lockedTargetCheck = useMemo(() => {
+    if (!initialTargetEmployee) return null;
+    return checkScannedEmployeeMatchTarget(
+      { name: headerForm.name, cardNumber: headerForm.cardNumber },
+      initialTargetEmployee,
+      employees,
+    );
+  }, [initialTargetEmployee, headerForm.name, headerForm.cardNumber, employees]);
+
+  const isLockedMismatch = lockedTargetCheck?.status === 'mismatch';
+
   const suggestedMatch = useMemo(() => {
     if (initialTargetEmployee || !headerForm.name.trim()) return null;
     return findMatchingEmployeeForScan(
@@ -1159,19 +1372,26 @@ export function FullLeaveCardScannerModal({
   };
 
   const handleSwitchMode = (nextMode: FullCardImportMode, employeeIdOverride?: string) => {
+    if (initialTargetEmployee && nextMode === 'create') {
+      return;
+    }
     setMode(nextMode);
     setConfirmReplace(false);
     setValidationErrors([]);
     setMissingNameError(false);
     setImportError(null);
 
-    let resolvedTargetId = targetEmployeeId;
-    if (employeeIdOverride) {
-      resolvedTargetId = employeeIdOverride;
-      setTargetEmployeeId(employeeIdOverride);
-    } else if (nextMode !== 'create' && !targetEmployeeId && suggestedMatch) {
-      resolvedTargetId = suggestedMatch.employee.id;
-      setTargetEmployeeId(suggestedMatch.employee.id);
+    let resolvedTargetId = initialTargetEmployee ? initialTargetEmployee.id : targetEmployeeId;
+    if (!initialTargetEmployee) {
+      if (employeeIdOverride) {
+        resolvedTargetId = employeeIdOverride;
+        setTargetEmployeeId(employeeIdOverride);
+      } else if (nextMode !== 'create' && !targetEmployeeId && suggestedMatch) {
+        resolvedTargetId = suggestedMatch.employee.id;
+        setTargetEmployeeId(suggestedMatch.employee.id);
+      }
+    } else {
+      setTargetEmployeeId(initialTargetEmployee.id);
     }
 
     syncPositionHistoryForTarget(nextMode, resolvedTargetId);
@@ -1192,11 +1412,16 @@ export function FullLeaveCardScannerModal({
     if (isImporting) return;
     setImportError(null);
 
+    const effectiveTargetId = initialTargetEmployee ? initialTargetEmployee.id : targetEmployeeId;
     const validation = validateLeaveCardImport({
       mode,
       employeeName: headerForm.name,
-      targetEmployeeId,
+      targetEmployeeId: effectiveTargetId,
       rows,
+      lockedTargetEmployee: initialTargetEmployee,
+      scannedHeaderName: headerForm.name,
+      scannedCardNumber: headerForm.cardNumber,
+      allEmployees: employees,
     });
 
     const allErrors = [...validation.errors];
@@ -1356,19 +1581,33 @@ export function FullLeaveCardScannerModal({
               <ScanLine className="w-4.5 h-4.5" aria-hidden="true" />
             </div>
             <div className="min-w-0">
-              <h2
-                id="full-card-scanner-title"
-                className="text-base sm:text-lg font-semibold text-slate-900 truncate"
-              >
-                Scan Full Leave Card
-              </h2>
+              <div className="flex items-center gap-2 min-w-0">
+                <h2
+                  id="full-card-scanner-title"
+                  className="text-base sm:text-lg font-semibold text-slate-900 truncate"
+                >
+                  {initialTargetEmployee
+                    ? `Scan Card — ${initialTargetEmployee.name}`
+                    : 'Scan Full Leave Card (All Employees)'}
+                </h2>
+                {isLockedToTarget && (
+                  <span
+                    data-testid="locked-scanner-header-badge"
+                    className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-800 shrink-0"
+                  >
+                    <Lock className="w-3 h-3" aria-hidden="true" />
+                    <span>Card-Locked</span>
+                  </span>
+                )}
+              </div>
               <p className="text-xs text-slate-500 truncate">
-                {stage === 'queue' &&
-                  'Upload or capture front and continuation pages to transcribe the header and every ledger row.'}
-                {stage === 'scanning' &&
-                  'Reading every line and column verbatim from your leave card.'}
-                {stage === 'review' &&
-                  'Everything on the card is copied literally. Edit any cell if needed, then save.'}
+                {isLockedToTarget && initialTargetEmployee
+                  ? `Locked to ${initialTargetEmployee.name}'s card/ledger only. Use the Dashboard scanner to scan other employees.`
+                  : stage === 'queue'
+                    ? 'Dashboard mode: upload or capture any employee leave card to create, append, or replace.'
+                    : stage === 'scanning'
+                      ? 'Reading every line and column verbatim from your leave card.'
+                      : 'Everything on the card is copied literally. Edit any cell if needed, then save.'}
               </p>
             </div>
           </div>
@@ -1423,23 +1662,36 @@ export function FullLeaveCardScannerModal({
           </div>
         </header>
 
-        {/* Target Employee Context Strip */}
-        {initialTargetEmployee && initialTargetSummary && stage !== 'review' && (
-          <div className="px-4 sm:px-6 py-2 bg-[#1E3A5F]/[0.05] border-b border-slate-200 text-xs text-slate-700 flex flex-wrap items-center gap-x-2 gap-y-0.5 shrink-0">
-            <span className="font-semibold text-[#1E3A5F]">Scanning for:</span>
-            <span className="font-semibold text-slate-900">{initialTargetEmployee.name}</span>
-            <span className="text-slate-400" aria-hidden="true">·</span>
-            <span className="font-mono tabular-nums">
-              {initialTargetEmployee.entries.length}{' '}
-              {initialTargetEmployee.entries.length === 1 ? 'existing entry' : 'existing entries'}
-            </span>
-            <span className="text-slate-400" aria-hidden="true">·</span>
-            <span className="font-mono tabular-nums text-[#1E3A5F]">
-              VL {formatLeaveBalance(initialTargetSummary.vlBalance)}
-            </span>
-            <span className="text-slate-400" aria-hidden="true">/</span>
-            <span className="font-mono tabular-nums text-emerald-700">
-              SL {formatLeaveBalance(initialTargetSummary.slBalance)}
+        {/* Target Employee Context Strip (shown in all stages when locked to a specific employee card) */}
+        {initialTargetEmployee && initialTargetSummary && (
+          <div
+            data-testid="locked-scanner-context-strip"
+            className="px-4 sm:px-6 py-2 bg-[#1E3A5F]/[0.05] border-b border-slate-200 text-xs text-slate-700 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 shrink-0"
+          >
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+              <Lock className="w-3.5 h-3.5 text-[#1E3A5F] shrink-0" aria-hidden="true" />
+              <span className="font-semibold text-[#1E3A5F]">Locked to:</span>
+              <span className="font-semibold text-slate-900">{initialTargetEmployee.name}</span>
+              <span className="text-slate-400" aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">
+                Card #{initialTargetEmployee.cardNumber || '—'}
+              </span>
+              <span className="text-slate-400" aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">
+                {initialTargetEmployee.entries.length}{' '}
+                {initialTargetEmployee.entries.length === 1 ? 'existing entry' : 'existing entries'}
+              </span>
+              <span className="text-slate-400" aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums text-[#1E3A5F]">
+                VL {formatLeaveBalance(initialTargetSummary.vlBalance)}
+              </span>
+              <span className="text-slate-400" aria-hidden="true">/</span>
+              <span className="font-mono tabular-nums text-emerald-700">
+                SL {formatLeaveBalance(initialTargetSummary.slBalance)}
+              </span>
+            </div>
+            <span className="text-[11px] font-medium text-slate-500">
+              Only this employee&apos;s card can be saved here.
             </span>
           </div>
         )}
@@ -1518,7 +1770,7 @@ export function FullLeaveCardScannerModal({
                     <button
                       type="button"
                       onClick={handleCloseCamera}
-                      className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer"
+                      className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer whitespace-nowrap shrink-0"
                     >
                       Done Capturing
                     </button>
@@ -1551,15 +1803,26 @@ export function FullLeaveCardScannerModal({
                     <>
                       <div
                         ref={videoContainerRef}
-                        className="relative w-full h-[52vh] min-h-[320px] max-h-[540px] bg-slate-950 overflow-hidden flex items-center justify-center"
+                        onClick={handleTapToFocus}
+                        title="Tap anywhere on the ledger to focus"
+                        className="relative w-full h-[38vh] min-h-[220px] max-h-[540px] sm:h-[52vh] sm:min-h-[320px] bg-slate-950 overflow-hidden flex items-center justify-center cursor-crosshair"
                       >
                         <video
                           ref={videoRef}
                           playsInline
                           muted
                           autoPlay
-                          onLoadedMetadata={() => setCameraReady(true)}
-                          className="w-full h-full object-cover"
+                          onLoadedMetadata={() => {
+                            setCameraReady(true);
+                            setIsStartingCamera(false);
+                          }}
+                          onPlaying={() => {
+                            setCameraReady(true);
+                            setIsStartingCamera(false);
+                          }}
+                          className={`w-full h-full ${
+                            captureFullFrame ? 'object-contain' : 'object-cover'
+                          }`}
                         />
                         {isStartingCamera && (
                           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-slate-950/80 text-white text-xs">
@@ -1567,23 +1830,38 @@ export function FullLeaveCardScannerModal({
                             <span>Starting camera...</span>
                           </div>
                         )}
-                        {/* Portrait Leave Card Guide Frame */}
-                        <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-4">
+                        {/* Portrait Leave Card Guide Frame (hidden when Full Frame mode is active so edges aren't cropped) */}
+                        {!captureFullFrame && (
+                          <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-4">
+                            <div
+                              ref={guideFrameRef}
+                              className="h-full max-h-[90%] aspect-[3/4] max-w-[90%] border-2 border-white/85 rounded-md shadow-[0_0_0_9999px_rgba(15,23,42,0.45)]"
+                            />
+                          </div>
+                        )}
+                        {/* Subtle edge hint for Full Frame mode */}
+                        {captureFullFrame && !isStartingCamera && (
+                          <div className="pointer-events-none absolute bottom-2.5 left-1/2 -translate-x-1/2 px-2.5 py-1 rounded bg-slate-900/75 text-white/95 text-[11px] font-medium whitespace-nowrap">
+                            Full frame — tap ledger to focus &amp; keep all columns inside
+                          </div>
+                        )}
+                        {focusPoint && (
                           <div
-                            ref={guideFrameRef}
-                            className="h-full max-h-[90%] aspect-[3/4] max-w-[90%] border-2 border-white/85 rounded-md shadow-[0_0_0_9999px_rgba(15,23,42,0.45)]"
+                            aria-hidden="true"
+                            className="pointer-events-none absolute w-12 h-12 -translate-x-1/2 -translate-y-1/2 rounded-md border-2 border-amber-300 shadow-sm animate-ping"
+                            style={{ left: `${focusPoint.x}%`, top: `${focusPoint.y}%` }}
                           />
-                        </div>
+                        )}
                         {lastCapturedFlash && (
-                          <div className="absolute top-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-md bg-emerald-600 text-white text-xs font-semibold shadow-md flex items-center gap-1.5">
+                          <div className="absolute top-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-md bg-emerald-600 text-white text-xs font-semibold shadow-md flex items-center gap-1.5 whitespace-nowrap">
                             <Check className="w-3.5 h-3.5" aria-hidden="true" />
                             <span>{lastCapturedFlash}</span>
                           </div>
                         )}
                       </div>
 
-                      <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
+                      <div className="px-3 sm:px-4 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <button
                             type="button"
                             onClick={() => {
@@ -1591,29 +1869,88 @@ export function FullLeaveCardScannerModal({
                               setFacingMode(next);
                               void startCamera(next);
                             }}
-                            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer"
+                            className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer"
                           >
                             <SwitchCamera className="w-3.5 h-3.5" aria-hidden="true" />
                             <span>Flip</span>
                           </button>
+                          {torchSupported && (
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleTorch()}
+                              aria-pressed={torchEnabled}
+                              data-testid="camera-torch-toggle"
+                              className={`inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium border rounded-md cursor-pointer ${
+                                torchEnabled
+                                  ? 'bg-amber-500 text-white border-amber-600 hover:bg-amber-600'
+                                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                              }`}
+                            >
+                              {torchEnabled ? (
+                                <Zap className="w-3.5 h-3.5" aria-hidden="true" />
+                              ) : (
+                                <ZapOff className="w-3.5 h-3.5" aria-hidden="true" />
+                              )}
+                              <span>{torchEnabled ? 'Flash On' : 'Flash'}</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setCaptureFullFrame((prev) => !prev)}
+                            aria-pressed={captureFullFrame}
+                            data-testid="camera-fullframe-toggle"
+                            title="Full Frame keeps every left/right column from getting clipped"
+                            className={`inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium border rounded-md cursor-pointer ${
+                              captureFullFrame
+                                ? 'bg-[#1E3A5F]/10 text-[#1E3A5F] border-[#1E3A5F]/30'
+                                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                            }`}
+                          >
+                            <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>{captureFullFrame ? 'Full Frame' : 'Crop Guide'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setAutoEnhanceCapture((prev) => !prev)}
+                            aria-pressed={autoEnhanceCapture}
+                            data-testid="camera-enhance-toggle"
+                            title="Auto-brightens shadows, sharpens handwriting, and keeps ink colors"
+                            className={`inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium border rounded-md cursor-pointer ${
+                              autoEnhanceCapture
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                            }`}
+                          >
+                            <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>{autoEnhanceCapture ? 'Enhance On' : 'Enhance Off'}</span>
+                          </button>
                           <button
                             type="button"
                             onClick={() => cameraFallbackInputRef.current?.click()}
-                            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer"
+                            title="Open your phone's native HDR camera for the sharpest possible capture"
+                            className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer"
                           >
                             <Camera className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>Use Phone Camera App</span>
+                            <span>Phone Camera App</span>
                           </button>
                         </div>
 
                         <button
                           type="button"
-                          onClick={handleCaptureCameraPage}
-                          disabled={!cameraReady || pages.length >= MAX_SCANNED_PAGES}
-                          className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-semibold text-white bg-[#1E3A5F] rounded-md hover:bg-[#294973] disabled:opacity-50 cursor-pointer"
+                          onClick={() => void handleCaptureCameraPage()}
+                          disabled={!cameraReady || isCapturingFrame || pages.length >= MAX_SCANNED_PAGES}
+                          className="order-first w-full justify-center sm:order-none sm:w-auto inline-flex items-center gap-1.5 px-5 py-2.5 sm:py-2 text-xs font-semibold text-white bg-[#1E3A5F] rounded-md hover:bg-[#294973] disabled:opacity-50 cursor-pointer"
                         >
-                          <Camera className="w-4 h-4" aria-hidden="true" />
-                          <span>Capture Page {pages.length + 1}</span>
+                          {isCapturingFrame ? (
+                            <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <Camera className="w-4 h-4" aria-hidden="true" />
+                          )}
+                          <span>
+                            {isCapturingFrame
+                              ? 'Capturing...'
+                              : `Capture Page ${pages.length + 1}`}
+                          </span>
                         </button>
                       </div>
                     </>
@@ -1726,77 +2063,142 @@ export function FullLeaveCardScannerModal({
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-                    {pages.map((page, idx) => (
-                      <div
-                        key={page.id}
-                        data-testid={`queued-page-${idx + 1}`}
-                        className="bg-white border border-slate-200 rounded-lg overflow-hidden flex flex-col"
-                      >
-                        <div className="px-3 py-2 border-b border-slate-100 flex items-center justify-between gap-2 bg-slate-50">
-                          <span className="text-xs font-semibold text-slate-800 truncate">
-                            Page {idx + 1}
-                            {idx === 0 ? ' (Front)' : ''}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleRemovePage(page.id)}
-                            aria-label={`Remove page ${idx + 1}`}
-                            className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                          </button>
-                        </div>
-
-                        <div className="aspect-[3/4] bg-slate-100 overflow-hidden flex items-center justify-center p-1.5">
-                          <img
-                            src={page.imageDataUrl}
-                            alt={`Leave card page ${idx + 1}: ${page.label}`}
-                            className="max-w-full max-h-full object-contain rounded-xs"
-                          />
-                        </div>
-
-                        <div className="px-2.5 py-2 border-t border-slate-100 flex items-center justify-between gap-1 bg-white">
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => handleMovePage(idx, -1)}
-                              disabled={idx === 0}
-                              aria-label={`Move page ${idx + 1} earlier`}
-                              title="Move earlier"
-                              className="p-1 text-slate-600 border border-slate-200 rounded hover:bg-slate-100 disabled:opacity-35 cursor-pointer"
-                            >
-                              <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleMovePage(idx, 1)}
-                              disabled={idx === pages.length - 1}
-                              aria-label={`Move page ${idx + 1} later`}
-                              title="Move later"
-                              className="p-1 text-slate-600 border border-slate-200 rounded hover:bg-slate-100 disabled:opacity-35 cursor-pointer"
-                            >
-                              <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
-                            </button>
+                    {pages.map((page, idx) => {
+                      const primaryIssue =
+                        page.quality && page.quality.status === 'warning'
+                          ? page.quality.issues[0]
+                          : null;
+                      return (
+                        <div
+                          key={page.id}
+                          data-testid={`queued-page-${idx + 1}`}
+                          className="bg-white border border-slate-200 rounded-lg overflow-hidden flex flex-col"
+                        >
+                          <div className="px-3 py-2 border-b border-slate-100 flex items-center justify-between gap-2 bg-slate-50">
+                            <span className="text-xs font-semibold text-slate-800 truncate">
+                              Page {idx + 1}
+                              {idx === 0 ? ' (Front)' : ''}
+                            </span>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {page.quality?.status === 'good' && (
+                                <span
+                                  data-testid={`page-quality-badge-${idx + 1}`}
+                                  title="Sharp and evenly lit for accurate reading"
+                                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded"
+                                >
+                                  <Check className="w-2.5 h-2.5" aria-hidden="true" />
+                                  <span>Sharp</span>
+                                </span>
+                              )}
+                              {primaryIssue && (
+                                <span
+                                  data-testid={`page-quality-badge-${idx + 1}`}
+                                  title={primaryIssue.tip}
+                                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded"
+                                >
+                                  <AlertTriangle className="w-2.5 h-2.5" aria-hidden="true" />
+                                  <span>{primaryIssue.label}</span>
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleRemovePage(page.id)}
+                                aria-label={`Remove page ${idx + 1}`}
+                                className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
                           </div>
 
-                          <button
-                            type="button"
-                            onClick={() => void handleRotatePage(page.id)}
-                            disabled={rotatingPageId === page.id}
-                            aria-label={`Rotate page ${idx + 1} clockwise`}
-                            title="Rotate 90° clockwise"
-                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 border border-slate-200 rounded hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
-                          >
-                            {rotatingPageId === page.id ? (
-                              <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
-                            ) : (
-                              <RotateCw className="w-3 h-3" aria-hidden="true" />
-                            )}
-                            <span>Rotate</span>
-                          </button>
+                          <div className="aspect-[3/4] bg-slate-100 overflow-hidden flex items-center justify-center p-1.5">
+                            <img
+                              src={page.imageDataUrl}
+                              alt={`Leave card page ${idx + 1}: ${page.label}`}
+                              className="max-w-full max-h-full object-contain rounded-xs"
+                            />
+                          </div>
+
+                          {primaryIssue && (
+                            <div
+                              data-testid={`page-quality-tip-${idx + 1}`}
+                              className="px-2.5 py-1.5 bg-amber-50/90 border-t border-amber-200/80 text-[11px] leading-snug text-amber-900"
+                            >
+                              {primaryIssue.tip}
+                            </div>
+                          )}
+
+                          <div className="px-2.5 py-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-1.5 bg-white mt-auto">
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleMovePage(idx, -1)}
+                                disabled={idx === 0}
+                                aria-label={`Move page ${idx + 1} earlier`}
+                                title="Move earlier"
+                                className="p-1 text-slate-600 border border-slate-200 rounded hover:bg-slate-100 disabled:opacity-35 cursor-pointer"
+                              >
+                                <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleMovePage(idx, 1)}
+                                disabled={idx === pages.length - 1}
+                                aria-label={`Move page ${idx + 1} later`}
+                                title="Move later"
+                                className="p-1 text-slate-600 border border-slate-200 rounded hover:bg-slate-100 disabled:opacity-35 cursor-pointer"
+                              >
+                                <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
+
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => void handleToggleEnhancePage(page.id)}
+                                disabled={enhancingPageId === page.id || rotatingPageId === page.id}
+                                aria-pressed={Boolean(page.isEnhanced)}
+                                aria-label={`${page.isEnhanced ? 'Use original photo for' : 'Enhance'} page ${idx + 1}`}
+                                data-testid={`page-enhance-toggle-${idx + 1}`}
+                                title={
+                                  page.isEnhanced
+                                    ? 'Enhanced for faded ink & shadows — click to switch back to original'
+                                    : 'Boost contrast & sharpen handwriting while preserving ink colors'
+                                }
+                                className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium border rounded disabled:opacity-50 cursor-pointer ${
+                                  page.isEnhanced
+                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
+                                    : 'text-slate-700 border-slate-200 hover:bg-slate-100'
+                                }`}
+                              >
+                                {enhancingPageId === page.id ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                                ) : (
+                                  <Sparkles className="w-3 h-3" aria-hidden="true" />
+                                )}
+                                <span>{page.isEnhanced ? 'Enhanced' : 'Enhance'}</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => void handleRotatePage(page.id)}
+                                disabled={rotatingPageId === page.id || enhancingPageId === page.id}
+                                aria-label={`Rotate page ${idx + 1} clockwise`}
+                                title="Rotate 90° clockwise"
+                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 border border-slate-200 rounded hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
+                              >
+                                {rotatingPageId === page.id ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                                ) : (
+                                  <RotateCw className="w-3 h-3" aria-hidden="true" />
+                                )}
+                                <span>Rotate</span>
+                              </button>
+                            </div>
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </section>
               )}
@@ -1804,8 +2206,8 @@ export function FullLeaveCardScannerModal({
               {/* Compact Scanning Tips */}
               <div className="bg-white border border-slate-200 rounded-lg px-4 py-3 text-xs text-slate-600 grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <div>
-                  <span className="font-semibold text-slate-800">Keep pages upright &amp; flat:</span>{' '}
-                  Rotate sideways photos before scanning for better digit accuracy.
+                  <span className="font-semibold text-slate-800">Crisp phone capture:</span>{' '}
+                  Keep pages flat in Full Frame, tap to focus, use Flash in dim light, and leave Enhance on for faded ink.
                 </div>
                 <div>
                   <span className="font-semibold text-slate-800">Copies every line &amp; column:</span>{' '}
@@ -2125,14 +2527,20 @@ export function FullLeaveCardScannerModal({
                     <div
                       role="group"
                       aria-label="Import mode"
-                      className="w-full sm:w-auto grid grid-cols-3 sm:inline-flex rounded-md border border-slate-300 overflow-hidden bg-slate-50"
+                      className={`w-full sm:w-auto grid ${
+                        isLockedToTarget ? 'grid-cols-2' : 'grid-cols-3'
+                      } sm:inline-flex rounded-md border border-slate-300 overflow-hidden bg-slate-50`}
                     >
-                      {(
-                        [
-                          { id: 'create', label: 'Create New' },
-                          { id: 'append', label: 'Append Rows' },
-                          { id: 'replace', label: 'Replace All' },
-                        ] as const
+                      {(isLockedToTarget
+                        ? ([
+                            { id: 'append', label: 'Append Rows' },
+                            { id: 'replace', label: 'Replace All' },
+                          ] as const)
+                        : ([
+                            { id: 'create', label: 'Create New' },
+                            { id: 'append', label: 'Append Rows' },
+                            { id: 'replace', label: 'Replace All' },
+                          ] as const)
                       ).map((opt) => (
                         <button
                           key={opt.id}
@@ -2154,7 +2562,73 @@ export function FullLeaveCardScannerModal({
                     </div>
                   </div>
 
-                  {mode === 'create' && suggestedMatch && (
+                  {/* Employee-specific mismatch blocker / match verification */}
+                  {isLockedToTarget && initialTargetEmployee && lockedTargetCheck && (
+                    lockedTargetCheck.status === 'mismatch' ? (
+                      <div
+                        role="alert"
+                        data-testid="locked-employee-mismatch-banner"
+                        className="p-3 rounded-md bg-red-50 border border-red-300 text-xs text-red-900 space-y-2"
+                      >
+                        <div className="flex items-start gap-2">
+                          <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" aria-hidden="true" />
+                          <div className="min-w-0 space-y-0.5">
+                            <p className="font-semibold">Wrong employee card detected</p>
+                            <p className="text-red-800">
+                              This scanned card shows{' '}
+                              <strong className="font-semibold">&ldquo;{lockedTargetCheck.scannedName}&rdquo;</strong>
+                              {lockedTargetCheck.otherMatchName
+                                ? ` (matches ${lockedTargetCheck.otherMatchName})`
+                                : ''}
+                              , not <strong className="font-semibold">{initialTargetEmployee.name}</strong>.
+                              Only {initialTargetEmployee.name}&apos;s card can be saved here. Use the{' '}
+                              <strong className="font-semibold">Dashboard</strong> scanner to scan other employees.
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 sm:pl-6">
+                          <button
+                            type="button"
+                            onClick={() => setStage('queue')}
+                            className="px-2.5 py-1 text-[11px] font-semibold text-red-800 bg-white border border-red-300 rounded hover:bg-red-100 cursor-pointer"
+                          >
+                            Replace Photos
+                          </button>
+                          <button
+                            type="button"
+                            onClick={onClose}
+                            className="px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-100 cursor-pointer"
+                          >
+                            Close Scanner
+                          </button>
+                        </div>
+                      </div>
+                    ) : lockedTargetCheck.status === 'match' && lockedTargetCheck.confidence === 'exact' ? (
+                      <div
+                        data-testid="locked-employee-match-banner"
+                        className="flex items-center gap-2 px-3 py-2 rounded-md bg-emerald-50 border border-emerald-200 text-xs text-emerald-800"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" aria-hidden="true" />
+                        <span>
+                          Verified card owner: <strong className="font-semibold">{initialTargetEmployee.name}</strong>
+                        </span>
+                      </div>
+                    ) : (
+                      <div
+                        data-testid="locked-employee-caution-banner"
+                        className="flex items-start gap-2 px-3 py-2 rounded-md bg-amber-50 border border-amber-200 text-xs text-amber-900"
+                      >
+                        <Info className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
+                        <span>
+                          {lockedTargetCheck.status === 'match'
+                            ? `Partial name match (another employee may share this surname). Confirm these pages belong to ${initialTargetEmployee.name} before saving.`
+                            : `No name header detected (continuation page). Confirm these rows belong to ${initialTargetEmployee.name} before saving.`}
+                        </span>
+                      </div>
+                    )
+                  )}
+
+                  {!isLockedToTarget && mode === 'create' && suggestedMatch && (
                     <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md bg-amber-50 border border-amber-200 text-xs text-amber-900">
                       <span>
                         Matches existing card:{' '}
@@ -2185,33 +2659,52 @@ export function FullLeaveCardScannerModal({
 
                   {mode !== 'create' && (
                     <div className="space-y-2">
-                      <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                        <label
-                          htmlFor="scan-target-employee"
-                          className="text-xs font-medium text-slate-600 shrink-0"
-                        >
-                          Employee Card:
-                        </label>
-                        <select
-                          id="scan-target-employee"
-                          value={targetEmployeeId}
-                          onChange={(e) => {
-                            const nextId = e.target.value;
-                            setTargetEmployeeId(nextId);
-                            setConfirmReplace(false);
-                            syncPositionHistoryForTarget(mode, nextId);
-                          }}
-                          className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#1E3A5F] focus:ring-1 focus:ring-[#1E3A5F]/30"
-                        >
-                          <option value="">— Select existing employee —</option>
-                          {employees.map((emp) => (
-                            <option key={emp.id} value={emp.id}>
-                              {emp.name} (Card #{emp.cardNumber || '—'} · {emp.entries.length}{' '}
-                              {emp.entries.length === 1 ? 'row' : 'rows'})
-                            </option>
-                          ))}
-                        </select>
-                      </div>
+                      {isLockedToTarget && initialTargetEmployee ? (
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                          <span className="text-xs font-medium text-slate-600 shrink-0">
+                            Employee Card:
+                          </span>
+                          <div
+                            data-testid="locked-target-employee-display"
+                            className="flex-1 min-w-0 inline-flex items-center gap-2 px-2.5 py-1.5 text-xs bg-slate-100 border border-slate-300 rounded-md text-slate-900 font-medium"
+                          >
+                            <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" aria-hidden="true" />
+                            <span className="truncate">
+                              {initialTargetEmployee.name} (Card #{initialTargetEmployee.cardNumber || '—'} ·{' '}
+                              {initialTargetEmployee.entries.length}{' '}
+                              {initialTargetEmployee.entries.length === 1 ? 'row' : 'rows'})
+                            </span>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                          <label
+                            htmlFor="scan-target-employee"
+                            className="text-xs font-medium text-slate-600 shrink-0"
+                          >
+                            Employee Card:
+                          </label>
+                          <select
+                            id="scan-target-employee"
+                            value={targetEmployeeId}
+                            onChange={(e) => {
+                              const nextId = e.target.value;
+                              setTargetEmployeeId(nextId);
+                              setConfirmReplace(false);
+                              syncPositionHistoryForTarget(mode, nextId);
+                            }}
+                            className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#1E3A5F] focus:ring-1 focus:ring-[#1E3A5F]/30"
+                          >
+                            <option value="">— Select existing employee —</option>
+                            {employees.map((emp) => (
+                              <option key={emp.id} value={emp.id}>
+                                {emp.name} (Card #{emp.cardNumber || '—'} · {emp.entries.length}{' '}
+                                {emp.entries.length === 1 ? 'row' : 'rows'})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
 
                       {hasScannedHeader && (
                         <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
@@ -3384,9 +3877,14 @@ export function FullLeaveCardScannerModal({
                 <button
                   type="button"
                   onClick={() => void handleConfirmImport()}
-                  disabled={isImporting || rescanningPageNumber !== null}
+                  disabled={isImporting || rescanningPageNumber !== null || isLockedMismatch}
                   data-testid="confirm-full-card-import-button"
-                  className={`w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white rounded-md disabled:opacity-50 cursor-pointer ${
+                  title={
+                    isLockedMismatch && initialTargetEmployee
+                      ? `Blocked: scanned card does not match ${initialTargetEmployee.name}`
+                      : undefined
+                  }
+                  className={`w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white rounded-md disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
                     mode === 'replace'
                       ? 'bg-red-700 hover:bg-red-800'
                       : 'bg-[#1E3A5F] hover:bg-[#294973]'

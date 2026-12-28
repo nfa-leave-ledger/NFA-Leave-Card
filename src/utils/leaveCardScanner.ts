@@ -1014,6 +1014,72 @@ export function findMatchingEmployeeForScan<T extends EmployeeMatchCandidate>(
   return best ? { employee: best.employee, confidence: best.confidence } : null;
 }
 
+export type ScannedEmployeeTargetCheck =
+  | { status: 'match'; confidence: 'exact' | 'possible'; matchedName: string }
+  | { status: 'unknown' }
+  | { status: 'mismatch'; scannedName: string; otherMatchName?: string };
+
+/**
+ * Verifies whether a scanned leave card header belongs to the specific employee
+ * whose card/ledger scanner is currently open.
+ * - Blank header names (continuation/back pages) return 'unknown' so they remain reviewable.
+ * - Shared surnames with different given names (e.g. AMOYAN, MARK RAY E. vs AMOYAN, GLADYS O.) return 'mismatch'.
+ */
+export function checkScannedEmployeeMatchTarget(
+  header: Pick<ScannedLeaveCardHeader, 'name' | 'cardNumber'>,
+  targetEmployee: EmployeeMatchCandidate,
+  allEmployees: EmployeeMatchCandidate[] = [],
+): ScannedEmployeeTargetCheck {
+  const scannedName = header.name.trim();
+  if (!scannedName) {
+    return { status: 'unknown' };
+  }
+
+  const targetMatch = findMatchingEmployeeForScan(header, [targetEmployee]);
+  const otherEmployees = allEmployees.filter((emp) => emp.id !== targetEmployee.id);
+  const otherMatch =
+    otherEmployees.length > 0 ? findMatchingEmployeeForScan(header, otherEmployees) : null;
+
+  if (!targetMatch) {
+    return {
+      status: 'mismatch',
+      scannedName,
+      ...(otherMatch ? { otherMatchName: otherMatch.employee.name } : {}),
+    };
+  }
+
+  // If the scanned name is an exact match for a DIFFERENT employee while only a weak match for target, block it.
+  if (otherMatch && otherMatch.confidence === 'exact' && targetMatch.confidence !== 'exact') {
+    return {
+      status: 'mismatch',
+      scannedName,
+      otherMatchName: otherMatch.employee.name,
+    };
+  }
+
+  // Even if both look exact (rare duplicate/similar names), check surname+given match against target.
+  if (otherMatch && otherMatch.confidence === 'exact' && targetMatch.confidence === 'exact') {
+    const scannedParts = extractNameParts(scannedName);
+    const targetParts = extractNameParts(targetEmployee.name);
+    const otherParts = extractNameParts(otherMatch.employee.name);
+    const targetOverlap = tokensOverlapCount(scannedParts.given, targetParts.given);
+    const otherOverlap = tokensOverlapCount(scannedParts.given, otherParts.given);
+    if (otherOverlap > targetOverlap) {
+      return {
+        status: 'mismatch',
+        scannedName,
+        otherMatchName: otherMatch.employee.name,
+      };
+    }
+  }
+
+  return {
+    status: 'match',
+    confidence: otherMatch ? 'possible' : targetMatch.confidence,
+    matchedName: targetEmployee.name,
+  };
+}
+
 export function createScanBatchStamp(): string {
   const ts = Date.now().toString(36);
   const rand = Math.random().toString(36).slice(2, 6).padEnd(4, '0');
@@ -1039,12 +1105,43 @@ export function validateLeaveCardImport(params: {
   employeeName: string;
   targetEmployeeId: string;
   rows: ScannedLeaveCardRow[];
+  lockedTargetEmployee?: EmployeeMatchCandidate | null;
+  scannedHeaderName?: string;
+  scannedCardNumber?: string;
+  allEmployees?: EmployeeMatchCandidate[];
 }): LeaveCardImportValidation {
   const errors: string[] = [];
   const invalidRowIds: string[] = [];
   const includedRows = params.rows.filter((row) => row.included);
 
-  if (params.mode === 'create') {
+  if (params.lockedTargetEmployee) {
+    if (params.mode === 'create') {
+      errors.push(
+        `Scanning from ${params.lockedTargetEmployee.name}'s card cannot create a new employee card. Use the Dashboard scanner instead.`,
+      );
+    } else if (params.targetEmployeeId.trim() !== params.lockedTargetEmployee.id) {
+      errors.push(
+        `This scan is locked to ${params.lockedTargetEmployee.name}. Use the Dashboard scanner to update other employees.`,
+      );
+    }
+
+    const headerCheck = checkScannedEmployeeMatchTarget(
+      {
+        name: params.scannedHeaderName ?? '',
+        cardNumber: params.scannedCardNumber ?? '',
+      },
+      params.lockedTargetEmployee,
+      params.allEmployees ?? [],
+    );
+    if (headerCheck.status === 'mismatch') {
+      const otherNote = headerCheck.otherMatchName
+        ? ` (matches ${headerCheck.otherMatchName})`
+        : '';
+      errors.push(
+        `Wrong employee card: scanned "${headerCheck.scannedName}"${otherNote}, not ${params.lockedTargetEmployee.name}. Only ${params.lockedTargetEmployee.name}'s card can be scanned here.`,
+      );
+    }
+  } else if (params.mode === 'create') {
     if (!params.employeeName.trim()) {
       errors.push('Employee name is required before creating a new leave card.');
     }

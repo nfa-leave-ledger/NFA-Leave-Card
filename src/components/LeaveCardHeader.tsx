@@ -136,6 +136,8 @@ export function LeaveCardHeader({
                 type="button"
                 onClick={onScanFullLeaveCard}
                 data-testid="leave-card-scan-button"
+                aria-label={`Scan leave card for ${employee.name} only`}
+                title={`Scan leave card for ${employee.name} only`}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#1E3A5F] bg-white border border-slate-300 rounded-md hover:bg-slate-100 hover:border-slate-400 transition-colors whitespace-nowrap cursor-pointer"
               >
                 <ScanLine className="w-3.5 h-3.5" aria-hidden="true" />

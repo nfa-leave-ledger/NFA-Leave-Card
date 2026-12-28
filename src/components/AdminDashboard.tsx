@@ -430,6 +430,8 @@ export function AdminDashboard({
               onClick={onScanFullLeaveCard}
               disabled={isBusy}
               data-testid="dashboard-scan-leave-card-button"
+              aria-label="Scan any employee leave card"
+              title="Scan any employee leave card (create, append, or replace)"
               className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 text-xs font-medium text-[#1E3A5F] bg-white border border-slate-300 rounded-lg hover:bg-slate-100 hover:text-slate-900 disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <ScanLine className="w-4 h-4 text-[#1E3A5F]" aria-hidden="true" />

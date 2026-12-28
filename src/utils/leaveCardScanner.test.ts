@@ -7,6 +7,7 @@ import {
   assessScannedLeaveCardQuality,
   buildLeaveCardRepairPrompt,
   buildLeaveCardScanPrompt,
+  checkScannedEmployeeMatchTarget,
   findMatchingEmployeeForScan,
   formatNonDeductibleBadgeLabel,
   formatScanBatchEntryId,
@@ -783,5 +784,147 @@ test('realignShiftedLeaveCardPage fixes 1-row tilted VL+SL shifts and orphan SL 
   assert.equal(untouchedCto.rows[1].vlEarnedText, '');
 });
 
+test('checkScannedEmployeeMatchTarget enforces locked employee match including shared surnames', () => {
+  const gladys = { id: 'emp-gladys', name: 'AMOYAN, GLADYS O.', cardNumber: 'A-01' };
+  const mark = { id: 'emp-mark', name: 'AMOYAN, MARK RAY E.', cardNumber: 'A-02' };
+  const baran = { id: 'emp-baran', name: 'BARAN, FHEL JR. U.', cardNumber: 'A-04' };
+  const roster = [gladys, mark, baran];
 
+  assert.deepEqual(
+    checkScannedEmployeeMatchTarget({ name: 'AMOYAN, GLADYS O.', cardNumber: '1' }, gladys, roster),
+    { status: 'match', confidence: 'exact', matchedName: 'AMOYAN, GLADYS O.' },
+  );
+  assert.deepEqual(
+    checkScannedEmployeeMatchTarget({ name: 'AMOYAN, GLADYS', cardNumber: '2' }, gladys, roster),
+    { status: 'match', confidence: 'exact', matchedName: 'AMOYAN, GLADYS O.' },
+  );
+  assert.deepEqual(
+    checkScannedEmployeeMatchTarget({ name: 'GLADYS O. AMOYAN', cardNumber: '' }, gladys, roster),
+    { status: 'match', confidence: 'exact', matchedName: 'AMOYAN, GLADYS O.' },
+  );
 
+  // Blank header (continuation page) -> unknown
+  assert.deepEqual(
+    checkScannedEmployeeMatchTarget({ name: '  ', cardNumber: '' }, gladys, roster),
+    { status: 'unknown' },
+  );
+
+  // Shared surname, DIFFERENT employee -> MUST mismatch
+  assert.deepEqual(
+    checkScannedEmployeeMatchTarget({ name: 'AMOYAN, MARK RAY E.', cardNumber: 'A-02' }, gladys, roster),
+    {
+      status: 'mismatch',
+      scannedName: 'AMOYAN, MARK RAY E.',
+      otherMatchName: 'AMOYAN, MARK RAY E.',
+    },
+  );
+
+  // Completely different roster employee -> mismatch
+  assert.deepEqual(
+    checkScannedEmployeeMatchTarget({ name: 'BARAN, FHEL JR. U.', cardNumber: 'A-04' }, gladys, roster),
+    {
+      status: 'mismatch',
+      scannedName: 'BARAN, FHEL JR. U.',
+      otherMatchName: 'BARAN, FHEL JR. U.',
+    },
+  );
+
+  // Non-roster person -> mismatch without otherMatchName
+  assert.deepEqual(
+    checkScannedEmployeeMatchTarget({ name: 'DELA CRUZ, JUAN', cardNumber: '99' }, gladys, roster),
+    {
+      status: 'mismatch',
+      scannedName: 'DELA CRUZ, JUAN',
+    },
+  );
+
+  // Ambiguous surname-only when another employee shares surname -> possible
+  assert.deepEqual(
+    checkScannedEmployeeMatchTarget({ name: 'AMOYAN', cardNumber: '' }, gladys, roster),
+    { status: 'match', confidence: 'possible', matchedName: 'AMOYAN, GLADYS O.' },
+  );
+});
+
+test('validateLeaveCardImport blocks create mode, wrong target ID, and wrong employee card when locked', () => {
+  const gladys = { id: 'emp-gladys', name: 'AMOYAN, GLADYS O.', cardNumber: 'A-01' };
+  const mark = { id: 'emp-mark', name: 'AMOYAN, MARK RAY E.', cardNumber: 'A-02' };
+  const sampleRows = [
+    {
+      id: 'r1',
+      pageNumber: 1,
+      rowKind: 'entry' as const,
+      year: '2026',
+      period: '01/01',
+      particulars: 'Earned',
+      vlEarned: 1.25,
+      vlDeduction: 0,
+      slEarned: 1.25,
+      slDeduction: 0,
+      vlEarnedText: '1.25',
+      vlDeductionText: '',
+      vlBalanceText: '',
+      vlWopay: '',
+      vlRemarks: '',
+      slEarnedText: '1.25',
+      slDeductionText: '',
+      slBalanceText: '',
+      slWopay: '',
+      slRemarks: '',
+      printedVlBalance: null,
+      printedSlBalance: null,
+      isNonDeductible: false,
+      isCarriedForward: false,
+      needsReview: false,
+      note: '',
+      included: true,
+    },
+  ];
+
+  const createBlocked = validateLeaveCardImport({
+    mode: 'create',
+    employeeName: 'AMOYAN, GLADYS O.',
+    targetEmployeeId: '',
+    rows: sampleRows,
+    lockedTargetEmployee: gladys,
+    scannedHeaderName: 'AMOYAN, GLADYS O.',
+    allEmployees: [gladys, mark],
+  });
+  assert.equal(createBlocked.valid, false);
+  assert.match(createBlocked.errors[0], /cannot create a new employee card/i);
+
+  const wrongTargetBlocked = validateLeaveCardImport({
+    mode: 'append',
+    employeeName: 'AMOYAN, MARK RAY E.',
+    targetEmployeeId: mark.id,
+    rows: sampleRows,
+    lockedTargetEmployee: gladys,
+    scannedHeaderName: 'AMOYAN, MARK RAY E.',
+    allEmployees: [gladys, mark],
+  });
+  assert.equal(wrongTargetBlocked.valid, false);
+  assert.ok(wrongTargetBlocked.errors.some((e) => /locked to AMOYAN, GLADYS O\./i.test(e)));
+  assert.ok(wrongTargetBlocked.errors.some((e) => /Wrong employee card/i.test(e)));
+
+  const wrongScanOnRightTarget = validateLeaveCardImport({
+    mode: 'append',
+    employeeName: 'AMOYAN, MARK RAY E.',
+    targetEmployeeId: gladys.id,
+    rows: sampleRows,
+    lockedTargetEmployee: gladys,
+    scannedHeaderName: 'AMOYAN, MARK RAY E.',
+    allEmployees: [gladys, mark],
+  });
+  assert.equal(wrongScanOnRightTarget.valid, false);
+  assert.match(wrongScanOnRightTarget.errors[0], /Wrong employee card/i);
+
+  const validLocked = validateLeaveCardImport({
+    mode: 'append',
+    employeeName: 'AMOYAN, GLADYS O.',
+    targetEmployeeId: gladys.id,
+    rows: sampleRows,
+    lockedTargetEmployee: gladys,
+    scannedHeaderName: 'AMOYAN, GLADYS O.',
+    allEmployees: [gladys, mark],
+  });
+  assert.equal(validLocked.valid, true);
+});

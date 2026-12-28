@@ -1511,6 +1511,14 @@ function NfaLeaveCardApp({
     if (!user || !isAdmin) {
       throw new Error('Administrator access is required to import a scanned leave card.');
     }
+    const lockedEmployee = fullCardScannerState.targetEmployee;
+    if (lockedEmployee) {
+      if (payload.mode === 'create' || payload.targetEmployeeId !== lockedEmployee.id) {
+        throw new Error(
+          `This scan is locked to ${lockedEmployee.name}. Use the Dashboard scanner to scan other employees.`,
+        );
+      }
+    }
     const existingEmployee =
       payload.mode === 'create'
         ? null

@@ -1,13 +1,18 @@
 import type { ScanTargetMode, ScannedCredentialFields } from './credentialScanner';
 import type { ScannedLeaveCardPageResult } from './leaveCardScanner';
 import type { VideoCropRect } from './cameraCrop';
+import {
+  analyzeLedgerImageQuality,
+  enhanceLedgerRgbaBuffer,
+  type LedgerImageQualityReport,
+} from './ledgerImageEnhance';
 import { formatOfflineActionError, isEffectiveOffline } from './offlineMode';
 
 const MAX_SCAN_DIMENSION_PX = 1600;
-const MAX_FULL_CARD_DIMENSION_PX = 2600;
+const MAX_FULL_CARD_DIMENSION_PX = 3072;
 const MAX_RAW_UPLOAD_BYTES = 25 * 1024 * 1024;
 const TARGET_MAX_DATA_URL_CHARS = 1_450_000;
-const TARGET_MAX_FULL_CARD_DATA_URL_CHARS = 4_200_000;
+const TARGET_MAX_FULL_CARD_DATA_URL_CHARS = 5_600_000;
 const SCAN_REQUEST_TIMEOUT_MS = 72_000;
 const FULL_CARD_SCAN_TIMEOUT_MS = 165_000;
 
@@ -20,12 +25,13 @@ const COMPRESSION_STEPS: readonly (readonly [number, number])[] = [
 ];
 
 const FULL_CARD_COMPRESSION_STEPS: readonly (readonly [number, number])[] = [
+  [3072, 0.92],
   [2600, 0.92],
   [2200, 0.9],
   [1920, 0.86],
-  [1650, 0.8],
-  [1400, 0.72],
-  [1180, 0.64],
+  [1650, 0.82],
+  [1400, 0.74],
+  [1180, 0.66],
 ];
 
 export interface PreparedScanImage {
@@ -120,10 +126,11 @@ function encodeCanvasAdaptively(
   options?: {
     steps?: readonly (readonly [number, number])[];
     maxChars?: number;
+    enhance?: boolean;
   },
 ): PreparedScanImage {
   const canvas = document.createElement('canvas');
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext('2d', options?.enhance ? { willReadFrequently: true } : undefined);
   if (!ctx) {
     throw new Error('Browser canvas is unavailable to process this image.');
   }
@@ -145,6 +152,15 @@ function encodeCanvasAdaptively(
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, targetWidth, targetHeight);
     ctx.drawImage(source, sx, sy, sw, sh, 0, 0, targetWidth, targetHeight);
+    if (options?.enhance) {
+      try {
+        const imgData = ctx.getImageData(0, 0, targetWidth, targetHeight);
+        enhanceLedgerRgbaBuffer(imgData.data, targetWidth, targetHeight);
+        ctx.putImageData(imgData, 0, 0);
+      } catch {
+        // Leave original un-enhanced image if pixel read fails
+      }
+    }
     bestDataUrl = canvas.toDataURL('image/jpeg', quality);
     if (bestDataUrl.length <= maxChars) {
       break;
@@ -280,6 +296,7 @@ export function captureVideoFrameToDataUrl(
 export function captureFullLeaveCardVideoFrame(
   video: HTMLVideoElement,
   crop?: VideoCropRect,
+  options?: { enhance?: boolean },
 ): PreparedScanImage {
   const width = video.videoWidth;
   const height = video.videoHeight;
@@ -289,7 +306,162 @@ export function captureFullLeaveCardVideoFrame(
   return encodeCanvasAdaptively(video, width, height, crop, {
     steps: FULL_CARD_COMPRESSION_STEPS,
     maxChars: TARGET_MAX_FULL_CARD_DATA_URL_CHARS,
+    enhance: options?.enhance,
   });
+}
+
+export async function assessLeaveCardDataUrlQuality(
+  dataUrl: string,
+): Promise<LedgerImageQualityReport | null> {
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Could not decode image for quality check.'));
+      el.src = dataUrl;
+    });
+    const srcW = img.naturalWidth || img.width;
+    const srcH = img.naturalHeight || img.height;
+    if (!srcW || !srcH) return null;
+
+    const maxThumbDim = 420;
+    const scale = Math.min(1, maxThumbDim / Math.max(srcW, srcH));
+    const thumbW = Math.max(3, Math.round(srcW * scale));
+    const thumbH = Math.max(3, Math.round(srcH * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = thumbW;
+    canvas.height = thumbH;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, thumbW, thumbH);
+    const data = ctx.getImageData(0, 0, thumbW, thumbH);
+    return analyzeLedgerImageQuality(data.data, thumbW, thumbH, srcW, srcH);
+  } catch {
+    return null;
+  }
+}
+
+export async function enhanceLeaveCardDataUrl(dataUrl: string): Promise<PreparedScanImage> {
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Could not enhance this image.'));
+    el.src = dataUrl;
+  });
+  const width = img.naturalWidth || img.width;
+  const height = img.naturalHeight || img.height;
+  if (!width || !height) {
+    throw new Error('Unable to read image dimensions for enhancement.');
+  }
+  return encodeCanvasAdaptively(img, width, height, undefined, {
+    steps: FULL_CARD_COMPRESSION_STEPS,
+    maxChars: TARGET_MAX_FULL_CARD_DATA_URL_CHARS,
+    enhance: true,
+  });
+}
+
+export interface EnhancedCameraCaptureResult extends PreparedScanImage {
+  originalDataUrl: string;
+  usedHighResPhoto: boolean;
+  sourceWidth: number;
+  sourceHeight: number;
+}
+
+/**
+ * Captures the sharpest possible still frame of a physical leave ledger:
+ * 1. Tries ImageCapture.takePhoto() on supported phone browsers to get the full camera sensor
+ *    resolution (typically 8-12 MP instead of a soft 1080p video frame).
+ * 2. Falls back cleanly to a high-resolution video frame capture.
+ * 3. Keeps an un-enhanced original copy so users can toggle Enhance on/off non-destructively.
+ */
+export async function captureFullLeaveCardFromTrackOrVideo(params: {
+  track: MediaStreamTrack | null;
+  video: HTMLVideoElement;
+  crop?: VideoCropRect;
+  enhance?: boolean;
+}): Promise<EnhancedCameraCaptureResult> {
+  const { track, video, crop, enhance = true } = params;
+  const videoW = video.videoWidth;
+  const videoH = video.videoHeight;
+
+  const maybeImageCapture = (
+    globalThis as unknown as {
+      ImageCapture?: new (track: MediaStreamTrack) => {
+        takePhoto: () => Promise<Blob>;
+      };
+    }
+  ).ImageCapture;
+
+  if (track && typeof maybeImageCapture === 'function' && track.readyState === 'live') {
+    try {
+      const imageCapture = new maybeImageCapture(track);
+      const photoBlob = await imageCapture.takePhoto();
+      if (photoBlob && photoBlob.size > 0) {
+        const decoded = await decodeImageSource(photoBlob);
+        try {
+          let mappedCrop: VideoCropRect | undefined;
+          if (crop && videoW > 0 && videoH > 0) {
+            const scaleX = decoded.width / videoW;
+            const scaleY = decoded.height / videoH;
+            const sx = Math.max(0, Math.min(decoded.width - 1, Math.round(crop.sx * scaleX)));
+            const sy = Math.max(0, Math.min(decoded.height - 1, Math.round(crop.sy * scaleY)));
+            const sw = Math.max(1, Math.min(decoded.width - sx, Math.round(crop.sw * scaleX)));
+            const sh = Math.max(1, Math.min(decoded.height - sy, Math.round(crop.sh * scaleY)));
+            mappedCrop = { sx, sy, sw, sh };
+          }
+          const original = encodeCanvasAdaptively(
+            decoded.source,
+            decoded.width,
+            decoded.height,
+            mappedCrop,
+            {
+              steps: FULL_CARD_COMPRESSION_STEPS,
+              maxChars: TARGET_MAX_FULL_CARD_DATA_URL_CHARS,
+              enhance: false,
+            },
+          );
+          const finalImage = enhance
+            ? encodeCanvasAdaptively(
+                decoded.source,
+                decoded.width,
+                decoded.height,
+                mappedCrop,
+                {
+                  steps: FULL_CARD_COMPRESSION_STEPS,
+                  maxChars: TARGET_MAX_FULL_CARD_DATA_URL_CHARS,
+                  enhance: true,
+                },
+              )
+            : original;
+
+          return {
+            ...finalImage,
+            originalDataUrl: original.imageDataUrl,
+            usedHighResPhoto: true,
+            sourceWidth: mappedCrop ? mappedCrop.sw : decoded.width,
+            sourceHeight: mappedCrop ? mappedCrop.sh : decoded.height,
+          };
+        } finally {
+          decoded.cleanup();
+        }
+      }
+    } catch {
+      // Fall through cleanly to video frame capture if takePhoto is unsupported on this device
+    }
+  }
+
+  const original = captureFullLeaveCardVideoFrame(video, crop, { enhance: false });
+  const finalImage = enhance
+    ? captureFullLeaveCardVideoFrame(video, crop, { enhance: true })
+    : original;
+
+  return {
+    ...finalImage,
+    originalDataUrl: original.imageDataUrl,
+    usedHighResPhoto: false,
+    sourceWidth: crop ? crop.sw : videoW,
+    sourceHeight: crop ? crop.sh : videoH,
+  };
 }
 
 function sanitizeApiBaseUrl(raw: string): string {
