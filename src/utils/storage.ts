@@ -8,7 +8,7 @@ const SELECTED_EMPLOYEE_KEY = 'nfa_leave_card_selected_employee_v1';
 const EMPLOYEE_NAME_SESSION_KEY = 'nfa_leave_card_employee_name_session_v1';
 const ACTIVE_VIEW_KEY = 'nfa_leave_card_active_view_v1';
 const ACTIVE_SHEET_KEY = 'nfa_leave_card_active_sheet_v1';
-const ACTIVE_STATEMENT_SHEET_KEY = 'nfa_leave_card_active_statement_sheet_v1';
+const ACTIVE_SHEET_YEARS_KEY = 'nfa_leave_card_active_sheet_years_v1';
 
 export function loadEmployees(): Employee[] {
   try {
@@ -96,22 +96,27 @@ export function saveActiveSheetId(sheetId: string | null): void {
   }
 }
 
-export function loadActiveStatementSheetId(): string | null {
+export function loadActiveSheetYearMap(): Record<string, number> {
   try {
-    const raw = window.localStorage.getItem(ACTIVE_STATEMENT_SHEET_KEY);
-    return raw && raw.trim().length > 0 ? raw : null;
+    const raw = window.localStorage.getItem(ACTIVE_SHEET_YEARS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === 'number' && Number.isInteger(v) && v >= 2015 && v <= 2200) {
+        out[k] = v;
+      }
+    }
+    return out;
   } catch {
-    return null;
+    return {};
   }
 }
 
-export function saveActiveStatementSheetId(sheetId: string | null): void {
+export function saveActiveSheetYearMap(map: Record<string, number>): void {
   try {
-    if (sheetId) {
-      window.localStorage.setItem(ACTIVE_STATEMENT_SHEET_KEY, sheetId);
-    } else {
-      window.localStorage.removeItem(ACTIVE_STATEMENT_SHEET_KEY);
-    }
+    window.localStorage.setItem(ACTIVE_SHEET_YEARS_KEY, JSON.stringify(map));
   } catch {
     // Ignore storage errors gracefully
   }

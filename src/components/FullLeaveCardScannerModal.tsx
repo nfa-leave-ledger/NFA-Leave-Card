@@ -86,6 +86,7 @@ import {
   mergePositionHistory,
   sanitizePositionHistory,
 } from '../utils/positionHistory';
+import { resolvePreservedCardNumber } from '../utils/rosterSync';
 import { NFA_SECTIONS } from '../utils/sections';
 import { PositionHistoryEditor } from './PositionHistoryEditor';
 
@@ -854,7 +855,14 @@ export function FullLeaveCardScannerModal({
 
       setHeaderForm({
         name: merged.header.name || '',
-        cardNumber: merged.header.cardNumber || (defaultMode === 'create' ? nextCardNumber : ''),
+        cardNumber: resolvePreservedCardNumber({
+          existingCardNumber: initialTargetEmployee?.cardNumber ?? '',
+          scannedCardNumber: merged.header.cardNumber,
+          fallbackAlphaCard:
+            defaultMode === 'create'
+              ? nextCardNumber
+              : (initialTargetEmployee?.cardNumber ?? ''),
+        }),
         position: merged.header.position || '',
         employmentStatus: merged.header.employmentStatus || '',
         civilStatus: merged.header.civilStatus || '',
@@ -1511,7 +1519,21 @@ export function FullLeaveCardScannerModal({
           updateExistingHeader: mode === 'create' ? true : updateExistingHeader,
           applyPositionUpdate: isPositionOnlyUpdating,
           headerData: {
-            cardNumber: headerForm.cardNumber.trim() || (mode === 'create' ? nextCardNumber : ''),
+            cardNumber: resolvePreservedCardNumber({
+              existingCardNumber:
+                mode !== 'create'
+                  ? (employees.find((emp) => emp.id === targetEmployeeId)?.cardNumber ??
+                    initialTargetEmployee?.cardNumber ??
+                    '')
+                  : '',
+              scannedCardNumber: headerForm.cardNumber,
+              fallbackAlphaCard:
+                mode === 'create'
+                  ? nextCardNumber
+                  : (employees.find((emp) => emp.id === targetEmployeeId)?.cardNumber ??
+                    initialTargetEmployee?.cardNumber ??
+                    ''),
+            }),
             name: headerForm.name.trim().toUpperCase(),
             employeeEmail: '',
             position: resolvedPosition,
@@ -2907,7 +2929,7 @@ export function FullLeaveCardScannerModal({
                                 onChange={(e) =>
                                   setHeaderForm((prev) => ({ ...prev, cardNumber: e.target.value }))
                                 }
-                                placeholder="1"
+                                placeholder={nextCardNumber || 'A-01'}
                                 className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md focus:outline-none focus:border-[#1E3A5F] focus:ring-1 focus:ring-[#1E3A5F]/30"
                               />
                             </div>

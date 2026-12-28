@@ -22,6 +22,7 @@ import {
   MAX_EXTRA_PAGE_COLUMNS,
   MAX_EXTRA_PAGE_ROWS,
 } from './workbookPages';
+import { mergeLegacyStatementYearDocs } from './workbookYears';
 import { OperationType, db, handleFirestoreError } from './firebase';
 import {
   executeFirestoreWrite,
@@ -133,6 +134,36 @@ function sanitizeExtraPages(raw: unknown): SheetExtraPage[] | undefined {
   return cleaned.length > 0 ? cleaned : undefined;
 }
 
+function sanitizeYearlySnapshots(raw: unknown): Record<string, Record<string, unknown>> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const cleaned: Record<string, Record<string, unknown>> = {};
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (!/^\d{4}$/.test(key)) continue;
+    if (!val || typeof val !== 'object' || Array.isArray(val)) continue;
+    const rec = val as Record<string, unknown>;
+    const yearNum = Number.parseInt(key, 10);
+    if (!Number.isInteger(yearNum) || yearNum < 1990 || yearNum > 2200) continue;
+    const rawRows = Array.isArray(rec.rows) ? rec.rows : [];
+    const safeRows = rawRows.slice(0, WORKBOOK_LIMITS.maxRows).map((r) => stripUndefinedDeep(r));
+    const safeMetaOverrides: Record<string, unknown> = {};
+    if (rec.metaOverrides && typeof rec.metaOverrides === 'object' && !Array.isArray(rec.metaOverrides)) {
+      for (const [mk, mv] of Object.entries(rec.metaOverrides as Record<string, unknown>)) {
+        if (mk === 'yearlySnapshots' || mk === 'extraPages' || mv === undefined) continue;
+        safeMetaOverrides[mk] = stripUndefinedDeep(mv);
+      }
+    }
+    const safeExtraPages = sanitizeExtraPages(rec.extraPages);
+    cleaned[key] = {
+      year: yearNum,
+      subtitle: clampBoundedString(String(rec.subtitle ?? ''), WORKBOOK_LIMITS.subtitleMax),
+      rows: safeRows,
+      ...(Object.keys(safeMetaOverrides).length > 0 ? { metaOverrides: safeMetaOverrides } : {}),
+      ...(safeExtraPages ? { extraPages: safeExtraPages } : {}),
+    };
+  }
+  return Object.keys(cleaned).length > 0 ? cleaned : undefined;
+}
+
 /** Recursively strips undefined keys so Firestore accepts native maps/lists cleanly. */
 function stripUndefinedDeep<T>(value: T): T {
   if (Array.isArray(value)) {
@@ -167,6 +198,12 @@ export function buildWorkbookSheetPayloadFields(sheet: WorkbookSheet, adminUid: 
     safeMeta.extraPages = safeExtraPages;
   } else {
     delete safeMeta.extraPages;
+  }
+  const safeYearlySnapshots = sanitizeYearlySnapshots(safeMeta.yearlySnapshots);
+  if (safeYearlySnapshots) {
+    safeMeta.yearlySnapshots = safeYearlySnapshots;
+  } else {
+    delete safeMeta.yearlySnapshots;
   }
   const safeSignatories = (Array.isArray(sheet.signatories) ? sheet.signatories : [])
     .slice(0, WORKBOOK_LIMITS.maxSignatories)
@@ -248,6 +285,14 @@ export async function loadWorkbookSheetsFromFirestore(): Promise<WorkbookSheet[]
           } else {
             delete (rawMeta as Record<string, unknown>).extraPages;
           }
+          const loadedSnapshots = sanitizeYearlySnapshots(
+            (rawMeta as Record<string, unknown>).yearlySnapshots,
+          );
+          if (loadedSnapshots) {
+            (rawMeta as Record<string, unknown>).yearlySnapshots = loadedSnapshots;
+          } else {
+            delete (rawMeta as Record<string, unknown>).yearlySnapshots;
+          }
           return rawMeta as never;
         })(),
         signatories: Array.isArray(data.signatories)
@@ -266,7 +311,7 @@ export async function loadWorkbookSheetsFromFirestore(): Promise<WorkbookSheet[]
     }
   }
 
-  return Array.from(byId.values());
+  return mergeLegacyStatementYearDocs(Array.from(byId.values()));
 }
 
 export async function saveWorkbookSheetToFirestore(

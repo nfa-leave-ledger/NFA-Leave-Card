@@ -37,10 +37,12 @@ import {
   type MonthKey,
   type PerfectAttendanceRow,
   type SheetRowColor,
+  type StatementRow,
   type WorkbookSheet,
   type WorkbookSheetType,
 } from '../../types/workbook';
 import {
+  DEFAULT_CONSTANT_FACTOR,
   SHEET_COLOR_OPTIONS,
   applySheetFiltersAndSort,
   createWorkbookRowId,
@@ -53,7 +55,12 @@ import {
   downloadFlatExportExcelHtml,
   downloadWorkbookSheetPdf,
 } from '../../utils/workbookExport';
-import { loadActiveSheetId, saveActiveSheetId } from '../../utils/storage';
+import {
+  loadActiveSheetId,
+  loadActiveSheetYearMap,
+  saveActiveSheetId,
+  saveActiveSheetYearMap,
+} from '../../utils/storage';
 import {
   MAX_EXTRA_PAGES,
   MAX_EXTRA_PAGE_COLUMNS,
@@ -65,6 +72,14 @@ import {
   getSheetExtraPages,
   withUpdatedExtraPages,
 } from '../../utils/workbookPages';
+import {
+  applySheetUpdateForYear,
+  getActiveSheetViewForYear,
+  getSheetSeedYear,
+  getWorkbookYears,
+  getYearRowCount,
+  isMultiYearReportSheet,
+} from '../../utils/workbookYears';
 import {
   AnnualLeaveBalancesSheetView,
   getAnnualBalanceCellColor,
@@ -98,10 +113,16 @@ import {
   getPerfectCellValue,
   getPerfectColumnKind,
 } from './PerfectAttendanceSheetView';
+import {
+  StatementSheetView,
+  getStatementCellValue,
+  getStatementColumnKind,
+} from './StatementSheetView';
 
 const NFA_TEMPLATE_OPTIONS: readonly { type: Exclude<WorkbookSheetType, 'custom'>; label: string }[] = [
   { type: 'attendance', label: 'Attendance & Leave' },
   { type: 'balances', label: 'Leave Balances' },
+  { type: 'statement', label: 'Statement of Credits' },
   { type: 'perfect_attendance', label: 'Perfect Attendance' },
   { type: 'leave_schedule', label: 'Leave Schedule' },
 ];
@@ -119,6 +140,7 @@ function nextColumnLetter(index: number): string {
 export interface WorkbookFocusRequest {
   sheetId: string;
   employeeName?: string;
+  year?: number;
   nonce: number;
 }
 
@@ -135,7 +157,7 @@ interface WorkbookWorkspaceProps {
   onDeleteSheet?: (sheetId: string) => Promise<boolean | void> | boolean | void;
   onSaveSheet: (sheet: WorkbookSheet) => Promise<void> | void;
   onResetSheet: (sheetId: string) => void;
-  onSyncBalancesFromCards?: () => void;
+  onSyncBalancesFromCards?: (sheetId?: string) => void;
   onReload?: () => void;
   onDismissError: () => void;
   onDismissStatus: () => void;
@@ -170,12 +192,11 @@ export function WorkbookWorkspace({
   onDismissError,
   onDismissStatus,
 }: WorkbookWorkspaceProps) {
-  const nonStatementSheets = useMemo(
-    () => sheets.filter((s) => s.sheetType !== 'statement'),
-    [sheets],
-  );
   const [activeSheetId, setActiveSheetId] = useState<string>(
-    () => loadActiveSheetId() ?? nonStatementSheets[0]?.sheetId ?? 'leave-balances-2026',
+    () => loadActiveSheetId() ?? sheets[0]?.sheetId ?? 'leave-balances-2026',
+  );
+  const [activeYearBySheet, setActiveYearBySheet] = useState<Record<string, number>>(
+    () => loadActiveSheetYearMap(),
   );
   const [activePageId, setActivePageId] = useState<string>(PRIMARY_PAGE_ID);
   const [highlightEmployeeName, setHighlightEmployeeName] = useState<string | null>(null);
@@ -200,10 +221,55 @@ export function WorkbookWorkspace({
   const topAddSheetWrapRef = useRef<HTMLDivElement | null>(null);
   const tabStripRef = useRef<HTMLDivElement | null>(null);
   const pageStripRef = useRef<HTMLDivElement | null>(null);
+  const yearStripRef = useRef<HTMLDivElement | null>(null);
+
+  const workbookYears = useMemo(() => getWorkbookYears(), []);
+
+  const activeBaseSheet = useMemo(
+    () => sheets.find((s) => s.sheetId === activeSheetId) ?? sheets[0] ?? null,
+    [sheets, activeSheetId],
+  );
+
+  const supportsMultiYear = activeBaseSheet ? isMultiYearReportSheet(activeBaseSheet) : false;
+  const activeSeedYear = activeBaseSheet ? getSheetSeedYear(activeBaseSheet) : workbookYears[workbookYears.length - 1];
+  const activeYear = useMemo(() => {
+    if (!activeBaseSheet) return workbookYears[workbookYears.length - 1];
+    const saved = activeYearBySheet[activeBaseSheet.sheetId];
+    if (saved && workbookYears.includes(saved)) return saved;
+    return activeSeedYear;
+  }, [activeBaseSheet, activeYearBySheet, activeSeedYear, workbookYears]);
 
   const activeSheet = useMemo(
-    () => nonStatementSheets.find((s) => s.sheetId === activeSheetId) ?? nonStatementSheets[0] ?? null,
-    [nonStatementSheets, activeSheetId],
+    () =>
+      activeBaseSheet
+        ? getActiveSheetViewForYear(activeBaseSheet, activeYear)
+        : null,
+    [activeBaseSheet, activeYear],
+  );
+
+  const handleUpdateActiveYearSheet = useCallback(
+    (nextYearView: WorkbookSheet) => {
+      if (!activeBaseSheet) return;
+      onChangeSheet(applySheetUpdateForYear(activeBaseSheet, activeYear, nextYearView));
+    },
+    [activeBaseSheet, activeYear, onChangeSheet],
+  );
+
+  const handleSelectYear = useCallback(
+    (year: number) => {
+      if (!activeBaseSheet) return;
+      setActiveYearBySheet((prev) => {
+        const next = { ...prev, [activeBaseSheet.sheetId]: year };
+        saveActiveSheetYearMap(next);
+        return next;
+      });
+      setActivePageId(PRIMARY_PAGE_ID);
+      setSelectedRowId(null);
+      setSelectedColKey(null);
+      setConfirmingDeletePageId(null);
+      setRenamingPageId(null);
+    },
+    [activeBaseSheet],
   );
 
   const extraPages = useMemo(() => getSheetExtraPages(activeSheet), [activeSheet]);
@@ -224,7 +290,7 @@ export function WorkbookWorkspace({
   );
 
   const currentViewKey = activeSheet
-    ? `${activeSheet.sheetId}::${activeExtraPage ? activeExtraPage.pageId : PRIMARY_PAGE_ID}`
+    ? `${activeSheet.sheetId}::${activeYear}::${activeExtraPage ? activeExtraPage.pageId : PRIMARY_PAGE_ID}`
     : '';
 
   const currentView = useMemo<SheetViewMeta>(
@@ -264,6 +330,13 @@ export function WorkbookWorkspace({
     if (!focusRequest) return;
     if (sheets.some((s) => s.sheetId === focusRequest.sheetId)) {
       setActiveSheetId(focusRequest.sheetId);
+      if (focusRequest.year && workbookYears.includes(focusRequest.year)) {
+        setActiveYearBySheet((prev) => {
+          const next = { ...prev, [focusRequest.sheetId]: focusRequest.year! };
+          saveActiveSheetYearMap(next);
+          return next;
+        });
+      }
       setActivePageId(PRIMARY_PAGE_ID);
       setHighlightEmployeeName(focusRequest.employeeName ?? null);
       setSelectedRowId(null);
@@ -271,7 +344,7 @@ export function WorkbookWorkspace({
       setConfirmingDeletePageId(null);
       setRenamingPageId(null);
     }
-  }, [focusRequest, sheets]);
+  }, [focusRequest, sheets, workbookYears]);
 
   useEffect(() => {
     if (activePageId !== PRIMARY_PAGE_ID && !extraPages.some((p) => p.pageId === activePageId)) {
@@ -286,20 +359,28 @@ export function WorkbookWorkspace({
   }, [activeSheetId, sheets]);
 
   useEffect(() => {
+    if (!supportsMultiYear || !yearStripRef.current) return;
+    const activeBtn = yearStripRef.current.querySelector<HTMLElement>(
+      `[data-testid="workbook-year-tab-${activeYear}"]`,
+    );
+    activeBtn?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+  }, [activeSheetId, activeYear, supportsMultiYear]);
+
+  useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && showAddSheetMenu) {
         setShowAddSheetMenu(false);
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-        if (!activeSheet || isSaving) return;
+        if (!activeBaseSheet || isSaving) return;
         e.preventDefault();
-        void onSaveSheet(activeSheet);
+        void onSaveSheet(activeBaseSheet);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [activeSheet, isSaving, onSaveSheet, showAddSheetMenu]);
+  }, [activeBaseSheet, isSaving, onSaveSheet, showAddSheetMenu]);
 
   const setSheetFilter = useCallback(
     (columnKey: string, next: ColumnFilterState | undefined) => {
@@ -397,6 +478,18 @@ export function WorkbookWorkspace({
             getColumnKind: getBalanceColumnKind,
           }),
         };
+      case 'statement':
+        return {
+          ...activeSheet,
+          rows: applySheetFiltersAndSort({
+            rows: activeSheet.rows,
+            filters,
+            sort,
+            getCellValue: getStatementCellValue,
+            getCellColor: (r) => r.color ?? '',
+            getColumnKind: getStatementColumnKind,
+          }),
+        };
       case 'perfect_attendance':
         return {
           ...activeSheet,
@@ -467,7 +560,7 @@ export function WorkbookWorkspace({
     const nextPages = getSheetExtraPages(activeSheet).map((p) =>
       p.pageId === pageId ? updater(p) : p,
     );
-    onChangeSheet(withUpdatedExtraPages(activeSheet, nextPages));
+    handleUpdateActiveYearSheet(withUpdatedExtraPages(activeSheet, nextPages));
   };
 
   const handleAddRow = () => {
@@ -506,7 +599,7 @@ export function WorkbookWorkspace({
           earnedSl: 1.25,
           earnedVl: 1.25,
         };
-        onChangeSheet({ ...activeSheet, rows: [...activeSheet.rows, newRow] });
+        handleUpdateActiveYearSheet({ ...activeSheet, rows: [...activeSheet.rows, newRow] });
         setSelectedRowId(newRow.id);
         break;
       }
@@ -541,9 +634,28 @@ export function WorkbookWorkspace({
               vl: 0,
               remarks: '',
             };
-        onChangeSheet({ ...activeSheet, rows: [...activeSheet.rows, newRow] });
+        handleUpdateActiveYearSheet({ ...activeSheet, rows: [...activeSheet.rows, newRow] });
         setSelectedRowId(newRow.id);
         setSelectedColKey(annual ? 'name' : null);
+        break;
+      }
+      case 'statement': {
+        const nextNo =
+          activeSheet.rows.reduce((max, r) => Math.max(max, r.empNo), 0) + 1;
+        const newRow: StatementRow = {
+          id: createWorkbookRowId(`stmt-${activeYear}`),
+          empNo: nextNo,
+          name: '',
+          basicSalary: 0,
+          slCurrent: null,
+          vlCurrent: null,
+          slPrevious: null,
+          vlPrevious: null,
+          constantFactor: activeSheet.meta.defaultConstantFactor || DEFAULT_CONSTANT_FACTOR,
+        };
+        handleUpdateActiveYearSheet({ ...activeSheet, rows: [...activeSheet.rows, newRow] });
+        setSelectedRowId(newRow.id);
+        setSelectedColKey(null);
         break;
       }
       case 'perfect_attendance': {
@@ -555,7 +667,7 @@ export function WorkbookWorkspace({
           name: '',
           months: makeEmptyMonths(),
         };
-        onChangeSheet({ ...activeSheet, rows: [...activeSheet.rows, newRow] });
+        handleUpdateActiveYearSheet({ ...activeSheet, rows: [...activeSheet.rows, newRow] });
         setSelectedRowId(newRow.id);
         break;
       }
@@ -575,7 +687,7 @@ export function WorkbookWorkspace({
           spcl2: '',
           spcl3: '',
         };
-        onChangeSheet({ ...activeSheet, rows: [...activeSheet.rows, newRow] });
+        handleUpdateActiveYearSheet({ ...activeSheet, rows: [...activeSheet.rows, newRow] });
         setSelectedRowId(newRow.id);
         setSelectedColKey('name');
         break;
@@ -587,7 +699,7 @@ export function WorkbookWorkspace({
           no: nextNo,
           cells: {},
         };
-        onChangeSheet({ ...activeSheet, rows: [...activeSheet.rows, newRow] });
+        handleUpdateActiveYearSheet({ ...activeSheet, rows: [...activeSheet.rows, newRow] });
         setSelectedRowId(newRow.id);
         setSelectedColKey(activeSheet.meta.columns[0]?.key ?? null);
         break;
@@ -633,7 +745,7 @@ export function WorkbookWorkspace({
       label: `Column ${letter}`,
       kind: 'text',
     };
-    onChangeSheet({
+    handleUpdateActiveYearSheet({
       ...activeSheet,
       meta: { ...activeSheet.meta, columns: [...cols, newCol] },
     });
@@ -644,7 +756,7 @@ export function WorkbookWorkspace({
     const existing = getSheetExtraPages(activeSheet);
     if (existing.length >= MAX_EXTRA_PAGES) return;
     const newPage = createExtraPageForSheet(activeSheet);
-    onChangeSheet(withUpdatedExtraPages(activeSheet, [...existing, newPage]));
+    handleUpdateActiveYearSheet(withUpdatedExtraPages(activeSheet, [...existing, newPage]));
     setActivePageId(newPage.pageId);
     setSelectedRowId(null);
     setSelectedColKey(null);
@@ -662,7 +774,7 @@ export function WorkbookWorkspace({
     const existing = getSheetExtraPages(activeSheet);
     const idx = existing.findIndex((p) => p.pageId === pageId);
     const nextPages = existing.filter((p) => p.pageId !== pageId);
-    onChangeSheet(withUpdatedExtraPages(activeSheet, nextPages));
+    handleUpdateActiveYearSheet(withUpdatedExtraPages(activeSheet, nextPages));
     setConfirmingDeletePageId(null);
     if (activePageId === pageId) {
       const fallback = idx > 0 ? nextPages[idx - 1]?.pageId : PRIMARY_PAGE_ID;
@@ -731,8 +843,8 @@ export function WorkbookWorkspace({
   };
 
   const handleDuplicateCurrentSheet = () => {
-    if (!onAddSheet || !activeSheet || sheets.length >= MAX_WORKBOOK_SHEETS) return;
-    const copy = duplicateWorkbookSheet(activeSheet, sheets, newSheetName.trim() || undefined);
+    if (!onAddSheet || !activeBaseSheet || sheets.length >= MAX_WORKBOOK_SHEETS) return;
+    const copy = duplicateWorkbookSheet(activeBaseSheet, sheets, newSheetName.trim() || undefined);
     onAddSheet(copy);
     setActiveSheetId(copy.sheetId);
     setActivePageId(PRIMARY_PAGE_ID);
@@ -827,7 +939,7 @@ export function WorkbookWorkspace({
       selectedColKey &&
       scope === 'auto'
     ) {
-      onChangeSheet({
+      handleUpdateActiveYearSheet({
         ...activeSheet,
         rows: activeSheet.rows.map((r) => {
           if (r.id !== selectedRowId) return r;
@@ -841,7 +953,7 @@ export function WorkbookWorkspace({
         }) as never,
       });
     } else {
-      onChangeSheet({
+      handleUpdateActiveYearSheet({
         ...activeSheet,
         rows: activeSheet.rows.map((r) =>
           r.id === selectedRowId ? { ...r, color } : r,
@@ -899,8 +1011,8 @@ export function WorkbookWorkspace({
 
           <button
             type="button"
-            onClick={() => void onSaveSheet(activeSheet)}
-            disabled={isSaving}
+            onClick={() => activeBaseSheet && void onSaveSheet(activeBaseSheet)}
+            disabled={isSaving || !activeBaseSheet}
             data-testid="workbook-save-button"
             title="Save active sheet to Firestore (Ctrl+S)"
             className={`wb-cell-btn inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-semibold text-white transition-colors disabled:opacity-60 ${
@@ -1133,11 +1245,12 @@ export function WorkbookWorkspace({
             )}
           </div>
 
-          {activeSheet.sheetType === 'balances' && !isActiveAnnualBalances && onSyncBalancesFromCards && (
+          {supportsMultiYear && onSyncBalancesFromCards && (
             <button
               type="button"
-              onClick={onSyncBalancesFromCards}
+              onClick={() => onSyncBalancesFromCards(activeSheet.sheetId)}
               data-testid="workbook-sync-cards-button"
+              title="Add employees from Leave Cards (2015–current year) and sync balances without overwriting manual entries"
               className="wb-cell-btn inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium text-[#1E3A5F] bg-white border border-slate-300 hover:bg-slate-100"
             >
               <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1353,10 +1466,61 @@ export function WorkbookWorkspace({
         </div>
       )}
 
+      {/* Unified Year Tabs Bar (2015 - current year) for all report sheets */}
+      {supportsMultiYear && activeBaseSheet && (
+        <div
+          data-testid="workbook-years-bar"
+          className="no-print bg-white border-b border-slate-200 px-3 py-1.5 flex items-center gap-2 overflow-x-auto"
+        >
+          <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide shrink-0">
+            Year:
+          </span>
+          <div
+            ref={yearStripRef}
+            role="tablist"
+            aria-label="Report Year Tabs"
+            className="flex items-center gap-1 overflow-x-auto min-w-0 py-0.5"
+          >
+            {workbookYears.map((yr) => {
+              const isSelected = yr === activeYear;
+              const count = getYearRowCount(activeBaseSheet, yr);
+              return (
+                <button
+                  key={yr}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  data-testid={`workbook-year-tab-${yr}`}
+                  onClick={() => handleSelectYear(yr)}
+                  className={`wb-cell-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs whitespace-nowrap shrink-0 border transition-colors ${
+                    isSelected
+                      ? 'bg-[#1E3A5F] text-white border-[#1E3A5F] font-semibold shadow-xs'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100 hover:text-slate-900 font-medium'
+                  }`}
+                >
+                  <span className="tabular-nums">{yr}</span>
+                  {count > 0 && (
+                    <span
+                      className={`text-[10px] tabular-nums px-1 py-0 rounded ${
+                        isSelected
+                          ? 'bg-white/20 text-white'
+                          : 'bg-slate-200/80 text-slate-600'
+                      }`}
+                    >
+                      {count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Spreadsheet Canvas */}
       <div
-        key={`${activeSheet.sheetId}::${activePageId}`}
-        className="bg-[#E5E7EB]/60 p-2.5 sm:p-4 max-h-[calc(100vh-240px)] min-h-[420px] overflow-auto print:bg-white print:p-0 print:min-h-0 print:max-h-none print:overflow-visible"
+        key={`${activeSheet.sheetId}::${activeYear}::${activePageId}`}
+        className="bg-[#E5E7EB]/60 p-2.5 sm:p-4 max-h-[calc(100vh-280px)] min-h-[420px] overflow-auto print:bg-white print:p-0 print:min-h-0 print:max-h-none print:overflow-visible"
       >
         <div
           className={`bg-white border border-slate-300 shadow-sm p-4 sm:p-6 mx-auto w-fit min-w-full print:w-full print:min-w-0 workbook-print-sheet ${
@@ -1373,7 +1537,7 @@ export function WorkbookWorkspace({
                 setSelectedRowId(id);
                 setSelectedColKey(null);
               }}
-              onUpdateSheet={onChangeSheet}
+              onUpdateSheet={handleUpdateActiveYearSheet}
               onSetFilter={setSheetFilter}
               onSetSort={setSheetSort}
               onExportVisibleCsv={handleExportCsv}
@@ -1392,7 +1556,7 @@ export function WorkbookWorkspace({
                 setSelectedRowId(rowId);
                 setSelectedColKey(colKey);
               }}
-              onUpdateSheet={onChangeSheet}
+              onUpdateSheet={handleUpdateActiveYearSheet}
               onSetFilter={setSheetFilter}
               onSetSort={setSheetSort}
               onExportVisibleCsv={handleExportCsv}
@@ -1409,7 +1573,25 @@ export function WorkbookWorkspace({
                 setSelectedRowId(id);
                 setSelectedColKey(null);
               }}
-              onUpdateSheet={onChangeSheet}
+              onUpdateSheet={handleUpdateActiveYearSheet}
+              onSetFilter={setSheetFilter}
+              onSetSort={setSheetSort}
+              onExportVisibleCsv={handleExportCsv}
+              onExportVisibleExcel={handleExportExcel}
+            />
+          )}
+          {activeSheet.sheetType === 'statement' && (
+            <StatementSheetView
+              sheet={activeSheet}
+              filters={currentView.filters}
+              sort={currentView.sort}
+              selectedRowId={selectedRowId}
+              highlightEmployeeName={highlightEmployeeName}
+              onSelectRow={(id) => {
+                setSelectedRowId(id);
+                setSelectedColKey(null);
+              }}
+              onUpdateSheet={handleUpdateActiveYearSheet}
               onSetFilter={setSheetFilter}
               onSetSort={setSheetSort}
               onExportVisibleCsv={handleExportCsv}
@@ -1426,7 +1608,7 @@ export function WorkbookWorkspace({
                 setSelectedRowId(id);
                 setSelectedColKey(null);
               }}
-              onUpdateSheet={onChangeSheet}
+              onUpdateSheet={handleUpdateActiveYearSheet}
               onSetFilter={setSheetFilter}
               onSetSort={setSheetSort}
               onExportVisibleCsv={handleExportCsv}
@@ -1444,7 +1626,7 @@ export function WorkbookWorkspace({
                 setSelectedRowId(rowId);
                 setSelectedColKey(colKey);
               }}
-              onUpdateSheet={onChangeSheet}
+              onUpdateSheet={handleUpdateActiveYearSheet}
               onSetFilter={setSheetFilter}
               onSetSort={setSheetSort}
               onExportVisibleCsv={handleExportCsv}
@@ -1462,7 +1644,7 @@ export function WorkbookWorkspace({
                 setSelectedRowId(rowId);
                 setSelectedColKey(colKey);
               }}
-              onUpdateSheet={onChangeSheet}
+              onUpdateSheet={handleUpdateActiveYearSheet}
               onSetFilter={setSheetFilter}
               onSetSort={setSheetSort}
               onExportVisibleCsv={handleExportCsv}
@@ -1675,12 +1857,12 @@ export function WorkbookWorkspace({
           aria-label="Workbook Sheets"
           className="flex items-end gap-1 overflow-x-auto min-w-0"
         >
-          {nonStatementSheets.map((sheet) => {
+          {sheets.map((sheet) => {
             const isActive = sheet.sheetId === activeSheet.sheetId;
             const sheetDirty = dirtySheetIds.includes(sheet.sheetId);
             const isDefault = DEFAULT_WORKBOOK_SHEET_IDS.has(sheet.sheetId);
             const canDelete =
-              isActive && !isDefault && Boolean(onDeleteSheet) && nonStatementSheets.length > 1;
+              isActive && !isDefault && Boolean(onDeleteSheet) && sheets.length > 1;
             const isRenaming = renamingSheetId === sheet.sheetId;
             const testId =
               isDefault && !isAnnualBalancesSheet(sheet)

@@ -56,6 +56,7 @@ export interface AttendanceMeta {
   friIn: string;
   friOut: string;
   extraPages?: SheetExtraPage[];
+  yearlySnapshots?: Record<string, SheetYearSnapshot>;
 }
 
 export interface SoloParentBalanceRow {
@@ -96,6 +97,7 @@ export interface BalanceMeta {
   soloParentEntitlement?: number;
   soloParentRows?: SoloParentBalanceRow[];
   extraPages?: SheetExtraPage[];
+  yearlySnapshots?: Record<string, SheetYearSnapshot>;
 }
 
 export interface StatementRow {
@@ -118,6 +120,7 @@ export interface StatementMeta {
   defaultConstantFactor: number;
   statementYear?: number;
   extraPages?: SheetExtraPage[];
+  yearlySnapshots?: Record<string, SheetYearSnapshot>;
 }
 
 export const PERFECT_ATTENDANCE_MONTHS = [
@@ -151,6 +154,7 @@ export interface PerfectAttendanceMeta {
   peachLegend: string;
   yellowLegend: string;
   extraPages?: SheetExtraPage[];
+  yearlySnapshots?: Record<string, SheetYearSnapshot>;
 }
 
 export interface LeaveScheduleRow {
@@ -172,6 +176,7 @@ export interface LeaveScheduleRow {
 export interface LeaveScheduleMeta {
   year: string;
   extraPages?: SheetExtraPage[];
+  yearlySnapshots?: Record<string, SheetYearSnapshot>;
 }
 
 export type ScheduleDateField =
@@ -209,9 +214,18 @@ export interface SheetExtraPage {
   rows: CustomSheetRow[];
 }
 
+export interface SheetYearSnapshot {
+  year: number;
+  subtitle: string;
+  rows: WorkbookRow[];
+  metaOverrides?: Record<string, unknown>;
+  extraPages?: SheetExtraPage[];
+}
+
 export interface CustomSheetMeta {
   columns: CustomSheetColumn[];
   extraPages?: SheetExtraPage[];
+  yearlySnapshots?: Record<string, SheetYearSnapshot>;
 }
 
 export interface BaseWorkbookSheet<TType extends WorkbookSheetType, TRow, TMeta> {
@@ -243,6 +257,14 @@ export type LeaveScheduleSheet = BaseWorkbookSheet<
   LeaveScheduleMeta
 >;
 export type CustomSheet = BaseWorkbookSheet<'custom', CustomSheetRow, CustomSheetMeta>;
+
+export type WorkbookRow =
+  | AttendanceRow
+  | BalanceRow
+  | StatementRow
+  | PerfectAttendanceRow
+  | LeaveScheduleRow
+  | CustomSheetRow;
 
 export type WorkbookSheet =
   | AttendanceSheet

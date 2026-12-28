@@ -5,15 +5,16 @@ const VALID_ACTIVE_VIEWS = new Set<ActiveView>([
   'card',
   'employees',
   'sheets',
-  'statements',
 ]);
 
 /**
  * Parses a persisted active view string from storage.
- * Returns null if missing or unrecognized.
+ * Returns null if missing or unrecognized. Gracefully redirects legacy
+ * `'statements'` preferences into `'sheets'` now that Statements live inside Sheets.
  */
 export function parseStoredActiveView(raw: string | null | undefined): ActiveView | null {
   if (!raw) return null;
+  if (raw === 'statements') return 'sheets';
   return VALID_ACTIVE_VIEWS.has(raw as ActiveView) ? (raw as ActiveView) : null;
 }
 

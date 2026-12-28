@@ -3,7 +3,7 @@ import { sortEmployeesAlphabetically } from './leaveCalculator';
 import { isValidFirestoreId, sanitizeFirestoreId } from './firestorePayloads';
 import { normalizeSectionCode } from './sections';
 
-export const ROSTER_SYNC_VERSION = 3;
+export const ROSTER_SYNC_VERSION = 4;
 
 export function formatAlphaCardNumber(index: number): string {
   const safeIndex = Math.max(1, Math.floor(Number.isFinite(index) ? index : 1));
@@ -41,6 +41,41 @@ function shouldUpgradeCardNumber(existingCard: string, targetCard: string): bool
   if (trimmedExisting === trimmedTarget) return false;
   // Upgrade empty or legacy purely-numeric card numbers (e.g. "1".."36") to alphanumeric "A-01".."A-36"
   return trimmedExisting === '' || /^\d+$/.test(trimmedExisting);
+}
+
+/**
+ * Returns true when a card number already uses an alphanumeric system code (e.g. "A-24").
+ */
+export function isAlphaCardNumber(value: string | null | undefined): boolean {
+  const trimmed = (value ?? '').trim();
+  return /[A-Za-z]/.test(trimmed) && /\d/.test(trimmed);
+}
+
+/**
+ * Protects assigned alphanumeric card numbers (e.g. "A-24") from being overwritten by
+ * physical paper sheet numbers ("1", "3", "5") during scanning or appending.
+ * - Existing alpha card numbers are always preserved.
+ * - New cards default to `fallbackAlphaCard` when scanned value is blank or purely numeric.
+ */
+export function resolvePreservedCardNumber(params: {
+  existingCardNumber?: string | null;
+  scannedCardNumber?: string | null;
+  fallbackAlphaCard?: string | null;
+}): string {
+  const existing = (params.existingCardNumber ?? '').trim();
+  const scanned = (params.scannedCardNumber ?? '').trim();
+  const fallback = (params.fallbackAlphaCard ?? '').trim();
+
+  if (existing && isAlphaCardNumber(existing)) {
+    return existing;
+  }
+  if (scanned && isAlphaCardNumber(scanned)) {
+    return scanned;
+  }
+  if (fallback) {
+    return fallback;
+  }
+  return existing || scanned;
 }
 
 export interface ExistingEmployeeRecordRef {

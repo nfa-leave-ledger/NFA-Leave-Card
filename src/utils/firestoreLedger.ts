@@ -74,6 +74,7 @@ import {
   normalizeEmployeeMatchKey,
   planRosterDeduplication,
   planRosterSyncOperations,
+  resolvePreservedCardNumber,
 } from './rosterSync';
 import {
   OFFLINE_STATE_CHANGED_EVENT,
@@ -1812,8 +1813,11 @@ export async function importScannedLeaveCardInFirestore(
         : target.positionHistory;
 
     const mergedPayloadInput: EmployeeInputPayload = {
-      cardNumber:
-        shouldUpdateHeader && header?.cardNumber.trim() ? header.cardNumber : target.cardNumber,
+      cardNumber: resolvePreservedCardNumber({
+        existingCardNumber: target.cardNumber,
+        scannedCardNumber: shouldUpdateHeader ? header?.cardNumber : '',
+        fallbackAlphaCard: target.cardNumber,
+      }),
       name: shouldUpdateHeader && header?.name.trim() ? header.name : target.name,
       employeeEmail: target.employeeEmail ?? '',
       position: nextPosition,

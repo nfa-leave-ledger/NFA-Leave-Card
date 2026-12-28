@@ -10,6 +10,7 @@ import {
   normalizeEmployeeMatchKey,
   planRosterDeduplication,
   planRosterSyncOperations,
+  resolvePreservedCardNumber,
 } from './rosterSync';
 
 test('normalizeEmployeeMatchKey normalizes spaces, punctuation, case, and diacritics', () => {
@@ -19,7 +20,7 @@ test('normalizeEmployeeMatchKey normalizes spaces, punctuation, case, and diacri
 });
 
 test('SEED_EMPLOYEES assigns alphanumeric A-01..A-36 card numbers in alphabetical order', () => {
-  assert.equal(ROSTER_SYNC_VERSION, 3);
+  assert.equal(ROSTER_SYNC_VERSION, 4);
   assert.equal(SEED_EMPLOYEES.length, 36);
   assert.equal(SEED_EMPLOYEES[0].name, 'AMOYAN, GLADYS O.');
   assert.equal(SEED_EMPLOYEES[0].cardNumber, 'A-01');
@@ -49,6 +50,53 @@ test('getNextAlphaCardNumber advances past highest A-XX or numeric card number',
     'A-13',
   );
   assert.equal(getNextAlphaCardNumber([{ cardNumber: 'CUSTOM' }]), 'A-01');
+});
+
+test('resolvePreservedCardNumber prevents scanned sheet numbers from overwriting A-XX card numbers', () => {
+  // Existing A-XX card is ALWAYS protected even when scanning physical sheet "1" / "3" / "5"
+  assert.equal(
+    resolvePreservedCardNumber({
+      existingCardNumber: 'A-24',
+      scannedCardNumber: '1',
+      fallbackAlphaCard: 'A-37',
+    }),
+    'A-24',
+  );
+  assert.equal(
+    resolvePreservedCardNumber({
+      existingCardNumber: 'A-28',
+      scannedCardNumber: '',
+      fallbackAlphaCard: 'A-37',
+    }),
+    'A-28',
+  );
+  // Creating a new employee with a bare numeric sheet number assigns the next A-XX card number
+  assert.equal(
+    resolvePreservedCardNumber({
+      existingCardNumber: '',
+      scannedCardNumber: '1',
+      fallbackAlphaCard: 'A-37',
+    }),
+    'A-37',
+  );
+  // Explicit alphanumeric scanned card is kept for new or legacy numeric records
+  assert.equal(
+    resolvePreservedCardNumber({
+      existingCardNumber: '3',
+      scannedCardNumber: 'A-28',
+      fallbackAlphaCard: 'A-37',
+    }),
+    'A-28',
+  );
+  // Legacy numeric record with no alpha scan falls back to canonical alpha card
+  assert.equal(
+    resolvePreservedCardNumber({
+      existingCardNumber: '5',
+      scannedCardNumber: '5',
+      fallbackAlphaCard: 'A-31',
+    }),
+    'A-31',
+  );
 });
 
 test('planRosterSyncOperations preserves existing employees, upgrades numeric card numbers and abbreviated names, and skips collisions', () => {
