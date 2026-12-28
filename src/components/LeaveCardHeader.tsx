@@ -7,6 +7,10 @@ import {
 } from '../utils/civilStatusHistory';
 import { formatLeaveBalance } from '../utils/leaveCalculator';
 import {
+  formatPreviousNamesFull,
+  formatPreviousNamesShort,
+} from '../utils/nameHistory';
+import {
   formatPreviousPositionsFull,
   formatPreviousPositionsShort,
 } from '../utils/positionHistory';
@@ -62,6 +66,8 @@ export function LeaveCardHeader({
     employee.civilStatus,
     employee.civilStatusHistory,
   );
+  const previousNameShort = formatPreviousNamesShort(employee.name, employee.nameHistory);
+  const previousNameFull = formatPreviousNamesFull(employee.name, employee.nameHistory);
 
   return (
     <section className="w-full min-w-0 bg-white border border-slate-200 rounded-lg overflow-hidden">
@@ -217,8 +223,21 @@ export function LeaveCardHeader({
         <dl className="xl:col-span-7 grid grid-cols-1 sm:grid-cols-3 gap-x-6 gap-y-3 text-sm min-w-0">
           <div className="border-b border-slate-200 pb-1.5 min-w-0">
             <dt className="text-[11px] font-medium text-slate-500">Name</dt>
-            <dd className="font-semibold text-slate-900 mt-0.5 truncate" title={employee.name}>
-              {employee.name}
+            <dd className="mt-0.5 min-w-0">
+              <span className="block font-semibold text-slate-900 truncate" title={employee.name}>
+                {employee.name}
+              </span>
+              {previousNameShort && (
+                <button
+                  type="button"
+                  onClick={() => setIsInfoModalOpen(true)}
+                  data-testid="previous-name-summary"
+                  title={`Former name(s): ${previousNameFull}`}
+                  className="mt-0.5 block max-w-full truncate text-left text-[11px] text-slate-500 hover:text-[#1E3A5F] hover:underline cursor-pointer"
+                >
+                  {previousNameShort}
+                </button>
+              )}
             </dd>
           </div>
           <div className="border-b border-slate-200 pb-1.5 min-w-0">

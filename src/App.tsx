@@ -78,6 +78,7 @@ import type {
   Employee,
   EmployeeSectionCode,
   LeaveEntry,
+  NameHistoryEntry,
   PositionHistoryEntry,
   UserAccessRole,
   UserProfile,
@@ -1620,6 +1621,7 @@ function NfaLeaveCardApp({
   const handleSaveEmployee = async (data: {
     cardNumber: string;
     name: string;
+    nameHistory?: NameHistoryEntry[];
     employeeEmail: string;
     position: string;
     positionHistory?: PositionHistoryEntry[];
@@ -2640,6 +2642,8 @@ function NfaLeaveCardApp({
                   initialVlBalance={selectedEmployee.initialVlBalance}
                   initialSlBalance={selectedEmployee.initialSlBalance}
                   rows={computedRows}
+                  currentName={selectedEmployee.name}
+                  nameHistory={selectedEmployee.nameHistory}
                   currentPosition={selectedEmployee.position}
                   positionHistory={selectedEmployee.positionHistory}
                   currentCivilStatus={selectedEmployee.civilStatus}

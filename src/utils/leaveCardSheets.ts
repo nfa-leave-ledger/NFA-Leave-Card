@@ -7,6 +7,12 @@ import {
 } from './civilStatusHistory';
 import { parseSignedLeaveBalance } from './leaveCalculator';
 import {
+  areNamesEquivalent,
+  formatNameHistoryEntryLabel,
+  getResolvedNameTimeline,
+  sanitizeNameHistory,
+} from './nameHistory';
+import {
   arePositionsEquivalent,
   extractPositionHistoryYear,
   formatPositionHistoryEntryLabel,
@@ -18,6 +24,7 @@ export interface LeaveCardSheetData {
   sheetIndex: number;
   totalSheets: number;
   cardNumber: string;
+  name: string;
   position: string;
   civilStatus: string;
   initialVlBalance: number;
@@ -26,6 +33,7 @@ export interface LeaveCardSheetData {
   openingSlBalanceText?: string;
   openingYear: string;
   rows: ComputedLeaveRow[];
+  previousNames: string;
   previousPositions: string;
   previousCivilStatuses: string;
 }
@@ -196,16 +204,31 @@ function findTimelineEntryIndexForSheet(
 }
 
 function findTransitionSplitIndices(
-  employee: Pick<Employee, 'position' | 'positionHistory' | 'civilStatus' | 'civilStatusHistory'>,
+  employee: Pick<
+    Employee,
+    'name' | 'nameHistory' | 'position' | 'positionHistory' | 'civilStatus' | 'civilStatusHistory'
+  >,
   rows: ComputedLeaveRow[],
 ): number[] {
-  const positionTimeline = getResolvedPositionTimeline(employee.position, employee.positionHistory);
+  const nameTimeline = getResolvedNameTimeline(
+    employee.name,
+    sortTimelineChronologically(sanitizeNameHistory(employee.nameHistory ?? [])),
+  );
+  const positionTimeline = getResolvedPositionTimeline(
+    employee.position,
+    sortTimelineChronologically(sanitizePositionHistory(employee.positionHistory ?? [])),
+  );
   const civilStatusTimeline = getResolvedCivilStatusTimeline(
     employee.civilStatus,
-    employee.civilStatusHistory,
+    sortTimelineChronologically(sanitizeCivilStatusHistory(employee.civilStatusHistory ?? [])),
   );
 
   const candidateDates: string[] = [];
+  for (let i = 1; i < nameTimeline.length; i += 1) {
+    if (!areNamesEquivalent(nameTimeline[i - 1].name, nameTimeline[i].name)) {
+      if (nameTimeline[i].effectiveDate) candidateDates.push(nameTimeline[i].effectiveDate);
+    }
+  }
   for (let i = 1; i < positionTimeline.length; i += 1) {
     if (!arePositionsEquivalent(positionTimeline[i - 1].position, positionTimeline[i].position)) {
       if (positionTimeline[i].effectiveDate) candidateDates.push(positionTimeline[i].effectiveDate);
@@ -252,12 +275,14 @@ function findTransitionSplitIndices(
  * Splits a leave card ledger into separate printable official NFA leave card
  * sheets whenever a new physical card begins — either at a mid-ledger
  * "BAL. BROUGHT FORWARD:" row, or (when no brought-forward divider exists) at
- * a dated Position / Civil Status transition inside the ledger.
+ * a dated Name / Position / Civil Status transition inside the ledger.
  */
 export function splitIntoLeaveCardSheets(
   employee: Pick<
     Employee,
     | 'cardNumber'
+    | 'name'
+    | 'nameHistory'
     | 'position'
     | 'positionHistory'
     | 'civilStatus'
@@ -267,6 +292,10 @@ export function splitIntoLeaveCardSheets(
   >,
   rows: ComputedLeaveRow[],
 ): LeaveCardSheetData[] {
+  const nameTimeline = getResolvedNameTimeline(
+    employee.name,
+    sortTimelineChronologically(sanitizeNameHistory(employee.nameHistory ?? [])),
+  );
   const positionTimeline = getResolvedPositionTimeline(
     employee.position,
     sortTimelineChronologically(sanitizePositionHistory(employee.positionHistory ?? [])),
@@ -291,6 +320,14 @@ export function splitIntoLeaveCardSheets(
 
   // Single-card fast path (no mid-ledger card break or status transition)
   if (splitIndices.length === 0) {
+    const previousNames =
+      nameTimeline.length > 1
+        ? nameTimeline
+            .slice(0, -1)
+            .filter((entry) => !areNamesEquivalent(entry.name, employee.name))
+            .map((entry) => formatNameHistoryEntryLabel(entry))
+            .join(', ')
+        : '';
     const previousPositions =
       positionTimeline.length > 1
         ? positionTimeline
@@ -313,12 +350,14 @@ export function splitIntoLeaveCardSheets(
         sheetIndex: 0,
         totalSheets: 1,
         cardNumber: employee.cardNumber,
+        name: employee.name,
         position: employee.position,
         civilStatus: employee.civilStatus,
         initialVlBalance: employee.initialVlBalance,
         initialSlBalance: employee.initialSlBalance,
         openingYear: rows.find((r) => r.year)?.year || '',
         rows,
+        previousNames,
         previousPositions,
         previousCivilStatuses,
       },
@@ -401,18 +440,39 @@ export function splitIntoLeaveCardSheets(
       sheetAnchor,
       { alignedIndex: posIdx, alignedTotal: positionTimeline.length },
     );
+    const nameIdx = findTimelineEntryIndexForSheet(
+      nameTimeline,
+      sheetIndex,
+      totalSheets,
+      sheetAnchor,
+      {
+        alignedIndex: posIdx >= 0 ? posIdx : civilIdx,
+        alignedTotal: posIdx >= 0 ? positionTimeline.length : civilStatusTimeline.length,
+      },
+    );
 
+    const activeNameEntry = nameIdx >= 0 ? nameTimeline[nameIdx] : undefined;
     const activePosEntry = posIdx >= 0 ? positionTimeline[posIdx] : undefined;
     const activeCivilEntry = civilIdx >= 0 ? civilStatusTimeline[civilIdx] : undefined;
 
+    const sheetName = activeNameEntry?.name || employee.name;
     const sheetPosition = activePosEntry?.position || employee.position;
     const sheetCivilStatus = activeCivilEntry?.civilStatus || employee.civilStatus;
     const sheetCardNumber =
+      activeNameEntry?.cardNumber ||
       activePosEntry?.cardNumber ||
       activeCivilEntry?.cardNumber ||
       (sheetIndex === totalSheets - 1 ? employee.cardNumber : '');
 
-    // Show prior positions/statuses only on continuation sheets where they actually changed.
+    // Show prior names/positions/statuses only on continuation sheets where they actually changed.
+    const previousNames =
+      nameIdx > 0
+        ? nameTimeline
+            .slice(0, nameIdx)
+            .filter((entry) => !areNamesEquivalent(entry.name, sheetName))
+            .map((entry) => formatNameHistoryEntryLabel(entry))
+            .join(', ')
+        : '';
     const previousPositions =
       posIdx > 0
         ? positionTimeline
@@ -434,6 +494,7 @@ export function splitIntoLeaveCardSheets(
       sheetIndex,
       totalSheets,
       cardNumber: sheetCardNumber,
+      name: sheetName,
       position: sheetPosition,
       civilStatus: sheetCivilStatus,
       initialVlBalance,
@@ -442,6 +503,7 @@ export function splitIntoLeaveCardSheets(
       ...(openingSlBalanceText ? { openingSlBalanceText } : {}),
       openingYear,
       rows: bodyRows,
+      previousNames,
       previousPositions,
       previousCivilStatuses,
     };

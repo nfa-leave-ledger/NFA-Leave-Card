@@ -1438,6 +1438,9 @@ export async function createEmployeeInFirestore(
     id: employeeId,
     cardNumber: payload.cardNumber,
     name: payload.name,
+    ...(payload.nameHistory && payload.nameHistory.length > 0
+      ? { nameHistory: payload.nameHistory }
+      : {}),
     employeeEmail: payload.employeeEmail,
     position: payload.position,
     ...(payload.positionHistory && payload.positionHistory.length > 0
@@ -1480,6 +1483,7 @@ export async function updateEmployeeInFirestore(
   return {
     cardNumber: payload.cardNumber,
     name: payload.name,
+    ...(payload.nameHistory !== undefined ? { nameHistory: payload.nameHistory } : {}),
     employeeEmail: payload.employeeEmail,
     position: payload.position,
     ...(payload.positionHistory !== undefined ? { positionHistory: payload.positionHistory } : {}),
@@ -1769,6 +1773,9 @@ export async function importScannedLeaveCardInFirestore(
       id: targetEmployeeId,
       cardNumber: empPayload.cardNumber,
       name: empPayload.name,
+      ...(empPayload.nameHistory && empPayload.nameHistory.length > 0
+        ? { nameHistory: empPayload.nameHistory }
+        : {}),
       employeeEmail: empPayload.employeeEmail,
       hasLinkedEmail: Boolean(empPayload.employeeEmail),
       maskedLinkedEmail: maskEmailAddress(empPayload.employeeEmail),
@@ -1807,6 +1814,10 @@ export async function importScannedLeaveCardInFirestore(
       (shouldUpdateHeader || shouldUpdatePosition) && header?.position.trim()
         ? header.position
         : target.position;
+    const nextNameHistory =
+      shouldUpdateHeader && header?.nameHistory !== undefined
+        ? header.nameHistory
+        : target.nameHistory;
     const nextPositionHistory =
       (shouldUpdateHeader || shouldUpdatePosition) && header?.positionHistory !== undefined
         ? header.positionHistory
@@ -1819,6 +1830,7 @@ export async function importScannedLeaveCardInFirestore(
         fallbackAlphaCard: target.cardNumber,
       }),
       name: shouldUpdateHeader && header?.name.trim() ? header.name : target.name,
+      ...(nextNameHistory !== undefined ? { nameHistory: nextNameHistory } : {}),
       employeeEmail: target.employeeEmail ?? '',
       position: nextPosition,
       ...(nextPositionHistory !== undefined ? { positionHistory: nextPositionHistory } : {}),
@@ -1889,6 +1901,9 @@ export async function importScannedLeaveCardInFirestore(
       ...target,
       cardNumber: empUpdatePayload.cardNumber,
       name: empUpdatePayload.name,
+      ...(empUpdatePayload.nameHistory !== undefined
+        ? { nameHistory: empUpdatePayload.nameHistory }
+        : {}),
       position: empUpdatePayload.position,
       ...(empUpdatePayload.positionHistory !== undefined
         ? { positionHistory: empUpdatePayload.positionHistory }

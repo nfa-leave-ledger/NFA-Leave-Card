@@ -81,7 +81,7 @@ export function OfficialLeaveCardSheet({
               {sheet.cardNumber ? ` (Card No. ${sheet.cardNumber})` : ''}
             </span>
             <span className="text-slate-500">
-              {[sheet.position, sheet.civilStatus].filter(Boolean).join(' · ')}
+              {[sheet.name, sheet.position, sheet.civilStatus].filter(Boolean).join(' · ')}
             </span>
           </p>
           <SingleLeaveCardSheet
@@ -227,7 +227,7 @@ function SingleLeaveCardSheet({
         <div className="flex items-baseline gap-1.5 min-w-0">
           <span className="text-slate-800 shrink-0">Name</span>
           <span className="flex-1 border-b border-slate-700 px-1.5 pb-0.5 font-semibold text-slate-900 whitespace-normal break-words leading-tight min-h-[16px]">
-            {employee.name}
+            {sheet.name}
           </span>
         </div>
         <div className="flex items-baseline gap-1.5 min-w-0">
@@ -261,13 +261,17 @@ function SingleLeaveCardSheet({
             {employee.directorateOffice}
           </span>
         </div>
-        {(sheet.previousPositions || sheet.previousCivilStatuses) && (
+        {(sheet.previousNames || sheet.previousPositions || sheet.previousCivilStatuses) && (
           <p className="col-span-full text-[9px] text-slate-600 leading-tight">
-            {sheet.previousPositions ? `Previous Position(s): ${sheet.previousPositions}` : ''}
-            {sheet.previousPositions && sheet.previousCivilStatuses ? ' · ' : ''}
-            {sheet.previousCivilStatuses
-              ? `Previous Civil Status: ${sheet.previousCivilStatuses}`
-              : ''}
+            {[
+              sheet.previousNames ? `Former Name(s): ${sheet.previousNames}` : '',
+              sheet.previousPositions ? `Previous Position(s): ${sheet.previousPositions}` : '',
+              sheet.previousCivilStatuses
+                ? `Previous Civil Status: ${sheet.previousCivilStatuses}`
+                : '',
+            ]
+              .filter(Boolean)
+              .join(' · ')}
           </p>
         )}
       </div>

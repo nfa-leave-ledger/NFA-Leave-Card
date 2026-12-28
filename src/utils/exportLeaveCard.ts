@@ -8,6 +8,7 @@ import {
   summarizeLeaveCardTotals,
 } from './leaveCalculator';
 import { splitIntoLeaveCardSheets } from './leaveCardSheets';
+import { formatPreviousNamesFull } from './nameHistory';
 import { NFA_LOGO_PNG_DATA_URL, buildNfaLogoHtmlSvg } from './nfaLogoAsset';
 import { formatPreviousPositionsFull } from './positionHistory';
 
@@ -46,6 +47,7 @@ export function buildLeaveCardCsv(
   rows: ComputedLeaveRow[],
 ): string {
   const openingYear = rows.find((r) => r.year)?.year || '';
+  const previousNames = formatPreviousNamesFull(employee.name, employee.nameHistory);
   const previousPositions = formatPreviousPositionsFull(
     employee.position,
     employee.positionHistory,
@@ -70,6 +72,7 @@ export function buildLeaveCardCsv(
       employee.entranceToDuty,
       'Directorate/Office',
       employee.directorateOffice,
+      ...(previousNames ? ['Former Name(s)', previousNames] : []),
       ...(previousPositions ? ['Previous Position(s)', previousPositions] : []),
       ...(previousCivilStatuses ? ['Previous Civil Status', previousCivilStatuses] : []),
     ],
@@ -228,6 +231,7 @@ export function buildLeaveCardHtml(
           (sheet.initialSlBalance > 0 ? formatLeaveBalance(sheet.initialSlBalance) : ''),
       );
       const notes = [
+        sheet.previousNames ? `Former Name(s): ${escapeHtml(sheet.previousNames)}` : '',
         sheet.previousPositions
           ? `Previous Position(s): ${escapeHtml(sheet.previousPositions)}`
           : '',
@@ -251,7 +255,7 @@ export function buildLeaveCardHtml(
     <div class="meta-grid">
       <div class="meta-field">
         <span class="meta-label">Name</span>
-        <span class="meta-line">${escapeHtml(employee.name)}</span>
+        <span class="meta-line">${escapeHtml(sheet.name)}</span>
       </div>
       <div class="meta-field">
         <span class="meta-label">Employment Status</span>
@@ -677,7 +681,7 @@ export function buildLeaveCardPdf(
     }
 
     // 2x3 Inline Metadata Lines
-    drawMetaField('Name', employee.name, col1X, col1End, 78);
+    drawMetaField('Name', sheet.name, col1X, col1End, 78);
     drawMetaField('Employment Status', employee.employmentStatus || '', col2X, col2End, 78);
     drawMetaField('Entrance to Duty', employee.entranceToDuty || '', col3X, col3End, 78);
 
@@ -686,6 +690,7 @@ export function buildLeaveCardPdf(
     drawMetaField('Directorate/Office', employee.directorateOffice || '', col3X, col3End, 94);
 
     const prevHistoryParts = [
+      sheet.previousNames ? `Former Name(s): ${sheet.previousNames}` : '',
       sheet.previousPositions ? `Previous Position(s): ${sheet.previousPositions}` : '',
       sheet.previousCivilStatuses ? `Previous Civil Status: ${sheet.previousCivilStatuses}` : '',
     ].filter(Boolean);

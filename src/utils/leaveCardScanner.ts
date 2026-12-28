@@ -1,8 +1,13 @@
 import type {
   EmployeeSectionCode,
   LeaveRowKind,
+  NameHistoryEntry,
   PositionHistoryEntry,
 } from '../types/leave';
+import {
+  areNamesEquivalent,
+  mergeNameHistory,
+} from './nameHistory.ts';
 import {
   mergePositionHistory,
   pickFullerMatchingName,
@@ -101,6 +106,7 @@ export interface ReconciliationSummary {
 
 export interface MergedLeaveCardScan {
   header: ScannedLeaveCardHeader;
+  nameHistory: NameHistoryEntry[];
   positionHistory: PositionHistoryEntry[];
   rows: ScannedLeaveCardRow[];
   warnings: string[];
@@ -118,6 +124,7 @@ export interface MergedLeaveCardScan {
 export interface EmployeeMatchCandidate {
   id: string;
   name: string;
+  nameHistory?: NameHistoryEntry[];
   cardNumber: string;
   position?: string;
 }
@@ -668,6 +675,36 @@ export function deriveScannedPagePositionEntry(
   };
 }
 
+export function deriveScannedPageNameEntry(
+  page: ScannedLeaveCardPageResult,
+  isFirstFrontWithName: boolean,
+): NameHistoryEntry | null {
+  const name = page.header.name.trim().toUpperCase();
+  if (!name) return null;
+
+  const firstNonBfYear =
+    page.rows
+      .map((row) => (row.rowKind !== 'brought_forward' ? extractValidYear(row.year) : ''))
+      .find(Boolean) ?? '';
+  const bfRow = page.rows.find((row) => row.rowKind === 'brought_forward');
+  const bfPeriodYear = bfRow
+    ? extractValidYear(bfRow.period) || extractValidYear(bfRow.year)
+    : '';
+  const bfPeriodFallback = bfRow?.period.trim() ?? '';
+  const lastDetected = extractValidYear(page.lastDetectedYear);
+
+  const effectiveDate = isFirstFrontWithName
+    ? page.header.entranceToDuty.trim() || firstNonBfYear || bfPeriodYear || lastDetected || ''
+    : firstNonBfYear || bfPeriodFallback || bfPeriodYear || lastDetected || '';
+
+  const cardNumber = page.header.cardNumber.trim();
+  return {
+    name: name.slice(0, 160),
+    effectiveDate: effectiveDate.slice(0, 40),
+    ...(cardNumber ? { cardNumber: cardNumber.slice(0, 40) } : {}),
+  };
+}
+
 export function mergeScannedLeaveCardPages(
   pages: ScannedLeaveCardPageResult[],
   fallbackYear: string,
@@ -676,14 +713,33 @@ export function mergeScannedLeaveCardPages(
   const sorted = [...pages].sort((a, b) => a.pageNumber - b.pageNumber);
   const mergedHeader = createEmptyScannedHeader();
   const warnings: string[] = [];
+  let nameHistory: NameHistoryEntry[] = [];
   let positionHistory: PositionHistoryEntry[] = [];
+  let seenNameFront = false;
   let seenPositionFront = false;
 
   for (const page of sorted) {
     warnings.push(...page.warnings);
     const h = page.header;
     if (h.name) {
-      mergedHeader.name = pickFullerMatchingName(mergedHeader.name, h.name);
+      const nameEntry = deriveScannedPageNameEntry(page, !seenNameFront);
+      if (nameEntry) {
+        nameHistory = mergeNameHistory(nameHistory, [nameEntry], { uppercaseNames: true });
+      }
+      if (!mergedHeader.name) {
+        mergedHeader.name = h.name;
+      } else if (!areNamesEquivalent(mergedHeader.name, h.name)) {
+        const prevParts = extractNameParts(mergedHeader.name);
+        const nextParts = extractNameParts(h.name);
+        // If surname changed on a newer physical card (e.g. maiden -> married name),
+        // promote the latest card name while keeping the former name in nameHistory.
+        if (prevParts.surname && nextParts.surname && prevParts.surname !== nextParts.surname) {
+          mergedHeader.name = h.name;
+        } else {
+          mergedHeader.name = pickFullerMatchingName(mergedHeader.name, h.name);
+        }
+      }
+      seenNameFront = true;
     }
     if (h.cardNumber) mergedHeader.cardNumber = h.cardNumber;
     if (h.position) {
@@ -780,6 +836,7 @@ export function mergeScannedLeaveCardPages(
 
   return {
     header: mergedHeader,
+    nameHistory,
     positionHistory,
     rows: mergedRows,
     warnings,
@@ -962,52 +1019,59 @@ export function findMatchingEmployeeForScan<T extends EmployeeMatchCandidate>(
   let best: { employee: T; score: number; confidence: 'exact' | 'possible' } | null = null;
 
   for (const emp of employees) {
-    const empParts = extractNameParts(emp.name);
-    if (!empParts.surname) continue;
+    const candidateNames = [
+      emp.name,
+      ...(emp.nameHistory?.map((entry) => entry.name) ?? []),
+    ].filter((n) => n.trim().length > 0);
 
-    let score = 0;
-    let confidence: 'exact' | 'possible' = 'possible';
+    for (const candidateName of candidateNames) {
+      const empParts = extractNameParts(candidateName);
+      if (!empParts.surname) continue;
 
-    const sameSurname = scannedParts.surname !== '' && scannedParts.surname === empParts.surname;
-    if (sameSurname) {
-      score += 50;
-      const givenOverlap = tokensOverlapCount(scannedParts.given, empParts.given);
-      if (scannedParts.given.length > 0 && empParts.given.length > 0) {
-        if (givenOverlap === scannedParts.given.length && givenOverlap === empParts.given.length) {
-          score += 50;
-          confidence = 'exact';
-        } else if (givenOverlap > 0) {
-          score += 30 + givenOverlap * 8;
-          confidence = givenOverlap >= Math.min(scannedParts.given.length, empParts.given.length)
-            ? 'exact'
-            : 'possible';
-        } else {
-          // Same surname, completely different given names — avoid false match
-          score = 0;
+      let score = 0;
+      let confidence: 'exact' | 'possible' = 'possible';
+
+      const sameSurname = scannedParts.surname !== '' && scannedParts.surname === empParts.surname;
+      if (sameSurname) {
+        score += 50;
+        const givenOverlap = tokensOverlapCount(scannedParts.given, empParts.given);
+        if (scannedParts.given.length > 0 && empParts.given.length > 0) {
+          if (givenOverlap === scannedParts.given.length && givenOverlap === empParts.given.length) {
+            score += 50;
+            confidence = 'exact';
+          } else if (givenOverlap > 0) {
+            score += 30 + givenOverlap * 8;
+            confidence = givenOverlap >= Math.min(scannedParts.given.length, empParts.given.length)
+              ? 'exact'
+              : 'possible';
+          } else {
+            // Same surname, completely different given names — avoid false match
+            score = 0;
+          }
+        } else if (scannedParts.given.length === 0) {
+          // Surname-only scan: possible match, needs confirmation
+          score += 10;
+          confidence = 'possible';
         }
-      } else if (scannedParts.given.length === 0) {
-        // Surname-only scan: possible match, needs confirmation
-        score += 10;
-        confidence = 'possible';
+      } else if (scannedParts.allTokens.length >= 2 && empParts.allTokens.length >= 2) {
+        // Handle missing comma or swapped "FIRST SURNAME" vs "SURNAME, FIRST"
+        const overlap = tokensOverlapCount(scannedParts.allTokens, empParts.allTokens);
+        if (overlap >= 2 && overlap >= Math.min(scannedParts.allTokens.length, empParts.allTokens.length)) {
+          score += 75;
+          confidence = 'exact';
+        } else if (overlap >= 2) {
+          score += 55;
+          confidence = 'possible';
+        }
       }
-    } else if (scannedParts.allTokens.length >= 2 && empParts.allTokens.length >= 2) {
-      // Handle missing comma or swapped "FIRST SURNAME" vs "SURNAME, FIRST"
-      const overlap = tokensOverlapCount(scannedParts.allTokens, empParts.allTokens);
-      if (overlap >= 2 && overlap >= Math.min(scannedParts.allTokens.length, empParts.allTokens.length)) {
-        score += 75;
-        confidence = 'exact';
-      } else if (overlap >= 2) {
-        score += 55;
-        confidence = 'possible';
+
+      if (score > 0 && scannedCard && emp.cardNumber.trim().toLowerCase() === scannedCard) {
+        score += 5;
       }
-    }
 
-    if (score > 0 && scannedCard && emp.cardNumber.trim().toLowerCase() === scannedCard) {
-      score += 5;
-    }
-
-    if (score >= 55 && (!best || score > best.score)) {
-      best = { employee: emp, score, confidence };
+      if (score >= 55 && (!best || score > best.score)) {
+        best = { employee: emp, score, confidence };
+      }
     }
   }
 
@@ -1801,7 +1865,7 @@ export function buildLeaveCardScanPrompt(context: LeaveCardScanPromptContext): s
     '   FORBIDDEN: NEVER merge them into period="Apr 4/10 4/18", NEVER combine two durations or two deductions in one cell (like "0.031 0.040" or "8.450 9.660"), and NEVER move Line C\'s SL (1.25 / 25.00) onto a separate orphan blank row.',
     '2. RESPECT VERTICAL COLUMN LINES: Put ONLY ink strictly LEFT of the first printed vertical line in period (e.g. "Apr", "Sept.", "06/30", or "" when blank). Put ALL text strictly RIGHT of that vertical line inside particulars—including dates written at the start of PARTICULARS (like "4/10"), D-H-M durations ("0-0-15"), and tardiness counts written near the right edge of PARTICULARS ("1x", "4x", "15x"). Never put tardiness counts in vlRemarks and never copy VL/SL numeric deductions into particulars.',
     '3. TRACE TILTED HORIZONTAL RULED LINES ACROSS ALL 12 COLUMNS: Phone photos are often tilted 1–5 degrees. Follow the actual printed black horizontal ruled line (diagonally if tilted) from PERIOD through PARTICULARS, VL (EARNED, W/Pay, BALANCE, W/O Pay, REMARKS), and SL (EARNED, W/Pay, BALANCE, W/O Pay, REMARKS). Do not shift the right half up or down by one row. Keep deductions like "1", "2", "(1)" on the exact line of their leave entry (never on an orphan blank-left line), keep mid-month leave SL blank unless inked on that exact line, and keep monthly LC rows paired with their 1.25 VL/SL credits and balances on the same line.',
-    '4. FRONT vs CONTINUATION, SUBTOTALS & YEAR MARKERS: Any page—including page 2 or later—can be the front of a new physical card (e.g. Card 2 or Card 5) with a "NATIONAL FOOD AUTHORITY EMPLOYEE\'S LEAVE CARD" header and Name/Position lines. Whenever a header block is visible, set isContinuationPage=false and transcribe the header verbatim from THIS page (including any changed/promoted Position such as "Statistician II", added middle initial, or updated Civil Status). Set isContinuationPage=true and leave header strings "" ONLY on back/continuation or cropped pages with no header block. Emit BAL. BROUGHT FORWARD as rowType="brought_forward" (and set carriedForwardVl/carriedForwardSl numerically; "- 0 -" -> 0; null if absent). Emit totals/subtotals (including faint pencil) as "subtotal", standalone remarks as "note", and a lone 4-digit year heading with all other 11 columns blank as "year_marker" (carrying that year down to subsequent rows).',
+    '4. FRONT vs CONTINUATION, SUBTOTALS & YEAR MARKERS: Any page—including page 2 or later—can be the front of a new physical card (e.g. Card 2 or Card 5) with a "NATIONAL FOOD AUTHORITY EMPLOYEE\'S LEAVE CARD" header and Name/Position lines. Whenever a header block is visible, set isContinuationPage=false and transcribe the header verbatim from THIS page (including any changed surname/married name such as maiden name to married name, any changed/promoted Position such as "Statistician II", added middle initial, or updated Civil Status). Set isContinuationPage=true and leave header strings "" ONLY on back/continuation or cropped pages with no header block. Emit BAL. BROUGHT FORWARD as rowType="brought_forward" (and set carriedForwardVl/carriedForwardSl numerically; "- 0 -" -> 0; null if absent). Emit totals/subtotals (including faint pencil) as "subtotal", standalone remarks as "note", and a lone 4-digit year heading with all other 11 columns blank as "year_marker" (carrying that year down to subsequent rows).',
     '5. VERBATIM DIGITS & BLANK CELLS: Copy exact digits, decimals, and parentheses as inked (e.g. "(1)", "0.031", ".01", "8.450", "18.79", "30", "- 0 -"). NEVER recalculate or change a clerk\'s written balance, and NEVER invent or carry down a balance into a blank mid-month cell. Omit or return "" for every blank or cropped-off column (never write "0" for blank).',
     '6. COMMON NFA / CSC ABBREVIATIONS: Read handwriting accurately using real NFA terms: "LC" (Leave Credit), "Tardi" (Tardiness), "PO" (Pass Out / Official Pass, often with 0-0-MM), "CTO" (Compensatory Time-Off — note the final O, NOT "CTD"), "WL" (Wellness Leave — distinct from "VL", often written with "(1)" in VL W/Pay and "WL #1" in remarks), "SPCL"/"SPL" (Special Privilege Leave), "FLVL"/"FL/VL" (Forced Leave), "Leave Monetization".',
     '7. COMPLETENESS & NEEDS REVIEW: Continue all the way to the very last inked line on the page (often 20–40 rows). Set needsReview=true ONLY when handwriting is genuinely smudged, crossed out, or illegible—not for blank PERIOD cells, subtotals, or arithmetic differences.',

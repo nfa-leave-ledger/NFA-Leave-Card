@@ -257,6 +257,40 @@ service cloud.firestore {
         (items.size() <= 19 || isValidCivilStatusHistoryEntry(items[19]));
     }
 
+    function isValidNameHistoryEntry(entry) {
+      return entry is map &&
+        entry.keys().hasAll(['name', 'effectiveDate']) &&
+        entry.keys().hasOnly(['name', 'effectiveDate', 'cardNumber']) &&
+        isBoundedString(entry.name, 1, 160) &&
+        isBoundedString(entry.effectiveDate, 0, 40) &&
+        (!('cardNumber' in entry) || isBoundedString(entry.cardNumber, 0, 40));
+    }
+
+    function isValidNameHistoryList(items) {
+      return items is list &&
+        items.size() <= 20 &&
+        (items.size() <= 0 || isValidNameHistoryEntry(items[0])) &&
+        (items.size() <= 1 || isValidNameHistoryEntry(items[1])) &&
+        (items.size() <= 2 || isValidNameHistoryEntry(items[2])) &&
+        (items.size() <= 3 || isValidNameHistoryEntry(items[3])) &&
+        (items.size() <= 4 || isValidNameHistoryEntry(items[4])) &&
+        (items.size() <= 5 || isValidNameHistoryEntry(items[5])) &&
+        (items.size() <= 6 || isValidNameHistoryEntry(items[6])) &&
+        (items.size() <= 7 || isValidNameHistoryEntry(items[7])) &&
+        (items.size() <= 8 || isValidNameHistoryEntry(items[8])) &&
+        (items.size() <= 9 || isValidNameHistoryEntry(items[9])) &&
+        (items.size() <= 10 || isValidNameHistoryEntry(items[10])) &&
+        (items.size() <= 11 || isValidNameHistoryEntry(items[11])) &&
+        (items.size() <= 12 || isValidNameHistoryEntry(items[12])) &&
+        (items.size() <= 13 || isValidNameHistoryEntry(items[13])) &&
+        (items.size() <= 14 || isValidNameHistoryEntry(items[14])) &&
+        (items.size() <= 15 || isValidNameHistoryEntry(items[15])) &&
+        (items.size() <= 16 || isValidNameHistoryEntry(items[16])) &&
+        (items.size() <= 17 || isValidNameHistoryEntry(items[17])) &&
+        (items.size() <= 18 || isValidNameHistoryEntry(items[18])) &&
+        (items.size() <= 19 || isValidNameHistoryEntry(items[19]));
+    }
+
     function isValidEmployeeCard(data) {
       return data.keys().hasAll([
           'cardNumber',
@@ -277,6 +311,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'cardNumber',
           'name',
+          'nameHistory',
           'employeeEmail',
           'employeeUid',
           'position',
@@ -296,6 +331,7 @@ service cloud.firestore {
         ]) &&
         isBoundedString(data.cardNumber, 0, 40) &&
         isBoundedString(data.name, 1, 160) &&
+        (!('nameHistory' in data) || isValidNameHistoryList(data.nameHistory)) &&
         isBoundedString(data.employeeEmail, 0, 254) &&
         data.employeeEmail == data.employeeEmail.lower() &&
         (data.employeeEmail == '' || (data.employeeEmail.size() >= 3 && data.employeeEmail.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$'))) &&
@@ -702,6 +738,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'cardNumber',
               'name',
+              'nameHistory',
               'employeeEmail',
               'employeeUid',
               'position',

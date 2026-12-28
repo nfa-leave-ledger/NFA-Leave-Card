@@ -43,10 +43,17 @@ export interface CivilStatusHistoryEntry {
   cardNumber?: string;
 }
 
+export interface NameHistoryEntry {
+  name: string;
+  effectiveDate: string;
+  cardNumber?: string;
+}
+
 export interface Employee {
   id: string;
   cardNumber: string;
   name: string;
+  nameHistory?: NameHistoryEntry[];
   employeeEmail?: string;
   employeeUid?: string;
   hasLinkedEmail?: boolean;

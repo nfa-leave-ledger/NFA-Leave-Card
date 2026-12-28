@@ -21,6 +21,7 @@ const makeRow = (overrides: Partial<ComputedLeaveRow> & { id: string }): Compute
 const amoyanBase: Pick<
   Employee,
   | 'cardNumber'
+  | 'name'
   | 'position'
   | 'positionHistory'
   | 'civilStatus'
@@ -29,6 +30,7 @@ const amoyanBase: Pick<
   | 'initialSlBalance'
 > = {
   cardNumber: '2',
+  name: 'AMOYAN, MARK RAY E.',
   position: 'ENGINEER II',
   positionHistory: [
     { position: 'CLERK III', effectiveDate: '2015', cardNumber: '1' },
@@ -140,6 +142,7 @@ test('splitIntoLeaveCardSheets splits on dated position/civil status change when
 test('splitIntoLeaveCardSheets keeps single-card employee on one sheet', () => {
   const singleEmployee = {
     cardNumber: '1',
+    name: 'DELA CRUZ, JUAN',
     position: 'CLERK III',
     civilStatus: 'Single',
     initialVlBalance: 0,
@@ -155,7 +158,6 @@ test('splitIntoLeaveCardSheets keeps single-card employee on one sheet', () => {
 test('buildLeaveCardHtml emits separate leave card sheets with page break when status changes', () => {
   const emp: Employee = {
     id: 'emp-amoyan',
-    name: 'AMOYAN, MARK RAY E.',
     employmentStatus: 'Permanent',
     entranceToDuty: '07/30/2015',
     directorateOffice: 'DDN',
@@ -194,6 +196,7 @@ test('buildLeaveCardHtml emits separate leave card sheets with page break when s
 test('splitIntoLeaveCardSheets keeps Single on all pre-transition CLERK III sheets across 5 cards', () => {
   const emp = {
     cardNumber: '5',
+    name: 'AMOYAN, MARK RAY E.',
     position: 'ENGINEER II',
     positionHistory: [
       { position: 'CLERK III', effectiveDate: '2015', cardNumber: '1' },
@@ -252,3 +255,111 @@ test('splitIntoLeaveCardSheets sorts reversed civilStatusHistory entries chronol
   assert.equal(sheets[1].position, 'ENGINEER II');
   assert.equal(sheets[1].civilStatus, 'Married');
 });
+
+test('splitIntoLeaveCardSheets and buildLeaveCardHtml print maiden name HECTIN (2010) and married name MARZO (2016)', () => {
+  const vivien: Employee = {
+    id: 'emp-vivien',
+    cardNumber: '2',
+    name: 'MARZO, VIVIEN H.',
+    nameHistory: [
+      { name: 'HECTIN, VIVIEN R.', effectiveDate: '2009', cardNumber: '1' },
+      { name: 'MARZO, VIVIEN H.', effectiveDate: '2016', cardNumber: '2' },
+    ],
+    position: 'SGOO - WS II',
+    positionHistory: [
+      { position: 'Clerk II', effectiveDate: '2009', cardNumber: '1' },
+      { position: 'SGOO - WS II', effectiveDate: '2016', cardNumber: '2' },
+    ],
+    employmentStatus: 'Permanent',
+    civilStatus: 'Married',
+    civilStatusHistory: [
+      { civilStatus: 'Single', effectiveDate: '2009', cardNumber: '1' },
+      { civilStatus: 'Married', effectiveDate: '2016', cardNumber: '2' },
+    ],
+    entranceToDuty: '10/31/09',
+    directorateOffice: 'DDN',
+    initialVlBalance: 0,
+    initialSlBalance: 0,
+    entries: [],
+    createdAt: '2026-01-01T00:00:00Z',
+  };
+
+  // With explicit BAL. BROUGHT FORWARD: divider
+  const rowsWithBf: ComputedLeaveRow[] = [
+    makeRow({ id: 'v1', year: '2009', period: '10/31/09', particulars: 'LC / T', vlBalance: 0.96, slBalance: 0.96 }),
+    makeRow({ id: 'v2', year: '2010', period: '1/31/10', particulars: 'LC', vlBalance: 4.71, slBalance: 4.71 }),
+    makeRow({
+      id: 'bf-2016',
+      year: '2015',
+      period: '',
+      particulars: 'BAL. BROUGHT FORWARD:',
+      rowKind: 'brought_forward',
+      vl: { earned: 0, deduction: 0 },
+      sl: { earned: 0, deduction: 0 },
+      vlBalance: 58.26,
+      slBalance: 60.0,
+      vlBalanceText: '58.26',
+      slBalanceText: '60.00',
+      isScannedLiteral: true,
+    }),
+    makeRow({ id: 'v3', year: '2016', period: '1/29', particulars: 'SPCL', vlBalance: 58.51, slBalance: 60.0 }),
+  ];
+
+  const sheetsWithBf = splitIntoLeaveCardSheets(vivien, rowsWithBf);
+  assert.equal(sheetsWithBf.length, 2);
+  assert.equal(sheetsWithBf[0].name, 'HECTIN, VIVIEN R.');
+  assert.equal(sheetsWithBf[0].position, 'Clerk II');
+  assert.equal(sheetsWithBf[0].civilStatus, 'Single');
+  assert.equal(sheetsWithBf[0].previousNames, '');
+
+  assert.equal(sheetsWithBf[1].name, 'MARZO, VIVIEN H.');
+  assert.equal(sheetsWithBf[1].position, 'SGOO - WS II');
+  assert.equal(sheetsWithBf[1].civilStatus, 'Married');
+  assert.equal(sheetsWithBf[1].openingVlBalanceText, '58.26');
+  assert.equal(sheetsWithBf[1].previousNames, 'HECTIN, VIVIEN R. (2009)');
+
+  const html = buildLeaveCardHtml(vivien, rowsWithBf);
+  assert.match(html, /HECTIN, VIVIEN R\./);
+  assert.match(html, /MARZO, VIVIEN H\./);
+  assert.match(html, /sheet-break/);
+  assert.match(html, /Former Name\(s\): HECTIN, VIVIEN R\. \(2009\)/);
+
+  // Without explicit BAL. BROUGHT FORWARD: divider (dated transition split)
+  const rowsNoBf: ComputedLeaveRow[] = [
+    makeRow({ id: 'v1', year: '2010', period: '1/31/10', particulars: 'LC', vlBalance: 4.71, slBalance: 4.71 }),
+    makeRow({ id: 'v2', year: '2015', period: '12/31', particulars: 'LC/Tardi', vlBalance: 58.26, slBalance: 60.0 }),
+    makeRow({ id: 'v3', year: '2016', period: '1/29', particulars: 'SPCL', vlBalance: 58.51, slBalance: 60.0 }),
+  ];
+
+  const sheetsNoBf = splitIntoLeaveCardSheets(vivien, rowsNoBf);
+  assert.equal(sheetsNoBf.length, 2);
+  assert.equal(sheetsNoBf[0].name, 'HECTIN, VIVIEN R.');
+  assert.equal(sheetsNoBf[0].rows.length, 2);
+  assert.equal(sheetsNoBf[1].name, 'MARZO, VIVIEN H.');
+  assert.equal(sheetsNoBf[1].initialVlBalance, 58.26);
+  assert.equal(sheetsNoBf[1].rows.length, 1);
+});
+
+test('splitIntoLeaveCardSheets splits solely on dated nameHistory change when position and civil status are unchanged', () => {
+  const emp = {
+    cardNumber: '2',
+    name: 'MARZO, VIVIEN H.',
+    nameHistory: [
+      { name: 'HECTIN, VIVIEN R.', effectiveDate: '2010', cardNumber: '1' },
+      { name: 'MARZO, VIVIEN H.', effectiveDate: '2016', cardNumber: '2' },
+    ],
+    position: 'Clerk II',
+    civilStatus: 'Single',
+    initialVlBalance: 0,
+    initialSlBalance: 0,
+  };
+  const rows: ComputedLeaveRow[] = [
+    makeRow({ id: 'r1', year: '2010', period: '1/31/10', vlBalance: 10, slBalance: 10 }),
+    makeRow({ id: 'r2', year: '2016', period: '1/31/16', vlBalance: 20, slBalance: 20 }),
+  ];
+  const sheets = splitIntoLeaveCardSheets(emp, rows);
+  assert.equal(sheets.length, 2);
+  assert.equal(sheets[0].name, 'HECTIN, VIVIEN R.');
+  assert.equal(sheets[1].name, 'MARZO, VIVIEN H.');
+});
+

@@ -5,6 +5,7 @@ import type {
   EmployeeSectionCode,
   LeaveEntry,
   LeaveRowKind,
+  NameHistoryEntry,
   PositionHistoryEntry,
   UserAccessRole,
   UserProfile,
@@ -15,6 +16,10 @@ import {
 } from './civilStatusHistory';
 import { roundLeave, sortEmployeesAlphabetically } from './leaveCalculator';
 import { parseScanBatchEntryId } from './leaveCardScanner';
+import {
+  MAX_NAME_HISTORY_ENTRIES,
+  sanitizeNameHistory,
+} from './nameHistory';
 import {
   MAX_POSITION_HISTORY_ENTRIES,
   sanitizePositionHistory,
@@ -48,6 +53,7 @@ export const BLUEPRINT_LIMITS = {
   employee: {
     cardNumberMax: 40,
     nameMax: 160,
+    nameHistoryMax: MAX_NAME_HISTORY_ENTRIES,
     emailMax: 254,
     positionMax: 160,
     positionHistoryMax: MAX_POSITION_HISTORY_ENTRIES,
@@ -96,6 +102,7 @@ export interface EntryLiteralFields {
 export interface EmployeeInputPayload {
   cardNumber: string;
   name: string;
+  nameHistory?: NameHistoryEntry[];
   employeeEmail?: string;
   position: string;
   positionHistory?: PositionHistoryEntry[];
@@ -337,6 +344,10 @@ export function buildEmployeeUpdateFields(adminUid: string, data: EmployeeInputP
   );
   const section = normalizeSectionCode(data.section, directorateOffice);
 
+  const nameHistory =
+    data.nameHistory !== undefined
+      ? sanitizeNameHistory(data.nameHistory, { uppercaseNames: true })
+      : undefined;
   const positionHistory =
     data.positionHistory !== undefined ? sanitizePositionHistory(data.positionHistory) : undefined;
   const civilStatusHistory =
@@ -347,6 +358,7 @@ export function buildEmployeeUpdateFields(adminUid: string, data: EmployeeInputP
   return {
     cardNumber: clampBoundedString(data.cardNumber, BLUEPRINT_LIMITS.employee.cardNumberMax),
     name,
+    ...(nameHistory !== undefined ? { nameHistory } : {}),
     employeeEmail,
     position,
     ...(positionHistory !== undefined ? { positionHistory } : {}),
@@ -566,6 +578,7 @@ export function mapStoredDocsToEmployees(
         ? data.employeeUid
         : '';
 
+    const nameHistory = sanitizeNameHistory(data.nameHistory);
     const positionHistory = sanitizePositionHistory(data.positionHistory);
     const civilStatusHistory = sanitizeCivilStatusHistory(data.civilStatusHistory);
 
@@ -573,6 +586,7 @@ export function mapStoredDocsToEmployees(
       id,
       cardNumber: String(data.cardNumber ?? ''),
       name: String(data.name ?? ''),
+      ...(nameHistory.length > 0 ? { nameHistory } : {}),
       employeeEmail,
       employeeUid,
       hasLinkedEmail: Boolean(employeeEmail),

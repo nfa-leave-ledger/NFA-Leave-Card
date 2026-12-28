@@ -88,6 +88,12 @@ import {
 } from '../utils/positionHistory';
 import { resolvePreservedCardNumber } from '../utils/rosterSync';
 import { NFA_SECTIONS } from '../utils/sections';
+import {
+  buildSeededNameHistory,
+  mergeNameHistory,
+  sanitizeNameHistory,
+} from '../utils/nameHistory';
+import type { NameHistoryEntry } from '../types/leave';
 import { PositionHistoryEditor } from './PositionHistoryEditor';
 
 export interface FullLeaveCardImportPayload {
@@ -98,6 +104,7 @@ export interface FullLeaveCardImportPayload {
   headerData: {
     cardNumber: string;
     name: string;
+    nameHistory?: NameHistoryEntry[];
     employeeEmail: string;
     position: string;
     positionHistory?: PositionHistoryEntry[];
@@ -245,6 +252,7 @@ export function FullLeaveCardScannerModal({
   const [headerForm, setHeaderForm] = useState<HeaderFormState>(() =>
     createEmptyHeaderForm(nextCardNumber),
   );
+  const [nameHistory, setNameHistory] = useState<NameHistoryEntry[]>([]);
   const [scannedPositionHistory, setScannedPositionHistory] = useState<PositionHistoryEntry[]>([]);
   const [positionHistory, setPositionHistory] = useState<PositionHistoryEntry[]>([]);
   const [isEditingPositionHistory, setIsEditingPositionHistory] = useState(false);
@@ -827,6 +835,18 @@ export function FullLeaveCardScannerModal({
       const shouldUpdateHdr = defaultMode === 'replace' && merged.header.hasHeader;
       setUpdateExistingHeader(shouldUpdateHdr);
       setConfirmReplace(false);
+
+      const detectedNameHistory = sanitizeNameHistory(merged.nameHistory, {
+        uppercaseNames: true,
+      });
+      if (defaultMode === 'append' && initialTargetEmployee) {
+        const baseNames = buildSeededNameHistory(initialTargetEmployee);
+        setNameHistory(
+          mergeNameHistory(baseNames, detectedNameHistory, { uppercaseNames: true }),
+        );
+      } else {
+        setNameHistory(detectedNameHistory);
+      }
 
       const detectedHistory = sanitizePositionHistory(merged.positionHistory, {
         uppercasePositions: true,
@@ -1509,6 +1529,17 @@ export function FullLeaveCardScannerModal({
       ? (finalHistory?.[finalHistory.length - 1]?.position || trimmedHeaderPosition)
       : trimmedHeaderPosition;
 
+    const trimmedHeaderName = headerForm.name.trim().toUpperCase();
+    const sanitizedNameHistory = sanitizeNameHistory(nameHistory, { uppercaseNames: true });
+    const finalNameHistory =
+      isHeaderUpdating && sanitizedNameHistory.length > 1
+        ? trimmedHeaderName
+          ? mergeNameHistory(sanitizedNameHistory, [
+              { name: trimmedHeaderName, effectiveDate: '' },
+            ], { uppercaseNames: true })
+          : sanitizedNameHistory
+        : undefined;
+
     setImportProgress(null);
     setIsImporting(true);
     try {
@@ -1534,7 +1565,10 @@ export function FullLeaveCardScannerModal({
                     initialTargetEmployee?.cardNumber ??
                     ''),
             }),
-            name: headerForm.name.trim().toUpperCase(),
+            name: trimmedHeaderName,
+            ...(finalNameHistory && finalNameHistory.length > 1
+              ? { nameHistory: finalNameHistory }
+              : {}),
             employeeEmail: '',
             position: resolvedPosition,
             ...(finalHistory && finalHistory.length > 0 ? { positionHistory: finalHistory } : {}),

@@ -5,6 +5,7 @@ import type {
   ComputedLeaveRow,
   LeaveEntry,
   LeaveRowKind,
+  NameHistoryEntry,
   PositionHistoryEntry,
 } from '../types/leave';
 import {
@@ -21,6 +22,10 @@ import {
   summarizeLeaveCardTotals,
 } from '../utils/leaveCalculator';
 import {
+  getNameTransitionsByYear,
+  type NameTransition,
+} from '../utils/nameHistory';
+import {
   extractPositionHistoryYear,
   getPositionTransitionsByYear,
   type PositionTransition,
@@ -30,6 +35,8 @@ interface LeaveLedgerTableProps {
   initialVlBalance: number;
   initialSlBalance: number;
   rows: ComputedLeaveRow[];
+  currentName?: string;
+  nameHistory?: NameHistoryEntry[];
   currentPosition?: string;
   positionHistory?: PositionHistoryEntry[];
   currentCivilStatus?: string;
@@ -61,6 +68,8 @@ export function LeaveLedgerTable({
   initialVlBalance,
   initialSlBalance,
   rows,
+  currentName = '',
+  nameHistory,
   currentPosition = '',
   positionHistory,
   currentCivilStatus = '',
@@ -73,6 +82,10 @@ export function LeaveLedgerTable({
   const [draft, setDraft] = useState<EditDraft | null>(null);
   const [pendingDeleteRow, setPendingDeleteRow] = useState<ComputedLeaveRow | null>(null);
 
+  const nameTransitionsByYear = useMemo(
+    () => getNameTransitionsByYear(currentName, nameHistory),
+    [currentName, nameHistory],
+  );
   const transitionsByYear = useMemo(
     () => getPositionTransitionsByYear(currentPosition, positionHistory),
     [currentPosition, positionHistory],
@@ -354,6 +367,9 @@ export function LeaveLedgerTable({
 
                 const normalizedBannerYear =
                   extractPositionHistoryYear(row.year) || row.year.trim();
+                const yearNameTransitions = showYearBanner
+                  ? (nameTransitionsByYear[normalizedBannerYear] ?? [])
+                  : [];
                 const yearTransitions = showYearBanner
                   ? (transitionsByYear[normalizedBannerYear] ?? [])
                   : [];
@@ -367,6 +383,7 @@ export function LeaveLedgerTable({
                     row={row}
                     readOnly={readOnly}
                     showYearBanner={showYearBanner}
+                    yearNameTransitions={yearNameTransitions}
                     yearTransitions={yearTransitions}
                     yearCivilStatusTransitions={yearCivilStatusTransitions}
                     isEditing={isEditing}
@@ -556,6 +573,7 @@ interface FragmentRowProps {
   row: ComputedLeaveRow;
   readOnly: boolean;
   showYearBanner: boolean;
+  yearNameTransitions: NameTransition[];
   yearTransitions: PositionTransition[];
   yearCivilStatusTransitions: CivilStatusTransition[];
   isEditing: boolean;
@@ -573,6 +591,7 @@ function FragmentRow({
   row,
   readOnly,
   showYearBanner,
+  yearNameTransitions,
   yearTransitions,
   yearCivilStatusTransitions,
   isEditing,
@@ -610,6 +629,23 @@ function FragmentRow({
           <td colSpan={11} className="px-3 py-1 text-[11px] font-medium text-emerald-800 border-r border-slate-300">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
               <span>Calendar Year {row.year}</span>
+              {yearNameTransitions.map((transition, idx) => (
+                <span
+                  key={`name-${transition.year}-${idx}`}
+                  data-testid={`name-transition-${transition.year}`}
+                  className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#1E3A5F]"
+                >
+                  <span className="text-emerald-400" aria-hidden="true">
+                    ·
+                  </span>
+                  <span>
+                    Name changed: {transition.fromName} &rarr; {transition.toName}
+                    {transition.effectiveDate && transition.effectiveDate !== transition.year
+                      ? ` (${transition.effectiveDate})`
+                      : ''}
+                  </span>
+                </span>
+              ))}
               {yearTransitions.map((transition, idx) => (
                 <span
                   key={`${transition.year}-${idx}`}

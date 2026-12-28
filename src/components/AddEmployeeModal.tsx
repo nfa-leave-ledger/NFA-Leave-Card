@@ -5,6 +5,7 @@ import type {
   Employee,
   EmployeeFormInput,
   EmployeeSectionCode,
+  NameHistoryEntry,
   PositionHistoryEntry,
 } from '../types/leave';
 import {
@@ -15,6 +16,11 @@ import {
 import type { ScannedCredentialFields } from '../utils/credentialScanner';
 import { parseLeaveInput, validateEmployeeForm } from '../utils/leaveCalculator';
 import {
+  areNamesEquivalent,
+  reconcileFormNameHistory,
+  sanitizeNameHistory,
+} from '../utils/nameHistory';
+import {
   arePositionsEquivalent,
   reconcileFormPositionHistory,
   sanitizePositionHistory,
@@ -23,6 +29,7 @@ import { resolvePreservedCardNumber } from '../utils/rosterSync';
 import { NFA_SECTIONS, normalizeSectionCode } from '../utils/sections';
 import { CivilStatusHistoryEditor } from './CivilStatusHistoryEditor';
 import { CredentialScannerModal } from './CredentialScannerModal';
+import { NameHistoryEditor } from './NameHistoryEditor';
 import { PositionHistoryEditor } from './PositionHistoryEditor';
 
 interface AddEmployeeModalProps {
@@ -34,6 +41,7 @@ interface AddEmployeeModalProps {
   onSave: (data: {
     cardNumber: string;
     name: string;
+    nameHistory?: NameHistoryEntry[];
     employeeEmail: string;
     position: string;
     positionHistory?: PositionHistoryEntry[];
@@ -109,6 +117,14 @@ export function AddEmployeeModal({
   );
   const [preserveOriginalCivilStatus, setPreserveOriginalCivilStatus] = useState(true);
   const [newCivilStatusEffectiveDate, setNewCivilStatusEffectiveDate] = useState('');
+  const [nameHistory, setNameHistory] = useState<NameHistoryEntry[]>(() =>
+    sanitizeNameHistory(editingEmployee?.nameHistory ?? [], { uppercaseNames: true }),
+  );
+  const [showNameHistoryEditor, setShowNameHistoryEditor] = useState(
+    () => (editingEmployee?.nameHistory?.length ?? 0) > 0,
+  );
+  const [preserveOriginalName, setPreserveOriginalName] = useState(true);
+  const [newNameEffectiveDate, setNewNameEffectiveDate] = useState('');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [isScannerOpen, setIsScannerOpen] = useState(false);
   const [scanSummary, setScanSummary] = useState<string | null>(null);
@@ -130,6 +146,9 @@ export function AddEmployeeModal({
     const initialCivilStatusHistory = sanitizeCivilStatusHistory(
       editingEmployee?.civilStatusHistory ?? [],
     );
+    const initialNameHistory = sanitizeNameHistory(editingEmployee?.nameHistory ?? [], {
+      uppercaseNames: true,
+    });
     setForm(getInitialFormState(editingEmployee, nextCardNumber));
     setPositionHistory(initialHistory);
     setShowHistoryEditor(initialHistory.length > 0);
@@ -139,6 +158,10 @@ export function AddEmployeeModal({
     setShowCivilStatusHistoryEditor(initialCivilStatusHistory.length > 0);
     setPreserveOriginalCivilStatus(true);
     setNewCivilStatusEffectiveDate('');
+    setNameHistory(initialNameHistory);
+    setShowNameHistoryEditor(initialNameHistory.length > 0);
+    setPreserveOriginalName(true);
+    setNewNameEffectiveDate('');
     setErrors({});
     setIsScannerOpen(false);
     setScanSummary(null);
@@ -189,10 +212,24 @@ export function AddEmployeeModal({
     });
     const hadExistingCivilStatusHistory =
       (editingEmployee?.civilStatusHistory?.length ?? 0) > 0;
+    const reconciledNameHistory = reconcileFormNameHistory({
+      currentName: form.name,
+      originalName: editingEmployee?.name,
+      originalEntranceToDuty: editingEmployee?.entranceToDuty || firstEntryYear,
+      originalCardNumber: editingEmployee?.cardNumber,
+      history: nameHistory,
+      preserveOriginalAsPrevious: preserveOriginalName,
+      newNameEffectiveDate,
+      currentCardNumber: form.cardNumber.trim() || nextCardNumber,
+    });
+    const hadExistingNameHistory = (editingEmployee?.nameHistory?.length ?? 0) > 0;
 
     onSave({
       cardNumber: form.cardNumber.trim() || nextCardNumber,
       name: form.name.trim().toUpperCase(),
+      ...(hadExistingNameHistory || reconciledNameHistory.length > 0
+        ? { nameHistory: reconciledNameHistory }
+        : {}),
       employeeEmail: (form.employeeEmail ?? '').trim().toLowerCase(),
       position: form.position.trim().toUpperCase(),
       ...(hadExistingHistory || reconciledHistory.length > 0
@@ -481,6 +518,109 @@ export function AddEmployeeModal({
                 ))}
               </select>
             </div>
+          </div>
+
+          {(() => {
+            const originalName = editingEmployee?.name.trim() ?? '';
+            const trimmedCurrent = form.name.trim();
+            const nameChanged = Boolean(
+              originalName &&
+                trimmedCurrent &&
+                !areNamesEquivalent(originalName, trimmedCurrent),
+            );
+            const originalAlreadyInHistory =
+              nameChanged &&
+              nameHistory.some((entry) => areNamesEquivalent(entry.name, originalName));
+
+            if (!nameChanged) return null;
+
+            return (
+              <div
+                data-testid="edit-name-change-prompt"
+                className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-md bg-slate-50 border border-[#1E3A5F]/20 text-xs"
+              >
+                {originalAlreadyInHistory ? (
+                  <p className="text-slate-700 font-medium">
+                    <span className="font-semibold text-[#1E3A5F]">
+                      {trimmedCurrent.toUpperCase()}
+                    </span>{' '}
+                    will be added to Name History when you save.
+                  </p>
+                ) : (
+                  <label className="inline-flex items-center gap-2 text-slate-800 font-medium cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={preserveOriginalName}
+                      onChange={(e) => setPreserveOriginalName(e.target.checked)}
+                      data-testid="preserve-previous-name-checkbox"
+                      className="rounded border-slate-300 text-[#1E3A5F] focus:ring-[#1E3A5F]"
+                    />
+                    <span>
+                      Keep <strong className="font-semibold">{originalName}</strong> as a former
+                      ledger name (e.g. maiden name)
+                    </span>
+                  </label>
+                )}
+
+                {(preserveOriginalName || originalAlreadyInHistory) && (
+                  <div className="flex items-center gap-2 shrink-0">
+                    <label
+                      htmlFor="emp-new-name-date"
+                      className="text-[11px] font-medium text-slate-600 whitespace-nowrap"
+                    >
+                      Effective Year / Date
+                    </label>
+                    <input
+                      id="emp-new-name-date"
+                      type="text"
+                      maxLength={40}
+                      value={newNameEffectiveDate}
+                      onChange={(e) => setNewNameEffectiveDate(e.target.value)}
+                      placeholder="e.g. 2016"
+                      className="w-28 px-2.5 py-1 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-1 focus:ring-[#1E3A5F]/30 focus:border-[#1E3A5F]"
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          <div className="pt-4 border-t border-slate-200 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-semibold text-slate-700">Name History</h3>
+                {showNameHistoryEditor && (
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    List ledger names from oldest to current (e.g. maiden name on older cards,
+                    married name on newer cards). Printing uses each card&apos;s matching name.
+                  </p>
+                )}
+              </div>
+              {!showNameHistoryEditor && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowNameHistoryEditor(true);
+                    if (nameHistory.length === 0) {
+                      setNameHistory([{ name: '', effectiveDate: '', cardNumber: '' }]);
+                    }
+                  }}
+                  data-testid="toggle-name-history-button"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-[#1E3A5F] hover:text-[#294973] hover:underline cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Add former or married name</span>
+                </button>
+              )}
+            </div>
+
+            {showNameHistoryEditor && (
+              <NameHistoryEditor
+                entries={nameHistory}
+                onChange={setNameHistory}
+                idPrefix="emp-modal"
+              />
+            )}
           </div>
 
           {(() => {

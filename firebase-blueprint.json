@@ -245,6 +245,10 @@
           "pattern": "^(|[a-zA-Z0-9_\\-]+)$",
           "description": "Optional Firebase Auth UID of the verified employee who linked their email to this card."
         },
+        "nameHistory": {
+          "type": "array",
+          "description": "Optional bounded chronological list (max 20) of NameHistoryEntry map objects recording former and current ledger names (e.g. maiden name before married name)."
+        },
         "position": {
           "type": "string",
           "minLength": 0,
@@ -358,6 +362,30 @@
         }
       },
       "required": ["position", "effectiveDate"]
+    },
+    "NameHistoryEntry": {
+      "title": "NameHistoryEntry",
+      "description": "Single chronological ledger name record stored inside EmployeeCard.nameHistory.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Employee name written on the physical leave card during this period (e.g. HECTIN, VIVIEN R., MARZO, VIVIEN H.)."
+        },
+        "effectiveDate": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Effective year or date label as written on the card (e.g. 2009, 2016), or empty string if unknown."
+        },
+        "cardNumber": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Optional leave card number where this name first appeared."
+        }
+      },
+      "required": ["name", "effectiveDate"]
     },
     "CivilStatusHistoryEntry": {
       "title": "CivilStatusHistoryEntry",
